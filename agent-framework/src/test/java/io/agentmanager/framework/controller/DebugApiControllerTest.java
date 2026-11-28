@@ -802,23 +802,25 @@ class DebugApiControllerTest {
 
     @Test
     void workspaceShouldReportMissing() throws Exception {
-        when(props.resolvedConfigDir()).thenReturn("/nonexistent/config");
+        when(props.resolvedWorkspaceBaseDir()).thenReturn("/nonexistent/workspace");
 
         mockMvc.perform(get("/debug/workspace"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.exists").value(false));
+            .andExpect(jsonPath("$.exists").value(false))
+            .andExpect(jsonPath("$.path").value("/nonexistent/workspace/.agentscope/workspace"));
     }
 
     @Test
-    void workspaceShouldListFiles(@TempDir Path configDir) throws Exception {
-        when(props.resolvedConfigDir()).thenReturn(configDir.toAbsolutePath().toString());
-        var ws = configDir.resolve(".agentscope/workspace");
+    void workspaceShouldListFiles(@TempDir Path workspaceDir) throws Exception {
+        when(props.resolvedWorkspaceBaseDir()).thenReturn(workspaceDir.toAbsolutePath().toString());
+        var ws = workspaceDir.resolve(".agentscope/workspace");
         java.nio.file.Files.createDirectories(ws);
         java.nio.file.Files.writeString(ws.resolve("AGENTS.md"), "hi");
 
         mockMvc.perform(get("/debug/workspace"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.exists").value(true))
+            .andExpect(jsonPath("$.path").value(ws.toString()))
             .andExpect(jsonPath("$.files[0].path").value("AGENTS.md"));
     }
 

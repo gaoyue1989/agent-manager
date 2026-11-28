@@ -985,7 +985,7 @@ public class DebugApiController {
      */
     @GetMapping("/workspace")
     public Map<String, Object> workspace() {
-        var base = Path.of(props.resolvedConfigDir()).resolve(".agentscope").resolve("workspace");
+        var base = Path.of(props.resolvedWorkspaceBaseDir()).resolve(".agentscope").resolve("workspace");
         if (!Files.exists(base)) {
             return Map.of("exists", false, "path", base.toString(), "files", List.of(),
                 "sandbox_mode", sandboxRuntime.enabled());
