@@ -911,7 +911,14 @@ async function sendChannelSingleStream(text, sid, fileIds, model) {
         hideWaiting();
         handleEvent(evt);
       },
-      onError: () => startReconnect(),
+      onError: (e) => {
+        if (e && typeof e.status === 'number' && e.status >= 400 && e.status < 500) {
+          handleEvent({ type: 'error', error: e.message || String(e) });
+          finishStream();
+          return;
+        }
+        startReconnect();
+      },
       onEnd: () => finishStream()
     });
   };
