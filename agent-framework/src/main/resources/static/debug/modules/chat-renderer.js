@@ -401,13 +401,24 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     const elapsed = r.serverElapsedMs != null
       ? r.serverElapsedMs / 1000
       : (Date.now() - r.startedAt) / 1000;
-    const inTok = r.serverUsage ? (r.serverUsage.input_tokens || 0) : r.usage.input;
-    const outTok = r.serverUsage ? (r.serverUsage.output_tokens || 0) : r.usage.output;
-    const tokens = inTok + outTok;
+    const su = r.serverUsage || null;
+    const inTok = su ? (su.input_tokens || 0) : (r.usage.input || 0);
+    const cachedTok = su ? (su.cached_tokens || 0) : (r.usage.cached || 0);
+    const outTok = su ? (su.output_tokens || 0) : (r.usage.output || 0);
+    const totalTok = su && su.total_tokens != null ? su.total_tokens : (r.usage.total || (inTok + outTok));
+    const calls = su && su.model_calls != null ? su.model_calls : (r.modelCalls || 0);
     let html = ctx.utils.msgStateIcon(running) +
-      '<span class="badge dim">' + ctx.utils.formatDuration(elapsed) + '</span>';
-    if (tokens > 0) {
-      html += '<span class="badge dim">' + inTok + '↓ ' + outTok + '↑</span>';
+      '<span class="badge dim" title="本轮总耗时">' + ctx.utils.formatDuration(elapsed) + '</span>';
+    if (calls > 0) {
+      html += '<span class="badge dim" title="模型调用次数">' + calls + ' 次调用</span>';
+    }
+    if (inTok > 0 || outTok > 0 || totalTok > 0 || cachedTok > 0) {
+      html += '<span class="badge dim" title="输入 / 输出 Token">输入 ' + inTok + ' · 输出 ' + outTok + '</span>';
+      if (cachedTok > 0) {
+        const hitPct = inTok > 0 ? ' (' + Math.round((cachedTok / inTok) * 100) + '%)' : '';
+        html += '<span class="badge dim" title="缓存命中 Token">缓存 ' + cachedTok + hitPct + '</span>';
+      }
+      html += '<span class="badge dim" title="总 Token">共 ' + totalTok + '</span>';
     }
     r.footerEl.innerHTML = html;
   }

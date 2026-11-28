@@ -818,6 +818,7 @@ function handleEvent(data) {
         r.usage.input = usageAccumulator.input_tokens;
         r.usage.cached = usageAccumulator.cached_tokens;
         r.usage.output = usageAccumulator.output_tokens;
+        r.usage.total = usageAccumulator.total_tokens;
       }
       break;
     }
