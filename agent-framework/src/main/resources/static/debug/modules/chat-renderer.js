@@ -185,6 +185,18 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
         } else if (b && b.type === 'text' && b.text) {
           flushGroup();
           appendBubble(b.text);
+        } else if (b && b.type === 'thinking' && (b.thinking || b.text)) {
+          flushGroup();
+          const tText = b.thinking || b.text || '';
+          const tb = document.createElement('div');
+          tb.className = 'thinking-block';
+          tb.innerHTML =
+            '<div class="thinking-header" onclick="window.App.thinkingToggle(this)">' +
+              '<span class="thinking-label">思考过程（' + tText.length + ' 字）</span>' +
+              '<span class="thinking-toggle">▼</span>' +
+            '</div>' +
+            '<div class="thinking-body"><pre class="thinking-content">' + ctx.utils.esc(tText) + '</pre></div>';
+          msg.appendChild(tb);
         } else if (b && b.type === 'image') {
           flushGroup();
           appendImage(b);
@@ -408,6 +420,7 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
   function ensureThinking(r) {
     if (r.thinkingEl) return r.thinkingEl;
     closeTextTail(r);
+    r.currentGroup = null;
     const el = document.createElement('div');
     el.className = 'thinking-block';
     el.innerHTML =
@@ -622,6 +635,7 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
   function ensureRemotePanel(r, spawnTcId) {
     if (remotePanels[spawnTcId]) return remotePanels[spawnTcId];
     closeTextTail(r);
+    r.currentGroup = null;
     const el = document.createElement('div');
     el.className = 'remote-call open';
     el.innerHTML =
@@ -696,11 +710,13 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
       appendTextDelta(fakeR, data.delta || '');
       p.textEl = fakeR.textEl;
       p.text = fakeR.text;
+      p.currentGroup = fakeR.currentGroup;
     } else if (data.type === 'THINKING_BLOCK_DELTA') {
       appendThinkingDelta(fakeR, data.delta || '');
       p.thinkingEl = fakeR.thinkingEl;
       p.thinkingContentEl = fakeR.thinkingContentEl;
       p.thinkingText = fakeR.thinkingText;
+      p.currentGroup = fakeR.currentGroup;
     } else if (data.type === 'THINKING_BLOCK_END') {
       endThinking(fakeR);
       p.thinkingEl = null;
@@ -788,6 +804,7 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     const src = resolveImageSrc(data.url, data.data, mediaType);
     if (!src) return;
     endThinking(r);
+    r.currentGroup = null;
     if ((data.directReturn || data.direct_return) && !r.directBadgeRendered) {
       r.contentEl.appendChild(renderDirectBadge(data.toolCallName || data.tool_call_name));
       r.directBadgeRendered = true;
@@ -805,6 +822,7 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
 
   function renderFileReadyCard(r, data) {
     if (!r || !r.contentEl || !data) return;
+    r.currentGroup = null;
     const isUpload = data.origin === 'upload' || data.source === 'user_upload' || data.kind === 'upload';
     const card = document.createElement('div');
     card.className = 'file-ready-card' + (isUpload ? ' upload-card' : '');

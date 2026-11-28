@@ -115,6 +115,7 @@ function renderTemplate() {
         </div>
       </div>
       <div id="browserControlBar" class="browser-bar"></div>
+      <div id="browserVncPane" class="browser-vnc-pane"></div>
       <div id="contextDrawer" class="context-drawer"></div>
       <div class="chat-messages" id="chatMessages">
         <div class="chat-messages-inner" id="chatInner"></div>
@@ -214,6 +215,7 @@ export default {
     if (activeAbort) { activeAbort.abort(); activeAbort = null; }
     if (activeChatHandle) { try { activeChatHandle.close(); } catch (e) {} activeChatHandle = null; }
     if (activeSubHandle) { try { activeSubHandle.close(); } catch (e) {} activeSubHandle = null; }
+    if (sidebar) sidebar.hideBrowserBar();
     if (renderer) renderer.resetAll();
     document.removeEventListener('click', closePopoverOutside);
     currentReply = null;

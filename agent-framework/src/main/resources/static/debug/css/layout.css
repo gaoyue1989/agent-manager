@@ -506,3 +506,56 @@
   .header .agent-name { display: none; }
   .chat-header-bar h2 { max-width: 130px; }
 }
+
+.browser-vnc-pane {
+  display: none;
+  flex-direction: column;
+  margin: 0 20px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+  flex-shrink: 0;
+}
+.browser-vnc-pane.visible {
+  display: flex;
+}
+.browser-vnc-pane:fullscreen {
+  margin: 0;
+  border-radius: 0;
+  height: 100vh;
+}
+.browser-vnc-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+.browser-vnc-canvas {
+  width: 100%;
+  height: 460px;
+  background: #0f1117;
+  position: relative;
+  overflow: hidden;
+}
+.browser-vnc-pane:fullscreen .browser-vnc-canvas {
+  height: calc(100vh - 42px);
+}
+.browser-vnc-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+@media (max-width: 768px) {
+  .browser-vnc-pane {
+    margin: 0 10px 8px;
+  }
+  .browser-vnc-canvas {
+    height: 300px;
+  }
+}
