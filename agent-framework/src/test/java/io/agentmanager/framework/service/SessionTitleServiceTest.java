@@ -133,4 +133,12 @@ class SessionTitleServiceTest {
         assertTrue(t.endsWith("…"));
         assertEquals("", SessionTitleService.fallbackTitle("   "));
     }
+
+    @Test
+    void sanitizeShouldRejectToolCallAndStripThinkBlocks() {
+        assertEquals("", SessionTitleService.sanitize("<tool_call><function=list_files></function></tool_call>"));
+        assertEquals("", SessionTitleService.sanitize("<tool_call><function=list_files></fu"));
+        assertEquals("查看工作目录结构", SessionTitleService.sanitize("<think>分析用户意图</think>\n查看工作目录结构。"));
+        assertEquals("查看工作目录结构", SessionTitleService.sanitize("查看工作目录结构<tool_call><function=list_files></function></tool_call>"));
+    }
 }
