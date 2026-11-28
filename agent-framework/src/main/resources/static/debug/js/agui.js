@@ -43,8 +43,13 @@ function sseRequest(path, { method, body, headers, onEvent, onError, onEnd, onWa
     }
     if (!resp.ok || !resp.body) {
       let msg = 'HTTP ' + resp.status;
-      try { const j = await resp.json(); if (j && j.error) msg = j.error; } catch (e) {}
-      if (onError) onError(new Error(msg));
+      try {
+        const j = await resp.json();
+        if (j && (j.message || j.error)) msg = j.message || j.error;
+      } catch (e) {}
+      const err = new Error(msg);
+      err.status = resp.status;
+      if (onError) onError(err);
       return;
     }
     if (onWaiting) onWaiting();
