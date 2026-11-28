@@ -445,10 +445,11 @@ export function createChatSidebar({ ctx, onSelectThread, onNewThread, onThreadDe
     });
 
     try {
-      const [{ default: RFB }, ticketRes] = await Promise.all([
+      const [rfbMod, ticketRes] = await Promise.all([
         import('../vendor/novnc-rfb.mjs'),
         ctx.api.getVncTicket(sid, uid())
       ]);
+      const RFB = (rfbMod && rfbMod.default && rfbMod.default.default) || (rfbMod && rfbMod.default) || rfbMod;
       if (mySeq !== vncSeq || !vncOpen || !canvasHost) return;
       if (!ticketRes || !ticketRes.ticket) throw new Error('未获取到 VNC 票据');
       const wsUrl = ctx.api.vncWsUrl(sid, ticketRes.ticket);
