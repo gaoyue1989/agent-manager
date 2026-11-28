@@ -559,3 +559,12 @@
     height: 300px;
   }
 }
+
+.chat-sidebar-header .chat-mobile-close-btn {
+  display: none;
+}
+@media (max-width: 768px) {
+  .chat-sidebar-header .chat-mobile-close-btn {
+    display: inline-flex;
+  }
+}
