@@ -145,9 +145,13 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
       directReturn: !!tc.directReturn
     });
     const histStages = Array.isArray(opts && opts.stages) ? opts.stages.filter((x) => typeof x === 'string' && x.trim()) : [];
+    const histSummaryStages = Array.isArray(opts && opts.summaryStages) ? opts.summaryStages.filter((x) => typeof x === 'string' && x.trim()) : histStages;
     const histSummary = (opts && typeof opts.turnSummary === 'string') ? opts.turnSummary.trim() : '';
-    if (histStages.length > 0 || histSummary) {
-      msg.appendChild(buildStageTimelineEl(histStages, histSummary, false, true, false));
+    if (histSummary) {
+      msg.appendChild(buildStageTimelineEl(histSummaryStages, histSummary, false, true, false));
+    }
+    for (const st of histStages) {
+      msg.appendChild(buildStageMarkerEl(st, true));
     }
     let directBadgeRendered = false;
     const appendBubble = (text) => {
@@ -369,6 +373,8 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
       stageEl: null,
       stageOpen: false,
       stageUserToggled: false,
+      pendingStageAttached: false,
+      stageMarkers: [],
       toolGroups: [],
       currentGroup: null,
       usage: { input: 0, output: 0, cached: 0 },
@@ -395,13 +401,24 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     const elapsed = r.serverElapsedMs != null
       ? r.serverElapsedMs / 1000
       : (Date.now() - r.startedAt) / 1000;
-    const inTok = r.serverUsage ? (r.serverUsage.input_tokens || 0) : r.usage.input;
-    const outTok = r.serverUsage ? (r.serverUsage.output_tokens || 0) : r.usage.output;
-    const tokens = inTok + outTok;
+    const su = r.serverUsage || null;
+    const inTok = su ? (su.input_tokens || 0) : (r.usage.input || 0);
+    const cachedTok = su ? (su.cached_tokens || 0) : (r.usage.cached || 0);
+    const outTok = su ? (su.output_tokens || 0) : (r.usage.output || 0);
+    const totalTok = su && su.total_tokens != null ? su.total_tokens : (r.usage.total || (inTok + outTok));
+    const calls = su && su.model_calls != null ? su.model_calls : (r.modelCalls || 0);
     let html = ctx.utils.msgStateIcon(running) +
-      '<span class="badge dim">' + ctx.utils.formatDuration(elapsed) + '</span>';
-    if (tokens > 0) {
-      html += '<span class="badge dim">' + inTok + '↓ ' + outTok + '↑</span>';
+      '<span class="badge dim" title="本轮总耗时">' + ctx.utils.formatDuration(elapsed) + '</span>';
+    if (calls > 0) {
+      html += '<span class="badge dim" title="模型调用次数">' + calls + ' 次调用</span>';
+    }
+    if (inTok > 0 || outTok > 0 || totalTok > 0 || cachedTok > 0) {
+      html += '<span class="badge dim" title="输入 / 输出 Token">输入 ' + inTok + ' · 输出 ' + outTok + '</span>';
+      if (cachedTok > 0) {
+        const hitPct = inTok > 0 ? ' (' + Math.round((cachedTok / inTok) * 100) + '%)' : '';
+        html += '<span class="badge dim" title="缓存命中 Token">缓存 ' + cachedTok + hitPct + '</span>';
+      }
+      html += '<span class="badge dim" title="总 Token">共 ' + totalTok + '</span>';
     }
     r.footerEl.innerHTML = html;
   }
@@ -460,14 +477,42 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     r.stageEl = nextEl;
   }
 
+  function buildStageMarkerEl(text, done) {
+    const el = document.createElement('div');
+    el.className = 'stage-marker' + (done ? ' done' : ' shimmer');
+    el.setAttribute('data-testid', 'stage-marker');
+    el.innerHTML = '<span class="stage-marker-dot"></span><span>' + ctx.utils.esc(text) + '</span>';
+    return el;
+  }
+
+  function markPreviousStageMarkersDone(r) {
+    if (!r || !r.stageMarkers) return;
+    for (const el of r.stageMarkers) {
+      el.classList.remove('shimmer');
+      el.classList.add('done');
+    }
+  }
+
   function onStageProgress(r, text) {
-    if (!r) return;
+    if (!r || !r.contentEl) return;
     const t = String(text || '').trim();
     if (!t) return;
-    if (r.stages[r.stages.length - 1] !== t) {
-      r.stages.push(t);
+    if (r.stages[r.stages.length - 1] === t) return;
+    r.stages.push(t);
+    markPreviousStageMarkersDone(r);
+    const marker = buildStageMarkerEl(t, false);
+    r.stageMarkers.push(marker);
+    if (r.currentGroup && r.currentGroup.el && r.currentGroup.el.parentNode === r.contentEl && !r.currentGroup.stageAttached) {
+      r.contentEl.insertBefore(marker, r.currentGroup.el);
+      r.currentGroup.stageAttached = true;
+    } else {
+      endThinking(r);
+      closeTextTail(r);
+      r.currentGroup = null;
+      r.contentEl.appendChild(marker);
+      r.pendingStageAttached = true;
     }
-    updateStageTimeline(r);
+    if (r.turnSummary) updateStageTimeline(r);
     scrollToBottom(false);
   }
 
@@ -476,6 +521,7 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     const sText = String(summary || '').trim();
     if (!sText) return;
     r.turnSummary = sText;
+    markPreviousStageMarkersDone(r);
     updateStageTimeline(r);
   }
 
@@ -489,7 +535,8 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
       writeMarkdown(r.textEl, renderMarkdown(r.text));
       r.textEl = null;
     }
-    updateStageTimeline(r);
+    markPreviousStageMarkersDone(r);
+    if (r.turnSummary) updateStageTimeline(r);
     updateReplyFooter(r, false);
   }
 
@@ -572,7 +619,8 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
       '</div>' +
       '<div class="tool-group-body"></div>';
     r.contentEl.appendChild(el);
-    const g = { el, header: el.querySelector('.tool-group-header'), titleEl: el.querySelector('.tg-title'), body: el.querySelector('.tool-group-body'), calls: [] };
+    const g = { el, header: el.querySelector('.tool-group-header'), titleEl: el.querySelector('.tg-title'), body: el.querySelector('.tool-group-body'), calls: [], stageAttached: !!r.pendingStageAttached };
+    r.pendingStageAttached = false;
     r.currentGroup = g;
     r.toolGroups.push(g);
     return g;

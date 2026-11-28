@@ -902,3 +902,23 @@ select.input { cursor: pointer; }
   color: var(--text-h);
   font-weight: 500;
 }
+
+.stage-marker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 4px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-h);
+}
+.stage-marker-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--primary);
+  flex-shrink: 0;
+}
+.stage-marker.done .stage-marker-dot {
+  background: var(--green, #16a34a);
+}

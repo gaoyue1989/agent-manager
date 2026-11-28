@@ -539,10 +539,12 @@ async function loadThreadHistory(sessionId) {
           pendingSummary = m.turn_summary.trim();
         }
         const isDirectHist = m.generate_reason === 'TOOL_RETURN_DIRECT' || m.generateReason === 'TOOL_RETURN_DIRECT';
+        const msgStages = Array.isArray(m.stages) ? m.stages.filter((st) => typeof st === 'string' && st.trim()).map((st) => st.trim()) : [];
         const hasVisibleContent = Boolean((m.content && m.content.trim()) || (Array.isArray(m.blocks) && m.blocks.some((b) => b && (b.type === 'text' || b.type === 'image'))));
         const refs = renderer.addAssistantHistory(m.content || '', m.tool_calls || [], m.blocks, {
           directReturn: isDirectHist,
-          stages: hasVisibleContent ? pendingStages : [],
+          stages: msgStages,
+          summaryStages: hasVisibleContent ? pendingStages : [],
           turnSummary: hasVisibleContent ? pendingSummary : ''
         });
         if (hasVisibleContent) {
@@ -816,6 +818,7 @@ function handleEvent(data) {
         r.usage.input = usageAccumulator.input_tokens;
         r.usage.cached = usageAccumulator.cached_tokens;
         r.usage.output = usageAccumulator.output_tokens;
+        r.usage.total = usageAccumulator.total_tokens;
       }
       break;
     }
