@@ -7,6 +7,12 @@ export function createChatSidebar({ ctx, onSelectThread, onNewThread, onThreadDe
   let contextDrawerEl = null;
   let contextBtnEl = null;
   let browserBarEl = null;
+  let vncPaneEl = null;
+  let vncOpen = false;
+  let vncRfb = null;
+  let vncSid = null;
+  let vncSeq = 0;
+  let vncState = 'idle';
   let searchQuery = '';
   let contextOpen = false;
   let browserVisible = false;
@@ -32,6 +38,7 @@ export function createChatSidebar({ ctx, onSelectThread, onNewThread, onThreadDe
     contextDrawerEl = root.querySelector('#contextDrawer');
     contextBtnEl = root.querySelector('#btnContextToggle');
     browserBarEl = root.querySelector('#browserControlBar');
+    vncPaneEl = root.querySelector('#browserVncPane');
 
     const newBtn = root.querySelector('#btnNewThread');
     if (newBtn) {
@@ -341,9 +348,141 @@ export function createChatSidebar({ ctx, onSelectThread, onNewThread, onThreadDe
     });
   }
 
+  function disconnectVnc() {
+    vncSeq++;
+    if (vncRfb) {
+      try { vncRfb.disconnect(); } catch (e) {}
+      vncRfb = null;
+    }
+    vncSid = null;
+    vncState = 'idle';
+  }
+
+  function closeVncPane() {
+    vncOpen = false;
+    disconnectVnc();
+    if (vncPaneEl) {
+      vncPaneEl.classList.remove('visible');
+      vncPaneEl.innerHTML = '';
+    }
+  }
+
+  function updateVncStatusEl(text, cls) {
+    if (!vncPaneEl) return;
+    const el = vncPaneEl.querySelector('#bbVncStatus');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'badge ' + (cls || 'dim');
+  }
+
+  function isHumanOwner(data) {
+    const ctrl = (data && data.control) || {};
+    return String(ctrl.owner || '').toUpperCase() === 'HUMAN';
+  }
+
+  async function connectVnc(sid, data) {
+    if (!vncPaneEl || !vncOpen) return;
+    const sb = (data && data.sandbox) || {};
+    const human = isHumanOwner(data);
+    if (!sb.ready) {
+      disconnectVnc();
+      vncPaneEl.classList.add('visible');
+      vncPaneEl.innerHTML =
+        '<div class="browser-vnc-toolbar">' +
+          '<span class="badge dim" id="bbVncStatus">沙箱未就绪</span>' +
+          '<div class="bb-actions"><button class="btn small ghost" id="bbVncCloseBtn">收起</button></div>' +
+        '</div>' +
+        '<div class="browser-vnc-empty">浏览器沙箱尚未就绪，请先发送一条消息创建浏览器沙箱后点击刷新。</div>';
+      const closeBtn = vncPaneEl.querySelector('#bbVncCloseBtn');
+      if (closeBtn) closeBtn.addEventListener('click', () => {
+        closeVncPane();
+        if (browserVisible && browserState) renderBrowserBar(sid, browserState);
+      });
+      return;
+    }
+
+    if (vncRfb && vncSid === sid && (vncState === 'connected' || vncState === 'connecting')) {
+      vncRfb.viewOnly = !human;
+      if (vncState === 'connected') {
+        updateVncStatusEl(human ? '已连接 · 可交互操作' : '已连接 · 仅观看', human ? 'yellow' : 'green');
+      }
+      return;
+    }
+
+    disconnectVnc();
+    const mySeq = ++vncSeq;
+    vncSid = sid;
+    vncState = 'connecting';
+    vncPaneEl.classList.add('visible');
+    vncPaneEl.innerHTML =
+      '<div class="browser-vnc-toolbar">' +
+        '<span class="badge accent" id="bbVncStatus">正在连接实时画面...</span>' +
+        '<div class="bb-actions">' +
+          '<button class="btn small ghost" id="bbVncReconnectBtn">重新连接</button>' +
+          '<button class="btn small ghost" id="bbVncFullscreenBtn">全屏</button>' +
+          '<button class="btn small ghost" id="bbVncCloseBtn">收起</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="browser-vnc-canvas" id="bbVncCanvas"></div>';
+
+    const canvasHost = vncPaneEl.querySelector('#bbVncCanvas');
+    const reconnectBtn = vncPaneEl.querySelector('#bbVncReconnectBtn');
+    const fsBtn = vncPaneEl.querySelector('#bbVncFullscreenBtn');
+    const closeBtn = vncPaneEl.querySelector('#bbVncCloseBtn');
+    if (reconnectBtn) reconnectBtn.addEventListener('click', () => {
+      disconnectVnc();
+      connectVnc(sid, browserState || data);
+    });
+    if (fsBtn) fsBtn.addEventListener('click', () => {
+      if (vncPaneEl && vncPaneEl.requestFullscreen) {
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        else vncPaneEl.requestFullscreen().catch(() => {});
+      }
+    });
+    if (closeBtn) closeBtn.addEventListener('click', () => {
+      closeVncPane();
+      if (browserVisible && browserState) renderBrowserBar(sid, browserState);
+    });
+
+    try {
+      const [rfbMod, ticketRes] = await Promise.all([
+        import('../vendor/novnc-rfb.mjs'),
+        ctx.api.getVncTicket(sid, uid())
+      ]);
+      const RFB = (rfbMod && rfbMod.default && rfbMod.default.default) || (rfbMod && rfbMod.default) || rfbMod;
+      if (mySeq !== vncSeq || !vncOpen || !canvasHost) return;
+      if (!ticketRes || !ticketRes.ticket) throw new Error('未获取到 VNC 票据');
+      const wsUrl = ctx.api.vncWsUrl(sid, ticketRes.ticket);
+      canvasHost.innerHTML = '';
+      const rfb = new RFB(canvasHost, wsUrl, { wsProtocols: ['binary'] });
+      rfb.scaleViewport = true;
+      rfb.resizeSession = false;
+      rfb.viewOnly = !isHumanOwner(browserState || data);
+      rfb.addEventListener('connect', () => {
+        if (mySeq !== vncSeq) return;
+        vncState = 'connected';
+        const hNow = isHumanOwner(browserState || data);
+        rfb.viewOnly = !hNow;
+        updateVncStatusEl(hNow ? '已连接 · 可交互操作' : '已连接 · 仅观看', hNow ? 'yellow' : 'green');
+      });
+      rfb.addEventListener('disconnect', (ev) => {
+        if (mySeq !== vncSeq) return;
+        vncRfb = null;
+        vncState = ev && ev.detail && ev.detail.clean ? 'closed' : 'error';
+        updateVncStatusEl(vncState === 'closed' ? '画面连接已关闭' : '画面连接断开，请点重新连接', 'red');
+      });
+      vncRfb = rfb;
+    } catch (e) {
+      if (mySeq !== vncSeq) return;
+      vncState = 'error';
+      updateVncStatusEl('连接失败: ' + (e && e.message ? e.message : String(e)), 'red');
+    }
+  }
+
   function hideBrowserBar() {
     browserVisible = false;
     browserState = null;
+    closeVncPane();
     if (browserBarEl) {
       browserBarEl.classList.remove('visible', 'human');
       browserBarEl.innerHTML = '';
@@ -361,7 +500,11 @@ export function createChatSidebar({ ctx, onSelectThread, onNewThread, onThreadDe
       if (sid !== currentSid()) return;
       browserState = data;
       browserVisible = true;
+      if (isHumanOwner(data) && data.sandbox && data.sandbox.ready) {
+        vncOpen = true;
+      }
       renderBrowserBar(sid, data);
+      if (vncOpen) connectVnc(sid, data);
     } catch (e) {
       if (sid !== currentSid()) return;
       hideBrowserBar();
@@ -377,7 +520,7 @@ export function createChatSidebar({ ctx, onSelectThread, onNewThread, onThreadDe
     if (!browserBarEl || !browserVisible) return;
     const ctrl = (data && data.control) || {};
     const sb = (data && data.sandbox) || {};
-    const isHuman = String(ctrl.owner || '').toUpperCase() === 'HUMAN';
+    const isHuman = isHumanOwner(data);
     browserBarEl.classList.add('visible');
     browserBarEl.classList.toggle('human', isHuman);
 
@@ -393,6 +536,7 @@ export function createChatSidebar({ ctx, onSelectThread, onNewThread, onThreadDe
       '<span class="bb-status">' + icon('globe', 15) + ' 浏览器 ' + ownerBadge + '</span>' +
       (metaParts.length ? '<span class="bb-meta">' + ctx.utils.esc(metaParts.join(' · ')) + '</span>' : '') +
       '<div class="bb-actions">' +
+        '<button class="btn small" id="bbViewBtn">' + (vncOpen ? '收起画面' : '查看画面') + '</button>' +
         (!isHuman
           ? '<button class="btn small primary" id="bbTakeoverBtn">接管控制权</button>'
           : '<button class="btn small primary" id="bbReleaseBtn">交还并继续</button>') +
@@ -400,12 +544,25 @@ export function createChatSidebar({ ctx, onSelectThread, onNewThread, onThreadDe
         '<button class="btn small ghost" id="bbCloseBtn">隐藏</button>' +
       '</div>';
 
+    const viewBtn = document.getElementById('bbViewBtn');
+    if (viewBtn) {
+      viewBtn.addEventListener('click', () => {
+        if (vncOpen) {
+          closeVncPane();
+        } else {
+          vncOpen = true;
+          connectVnc(sid, browserState || data);
+        }
+        renderBrowserBar(sid, browserState || data);
+      });
+    }
     const takeoverBtn = document.getElementById('bbTakeoverBtn');
     if (takeoverBtn) {
       takeoverBtn.addEventListener('click', async () => {
         try {
           await ctx.api.takeoverBrowser(sid, 'manual debug takeover', uid());
           ctx.utils.toast('已接管浏览器控制权', 'success');
+          vncOpen = true;
           probeBrowserState();
         } catch (e) {
           ctx.utils.toast('接管失败: ' + e.message, 'error');
@@ -415,6 +572,10 @@ export function createChatSidebar({ ctx, onSelectThread, onNewThread, onThreadDe
     const releaseBtn = document.getElementById('bbReleaseBtn');
     if (releaseBtn) {
       releaseBtn.addEventListener('click', () => {
+        if (vncRfb) {
+          vncRfb.viewOnly = true;
+          updateVncStatusEl('已连接 · 仅观看', 'green');
+        }
         onBrowserRelease(sid, () => probeBrowserState());
       });
     }

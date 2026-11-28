@@ -115,6 +115,7 @@ function renderTemplate() {
         </div>
       </div>
       <div id="browserControlBar" class="browser-bar"></div>
+      <div id="browserVncPane" class="browser-vnc-pane"></div>
       <div id="contextDrawer" class="context-drawer"></div>
       <div class="chat-messages" id="chatMessages">
         <div class="chat-messages-inner" id="chatInner"></div>
@@ -214,6 +215,7 @@ export default {
     if (activeAbort) { activeAbort.abort(); activeAbort = null; }
     if (activeChatHandle) { try { activeChatHandle.close(); } catch (e) {} activeChatHandle = null; }
     if (activeSubHandle) { try { activeSubHandle.close(); } catch (e) {} activeSubHandle = null; }
+    if (sidebar) sidebar.hideBrowserBar();
     if (renderer) renderer.resetAll();
     document.removeEventListener('click', closePopoverOutside);
     currentReply = null;
@@ -516,14 +518,37 @@ async function loadThreadHistory(sessionId) {
     const replyToContent = new Map();
     let lastAssistantEl = null;
     let lastAssistantContentEl = null;
+    let pendingStages = [];
+    let pendingSummary = '';
     for (const m of msgs) {
       if (m.role === 'compaction') renderer.addCompactionDivider(m.content || '');
       else if (m.role === 'user') {
+        pendingStages = [];
+        pendingSummary = '';
         const userMsgEl = renderer.addMessage('user', m.content || '');
         for (const f of (m.files || [])) renderer.renderFileReadyCard({ contentEl: userMsgEl }, f);
       } else if (m.role === 'assistant' || m.role === 'agent') {
+        if (Array.isArray(m.stages)) {
+          for (const st of m.stages) {
+            if (typeof st === 'string' && st.trim() && pendingStages[pendingStages.length - 1] !== st.trim()) {
+              pendingStages.push(st.trim());
+            }
+          }
+        }
+        if (typeof m.turn_summary === 'string' && m.turn_summary.trim()) {
+          pendingSummary = m.turn_summary.trim();
+        }
         const isDirectHist = m.generate_reason === 'TOOL_RETURN_DIRECT' || m.generateReason === 'TOOL_RETURN_DIRECT';
-        const refs = renderer.addAssistantHistory(m.content || '', m.tool_calls || [], m.blocks, { directReturn: isDirectHist });
+        const hasVisibleContent = Boolean((m.content && m.content.trim()) || (Array.isArray(m.blocks) && m.blocks.some((b) => b && (b.type === 'text' || b.type === 'image'))));
+        const refs = renderer.addAssistantHistory(m.content || '', m.tool_calls || [], m.blocks, {
+          directReturn: isDirectHist,
+          stages: hasVisibleContent ? pendingStages : [],
+          turnSummary: hasVisibleContent ? pendingSummary : ''
+        });
+        if (hasVisibleContent) {
+          pendingStages = [];
+          pendingSummary = '';
+        }
         lastAssistantEl = refs.msgEl;
         lastAssistantContentEl = refs.contentEl;
         if (m.stopped) refs.msgEl.appendChild(renderer.renderStoppedBadge());
@@ -747,6 +772,14 @@ function handleEvent(data) {
         renderer.onToolResultEnd(r, data.toolCallId, data.state, { directReturn: !!data.directReturn });
       }
       renderer.finishRemoteSpawn(data.toolCallId, data.state);
+      break;
+    }
+    case 'stage_progress': {
+      renderer.onStageProgress(r, data.text);
+      break;
+    }
+    case 'turn_progress_summary': {
+      renderer.onTurnProgressSummary(r, data.summary);
       break;
     }
     case 'tool_call_summary': {

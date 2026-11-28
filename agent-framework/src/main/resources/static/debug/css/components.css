@@ -851,3 +851,54 @@ select.input { cursor: pointer; }
 .tool-group-header.has-error { color: var(--red); }
 .tool-call-row.has-error { background: var(--red-bg); border-left-color: var(--red); }
 .tool-call-row .tc-err-label { flex-shrink: 0; padding: 1px 7px; border-radius: 999px; background: var(--red); color: #fff; font-size: 10px; font-family: var(--mono); }
+
+.stage-timeline {
+  margin-bottom: 10px;
+}
+.stage-timeline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  text-align: left;
+}
+.stage-timeline-toggle:hover {
+  color: var(--text-h);
+}
+.stage-timeline-chevron {
+  display: inline-block;
+  font-size: 11px;
+  opacity: 0.7;
+  transition: transform 0.16s ease;
+}
+.stage-timeline.open .stage-timeline-chevron {
+  transform: rotate(180deg);
+}
+.stage-timeline-steps {
+  display: none;
+  margin: 6px 0 2px 4px;
+  padding-left: 14px;
+  border-left: 2px solid var(--border);
+  flex-direction: column;
+  gap: 6px;
+}
+.stage-timeline.open .stage-timeline-steps {
+  display: flex;
+}
+.stage-step {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.stage-step.active {
+  color: var(--text-h);
+  font-weight: 500;
+}

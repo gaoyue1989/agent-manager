@@ -144,6 +144,11 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
       state: 'success',
       directReturn: !!tc.directReturn
     });
+    const histStages = Array.isArray(opts && opts.stages) ? opts.stages.filter((x) => typeof x === 'string' && x.trim()) : [];
+    const histSummary = (opts && typeof opts.turnSummary === 'string') ? opts.turnSummary.trim() : '';
+    if (histStages.length > 0 || histSummary) {
+      msg.appendChild(buildStageTimelineEl(histStages, histSummary, false, true, false));
+    }
     let directBadgeRendered = false;
     const appendBubble = (text) => {
       if (opts && opts.directReturn && !directBadgeRendered) {
@@ -185,6 +190,18 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
         } else if (b && b.type === 'text' && b.text) {
           flushGroup();
           appendBubble(b.text);
+        } else if (b && b.type === 'thinking' && (b.thinking || b.text)) {
+          flushGroup();
+          const tText = b.thinking || b.text || '';
+          const tb = document.createElement('div');
+          tb.className = 'thinking-block';
+          tb.innerHTML =
+            '<div class="thinking-header" onclick="window.App.thinkingToggle(this)">' +
+              '<span class="thinking-label">思考过程（' + tText.length + ' 字）</span>' +
+              '<span class="thinking-toggle">▼</span>' +
+            '</div>' +
+            '<div class="thinking-body"><pre class="thinking-content">' + ctx.utils.esc(tText) + '</pre></div>';
+          msg.appendChild(tb);
         } else if (b && b.type === 'image') {
           flushGroup();
           appendImage(b);
@@ -347,6 +364,11 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
       thinkingEl: null,
       thinkingContentEl: null,
       thinkingText: '',
+      stages: [],
+      turnSummary: '',
+      stageEl: null,
+      stageOpen: false,
+      stageUserToggled: false,
       toolGroups: [],
       currentGroup: null,
       usage: { input: 0, output: 0, cached: 0 },
@@ -384,6 +406,79 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     r.footerEl.innerHTML = html;
   }
 
+  function resolveStageHeadline(stages, turnSummary) {
+    if (turnSummary && turnSummary.trim()) return turnSummary.trim();
+    if (stages && stages.length > 0) return stages[stages.length - 1];
+    return '执行过程';
+  }
+
+  function buildStageTimelineEl(stages, turnSummary, running, hasContent, open, onToggle) {
+    const wrap = document.createElement('div');
+    wrap.className = 'stage-timeline' + (open ? ' open' : '');
+    wrap.setAttribute('data-testid', 'stage-timeline');
+    const headline = resolveStageHeadline(stages, turnSummary);
+    const activeAnim = running && !hasContent;
+    const stepsHtml = (stages || []).map((step, idx) => {
+      const isAct = activeAnim && idx === stages.length - 1;
+      return '<div class="stage-step' + (isAct ? ' active shimmer' : '') + '" data-testid="stage-step">' + ctx.utils.esc(step) + '</div>';
+    }).join('');
+    wrap.innerHTML =
+      '<button type="button" class="stage-timeline-toggle" data-testid="stage-timeline-toggle" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+        '<span class="' + (activeAnim ? 'shimmer' : '') + '">' + ctx.utils.esc(headline) + '</span>' +
+        '<span class="stage-timeline-chevron">▾</span>' +
+      '</button>' +
+      (stepsHtml ? '<div class="stage-timeline-steps" data-testid="stage-timeline-steps">' + stepsHtml + '</div>' : '');
+    const btn = wrap.querySelector('[data-testid="stage-timeline-toggle"]');
+    if (btn) {
+      btn.addEventListener('click', () => {
+        const nextOpen = !wrap.classList.contains('open');
+        wrap.classList.toggle('open', nextOpen);
+        btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+        if (onToggle) onToggle(nextOpen);
+      });
+    }
+    return wrap;
+  }
+
+  function updateStageTimeline(r) {
+    if (!r || !r.contentEl) return;
+    if ((!r.stages || r.stages.length === 0) && !r.turnSummary) return;
+    const running = !r.finished;
+    const hasContent = Boolean(r.text && r.text.length > 0);
+    if (!r.stageUserToggled) {
+      r.stageOpen = running && !hasContent;
+    }
+    const nextEl = buildStageTimelineEl(r.stages, r.turnSummary, running, hasContent, r.stageOpen, (nextOpen) => {
+      r.stageUserToggled = true;
+      r.stageOpen = nextOpen;
+    });
+    if (r.stageEl && r.stageEl.parentNode === r.contentEl) {
+      r.contentEl.replaceChild(nextEl, r.stageEl);
+    } else {
+      r.contentEl.insertBefore(nextEl, r.contentEl.firstChild);
+    }
+    r.stageEl = nextEl;
+  }
+
+  function onStageProgress(r, text) {
+    if (!r) return;
+    const t = String(text || '').trim();
+    if (!t) return;
+    if (r.stages[r.stages.length - 1] !== t) {
+      r.stages.push(t);
+    }
+    updateStageTimeline(r);
+    scrollToBottom(false);
+  }
+
+  function onTurnProgressSummary(r, summary) {
+    if (!r) return;
+    const sText = String(summary || '').trim();
+    if (!sText) return;
+    r.turnSummary = sText;
+    updateStageTimeline(r);
+  }
+
   function finishReply(replyId) {
     const r = replyId ? replyMap[replyId] : null;
     if (!r) return;
@@ -394,6 +489,7 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
       writeMarkdown(r.textEl, renderMarkdown(r.text));
       r.textEl = null;
     }
+    updateStageTimeline(r);
     updateReplyFooter(r, false);
   }
 
@@ -408,6 +504,7 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
   function ensureThinking(r) {
     if (r.thinkingEl) return r.thinkingEl;
     closeTextTail(r);
+    r.currentGroup = null;
     const el = document.createElement('div');
     el.className = 'thinking-block';
     el.innerHTML =
@@ -458,7 +555,9 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
       r.contentEl.insertBefore(renderDirectBadge(opts.toolName), bubble);
       r.directBadgeAdded = true;
     }
+    const wasEmpty = !r.text;
     r.text += delta;
+    if (wasEmpty && r.stageEl) updateStageTimeline(r);
     writeMarkdown(bubble, renderMarkdown(r.text) + '<span class="cursor"></span>');
   }
 
@@ -622,6 +721,7 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
   function ensureRemotePanel(r, spawnTcId) {
     if (remotePanels[spawnTcId]) return remotePanels[spawnTcId];
     closeTextTail(r);
+    r.currentGroup = null;
     const el = document.createElement('div');
     el.className = 'remote-call open';
     el.innerHTML =
@@ -696,11 +796,13 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
       appendTextDelta(fakeR, data.delta || '');
       p.textEl = fakeR.textEl;
       p.text = fakeR.text;
+      p.currentGroup = fakeR.currentGroup;
     } else if (data.type === 'THINKING_BLOCK_DELTA') {
       appendThinkingDelta(fakeR, data.delta || '');
       p.thinkingEl = fakeR.thinkingEl;
       p.thinkingContentEl = fakeR.thinkingContentEl;
       p.thinkingText = fakeR.thinkingText;
+      p.currentGroup = fakeR.currentGroup;
     } else if (data.type === 'THINKING_BLOCK_END') {
       endThinking(fakeR);
       p.thinkingEl = null;
@@ -788,6 +890,7 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     const src = resolveImageSrc(data.url, data.data, mediaType);
     if (!src) return;
     endThinking(r);
+    r.currentGroup = null;
     if ((data.directReturn || data.direct_return) && !r.directBadgeRendered) {
       r.contentEl.appendChild(renderDirectBadge(data.toolCallName || data.tool_call_name));
       r.directBadgeRendered = true;
@@ -805,6 +908,7 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
 
   function renderFileReadyCard(r, data) {
     if (!r || !r.contentEl || !data) return;
+    r.currentGroup = null;
     const isUpload = data.origin === 'upload' || data.source === 'user_upload' || data.kind === 'upload';
     const card = document.createElement('div');
     card.className = 'file-ready-card' + (isUpload ? ' upload-card' : '');
@@ -1016,6 +1120,8 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     onToolCallEnd,
     onToolCallSummary,
     onToolResultPreview,
+    onStageProgress,
+    onTurnProgressSummary,
     onToolResultStart,
     onToolResultDelta,
     onToolResultEnd,

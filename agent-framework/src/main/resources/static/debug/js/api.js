@@ -250,6 +250,12 @@ export const api = {
     post('/threads/' + encodeURIComponent(sessionId) + '/browser/takeover', reason ? { reason } : {}, userHeader(userId)),
   releaseBrowserStream: (sessionId, userId, handlers = {}) =>
     consumeSsePost('/threads/' + encodeURIComponent(sessionId) + '/browser/release', {}, userHeader(userId), handlers),
+  getVncTicket: (sessionId, userId) =>
+    post('/threads/' + encodeURIComponent(sessionId) + '/browser/vnc-ticket', {}, userHeader(userId)),
+  vncWsUrl: (sessionId, ticket) => {
+    const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
+    return scheme + '://' + window.location.host + BASE + '/threads/' + encodeURIComponent(sessionId) + '/browser/vnc?ticket=' + encodeURIComponent(ticket);
+  },
 
   getMonitorOverview: () => get('/debug/monitor/overview'),
   getMonitorTools: (limit = 50) => get('/debug/monitor/tools?limit=' + limit),
