@@ -101,6 +101,9 @@ public class AguiRunController {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private io.agentmanager.framework.service.TurnStopWatcher turnStopWatcher;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.config.TurnStopSettings turnStopSettings;
     private final AguiEventCodec codec;
     private final Duration heartbeatInterval;
 
@@ -369,6 +372,10 @@ public class AguiRunController {
                 // 同一条路由路径，仅多带 runtimeContext（透传头 typed attribute 随行）
                 var inbound = InboundMessage.dm(channel.channelId(), threadId, List.of(msg))
                     .withRuntimeContext(forwardHeaders.toRuntimeContext());
+                if (turnStopWatcher != null
+                        && (turnStopSettings == null || turnStopSettings.enabled())) {
+                    turnStopWatcher.register(threadId, runId);
+                }
                 channel.dispatchStream(inbound)
                     .subscribe(
                         event -> handleEventAndEmit(event, threadId, runId, lease, sink,
@@ -383,11 +390,14 @@ public class AguiRunController {
                                     "{\"type\":\"error\",\"error\":"
                                         + AgentEventSseSerializer.jsonEsc(errText) + "}");
                             }
-                            endTurnAndCleanup(lease, threadId, turnEnded, turnBucketKeys);
+                            endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys);
                         },
-                        () -> endTurnAndCleanup(lease, threadId, turnEnded, turnBucketKeys));
+                        () -> endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys));
             } catch (Exception e) {
                 log.warn("[agui] run setup failed, rolling back (sid={}): {}", threadId, e.getMessage());
+                if (turnStopWatcher != null) {
+                    turnStopWatcher.unregister(threadId, runId);
+                }
                 // 沙箱生命周期 turn 注销：onTurnStart 已在本段注册（§4.4 T3），回滚同样必须
                 // 注销——防 activeTurns 条目泄漏持续续期（与 endTurnAndCleanup「终态必注销」对称）
                 if (sandboxLifecycle != null) {
@@ -525,6 +535,10 @@ public class AguiRunController {
                     sink::complete);
 
             var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+            if (turnStopWatcher != null
+                    && (turnStopSettings == null || turnStopSettings.enabled())) {
+                turnStopWatcher.register(threadId, runId);
+            }
             resumeFlux.subscribe(
                 event -> handleEventAndEmit(event, threadId, runId, lease, sink,
                     turnEnded, toolSummary, codecCtx,
@@ -539,9 +553,9 @@ public class AguiRunController {
                             "{\"type\":\"error\",\"error\":"
                                 + AgentEventSseSerializer.jsonEsc(errText) + "}");
                     }
-                    endTurnAndCleanup(lease, threadId, turnEnded, turnBucketKeys);
+                    endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys);
                 },
-                () -> endTurnAndCleanup(lease, threadId, turnEnded, turnBucketKeys));
+                () -> endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys));
 
             sink.onCancel(() -> log.info(
                 "[agui] SSE disconnected on resume, agent continues (sid={}, rid={})",
@@ -689,15 +703,18 @@ public class AguiRunController {
         if (event.getType() == AgentEventType.AGENT_END
                 && !AgentEventSseSerializer.isRemoteForwarded(event)) {
             log.info("[agui] run completed: sessionId={}", sessionId);
-            endTurnAndCleanup(lease, sessionId, turnEnded, turnBucketKeys);
+            endTurnAndCleanup(lease, sessionId, replyId, turnEnded, turnBucketKeys);
         }
     }
 
     /** turn 收尾 + 本 turn 桶清理（A4：首胜才清桶；与 ChatStreamController 同模式） */
-    private void endTurnAndCleanup(TurnLeaseGuard lease, String sessionId,
+    private void endTurnAndCleanup(TurnLeaseGuard lease, String sessionId, String replyId,
                                    AtomicBoolean turnEnded, java.util.Set<String> turnBucketKeys) {
         if (!TurnFinalizer.endTurn(eventBus, lease, sessionId, turnEnded)) {
             return;
+        }
+        if (turnStopWatcher != null) {
+            turnStopWatcher.unregister(sessionId, replyId);
         }
         // 沙箱生命周期 turn 终态注销 + 终刷（§4.4 T2，AG-UI 链路）
         if (sandboxLifecycle != null) {
@@ -721,6 +738,9 @@ public class AguiRunController {
         }
         if (lease.tryMarkLostNotified()) {
             log.error("[agui] turn lease lost, stopping writer (sid={})", sessionId);
+            if (turnStopWatcher != null) {
+                turnStopWatcher.unregister(sessionId, runId);
+            }
             sink.next(runErrorSSE(sessionId, runId,
                 "turn_lease_lost: this replica lost the turn lease; reconnect to /agui/threads/"
                     + sessionId + "/events for the takeover output"));

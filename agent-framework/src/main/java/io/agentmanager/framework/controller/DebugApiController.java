@@ -114,6 +114,9 @@ public class DebugApiController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private io.agentmanager.framework.sandbox.opensandbox.SandboxLifecycleManager sandboxLifecycle;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.config.StageProgressConfig stageProgressConfig;
+
     public DebugApiController(
         AgentManagerProperties props,
         OafConfigHolder oafConfigHolder,
@@ -604,7 +607,8 @@ public class DebugApiController {
                         }
                         var rawMsgRole = rs.getString("role");
                         var rawContent = StateDataParser.extractContentText(node);
-                        if ("assistant".equalsIgnoreCase(rawMsgRole)) {
+                        if ("assistant".equalsIgnoreCase(rawMsgRole)
+                                && (stageProgressConfig == null || stageProgressConfig.enabled())) {
                             rawContent = io.agentmanager.framework.service.StageProgressParser.parse(rawContent).cleanText();
                         }
                         var content = normalizeMessageText(rawContent);
