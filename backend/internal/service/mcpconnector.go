@@ -298,7 +298,13 @@ func (c *Core) UpdateMcpConnector(workspaceID, id uint, in PatchMcpConnectorInpu
 		}
 	}
 	if in.AuthToken != nil {
-		if effAuth, ok := updates["auth_type"].(string); !ok || effAuth != "none" {
+		effAuth := m.AuthType
+		if nextAuth, ok := updates["auth_type"].(string); ok {
+			effAuth = nextAuth
+		}
+		if effAuth == "none" {
+			updates["auth_token"] = ""
+		} else {
 			updates["auth_token"] = *in.AuthToken
 		}
 		updates["status"] = "unverified"

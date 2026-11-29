@@ -571,10 +571,17 @@ func (c *Core) UpdateSkill(workspaceID, id uint, in UpdateSkillInput) (*store.Sk
 	if in.Tags != nil {
 		s.TagsJSON = normalizeTags(*in.Tags)
 	}
+	if in.Content != nil && len(*in.Content) > 0 {
+		if s.Source != "markdown" {
+			return nil, fmt.Errorf("%w: only markdown-defined skills have editable draft content", ErrInvalidForm)
+		}
+		if err := validateSkillMarkdownContent(s.Name, *in.Content); err != nil {
+			return nil, err
+		}
+	}
 	if err := c.DB.Save(s).Error; err != nil {
 		return nil, err
 	}
-	// Markdown 形态：正文变更写当前 draft（正式版本不可变）
 	if in.Content != nil && len(*in.Content) > 0 {
 		if err := c.UpdateSkillDraft(workspaceID, id, *in.Content); err != nil {
 			return nil, err
@@ -836,7 +843,7 @@ func (c *Core) UpdateSkillVersionContent(workspaceID, skillID, versionID uint, c
 		return nil, ErrNotFound
 	}
 	if v.Status != SkillVerDraft {
-		return nil, fmt.Errorf("%w: only draft versions can be modified", ErrInvalidForm)
+		return nil, fmt.Errorf("%w: only draft versions can be modified", ErrSkillVersionImmutable)
 	}
 	if err := validateSkillMarkdownContent(s.Name, content); err != nil {
 		return nil, err
@@ -889,7 +896,7 @@ func (c *Core) UploadSkillVersionZip(workspaceID, skillID, versionID uint, filen
 		return nil, nil, ErrNotFound
 	}
 	if v.Status != SkillVerDraft {
-		return nil, nil, fmt.Errorf("%w: only draft versions can be modified", ErrInvalidForm)
+		return nil, nil, fmt.Errorf("%w: only draft versions can be modified", ErrSkillVersionImmutable)
 	}
 	zi, err := c.FS.InspectSkillZip(r)
 	if err != nil {
