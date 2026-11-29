@@ -81,3 +81,35 @@ func TestProbeHTTPClientBlocksRedirects(t *testing.T) {
 		t.Fatalf("redirect target should not have been requested")
 	}
 }
+
+func TestProbeHTTPClientIgnoresEnvProxyForSSRF(t *testing.T) {
+	prev := allowLoopbackProbeForTest
+	allowLoopbackProbeForTest = false
+	t.Cleanup(func() { allowLoopbackProbeForTest = prev })
+
+	proxyHit := false
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHit = true
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("proxied-secret"))
+	}))
+	defer proxySrv.Close()
+
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("HTTPS_PROXY", proxySrv.URL)
+	t.Setenv("NO_PROXY", "")
+
+	client := newProbeHTTPClient(5)
+	for _, raw := range []string{"http://127.0.0.1:8080/mcp", "http://localhost:8080/mcp", "http://169.254.169.254/latest/meta-data/"} {
+		resp, err := client.Get(raw)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil {
+			t.Fatalf("expected SSRF block for %s even with HTTP_PROXY set, got nil error", raw)
+		}
+	}
+	if proxyHit {
+		t.Fatalf("probe client must not route requests through HTTP_PROXY")
+	}
+}
