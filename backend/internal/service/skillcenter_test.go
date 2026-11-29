@@ -644,8 +644,8 @@ func TestSkillVersionUploadZipAndUpdateContent(t *testing.T) {
 		t.Fatalf("ListSkillVersions: %v len=%d", err, len(vers))
 	}
 	pubVer := vers[0]
-	if _, err := core.UpdateSkillVersionContent(ws.ID, skill.ID, pubVer.ID, "nope", nil); !errors.Is(err, ErrInvalidForm) {
-		t.Fatalf("expected ErrInvalidForm editing published version, got %v", err)
+	if _, err := core.UpdateSkillVersionContent(ws.ID, skill.ID, pubVer.ID, "nope", nil); !errors.Is(err, ErrSkillVersionImmutable) {
+		t.Fatalf("expected ErrSkillVersionImmutable editing published version, got %v", err)
 	}
 	draft, err := core.CreateSkillVersion(ws.ID, skill.ID, pubVer.ID, "1.0.1", "init draft")
 	if err != nil {
