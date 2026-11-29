@@ -46,3 +46,40 @@ describe("stage-progress", () => {
     assert.equal(grouped[1].msg.role, "tool");
   });
 });
+
+it("groupRenderItems keeps assistant key stable as tools splice before it (#869)", () => {
+  const base = [
+    { role: "user", content: "hi" },
+    { role: "assistant", content: "", stages: ["step1"] },
+  ];
+  const with1 = [
+    { role: "user", content: "hi" },
+    { role: "tool", content: "t1" },
+    { role: "assistant", content: "", stages: ["step1"] },
+  ];
+  const with2 = [
+    { role: "user", content: "hi" },
+    { role: "tool", content: "t1" },
+    { role: "tool", content: "t2" },
+    { role: "assistant", content: "", stages: ["step1", "step2"] },
+  ];
+  const k0 = groupRenderItems(base).find((x) => x.msg.role === "assistant").key;
+  const k1 = groupRenderItems(with1).find((x) => x.msg.role === "assistant").key;
+  const k2 = groupRenderItems(with2).find((x) => x.msg.role === "assistant").key;
+  assert.equal(k0, k1);
+  assert.equal(k1, k2);
+});
+
+it("appendStageStep and setTurnSummary skip confirm and quota placeholder bubbles (#859)", () => {
+  const msgs = [
+    { role: "user", content: "deploy" },
+    { role: "assistant", content: "", stages: ["正在准备部署"] },
+    { role: "assistant", content: "", confirm: { id: "c1" } },
+  ];
+  const afterStep = appendStageStep(msgs, "正在校验");
+  assert.deepEqual(afterStep[1].stages, ["正在准备部署", "正在校验"]);
+  assert.equal(afterStep[2].stages, undefined);
+  const afterSum = setTurnSummary(afterStep, "已部署");
+  assert.equal(afterSum[1].turnSummary, "已部署");
+  assert.equal(afterSum[2].turnSummary, undefined);
+});
