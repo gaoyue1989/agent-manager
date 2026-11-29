@@ -44,6 +44,9 @@ class DebugApiControllerTest {
     @Autowired
     private MockMvc mockMvc;
 
+    @Autowired
+    private DebugApiController controller;
+
     @MockBean
     private AgentManagerProperties props;
 
@@ -648,6 +651,41 @@ class DebugApiControllerTest {
         assertTrue(sql.contains("JOIN session_user su"), "slot 归属经 session_user 解析");
         assertTrue(sql.contains("sm.role IN ('USER', 'ASSISTANT')"), "只出真实问答消息");
         assertTrue(sql.endsWith("ORDER BY sm.id DESC LIMIT ?"));
+    }
+
+    @Test
+    void monitorMessagesShouldPreserveStageTagsWhenStageProgressDisabled() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, false);
+        when(rs.getLong("id")).thenReturn(21L);
+        when(rs.getString("session_id")).thenReturn("u1:s2");
+        when(rs.getString("business_sid")).thenReturn("s2");
+        when(rs.getString("user_id")).thenReturn("alice");
+        when(rs.getString("remark")).thenReturn("测试");
+        when(rs.getString("role")).thenReturn("ASSISTANT");
+        when(rs.getString("msg_id")).thenReturn("m21");
+        when(rs.getString("trace_id")).thenReturn(null);
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"m21\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"<stage>部署阶段</stage>正文结果885\"}]}");
+        when(rs.getTimestamp("created_at")).thenReturn(
+            java.sql.Timestamp.valueOf("2026-11-29 10:00:00"));
+
+        var prev = org.springframework.test.util.ReflectionTestUtils.getField(controller, "stageProgressConfig");
+        org.springframework.test.util.ReflectionTestUtils.setField(
+            controller, "stageProgressConfig", new io.agentmanager.framework.config.StageProgressConfig(false));
+        try {
+            mockMvc.perform(get("/debug/monitor/messages"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.count").value(1))
+                .andExpect(jsonPath("$.messages[0].content").value("<stage>部署阶段</stage>正文结果885"));
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(controller, "stageProgressConfig", prev);
+        }
     }
 
     @Test
