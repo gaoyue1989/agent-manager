@@ -419,3 +419,39 @@ func TestMcpConnectorAuthTypeResetAndNoTokenLeakWhenNone(t *testing.T) {
 		t.Fatalf("authType=none must not send Authorization header, got %q", seenAuth)
 	}
 }
+
+func TestMcpConnectorPatchTokenOnNoneAuthOmittingAuthType(t *testing.T) {
+	c, _, cleanup := newTestCore(t)
+	defer cleanup()
+	ws := store.Workspace{Slug: "ws-mcp-none-patch", Name: "ws-mcp-none-patch"}
+	if err := c.DB.Create(&ws).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := c.CreateMcpConnector(ws.ID, CreateMcpConnectorInput{
+		Name:     "none-conn",
+		Endpoint: "http://mcp.local/sse",
+		AuthType: "none",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	secret := "stale-secret-audit"
+	updated, err := c.UpdateMcpConnector(ws.ID, v.ID, PatchMcpConnectorInput{
+		AuthToken: &secret,
+	})
+	if err != nil {
+		t.Fatalf("patch authToken on none connector: %v", err)
+	}
+	if updated.AuthToken != "" {
+		t.Fatalf("authToken must not be persisted on authType=none connector, got %q", updated.AuthToken)
+	}
+	reloaded, err := c.GetMcpConnector(v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.AuthToken != "" {
+		t.Fatalf("DB auth_token must remain empty on authType=none connector, got %q", reloaded.AuthToken)
+	}
+}

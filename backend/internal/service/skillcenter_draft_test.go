@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -61,5 +62,41 @@ func TestUpdateSkillDraftJSONDefaults(t *testing.T) {
 	}
 	if draft.ContentJSON == "" || !strings.Contains(draft.ContentJSON, "body v3") {
 		t.Fatalf("content_json missing edited content: %q", draft.ContentJSON)
+	}
+}
+
+func TestUpdateSkillValidatesContentBeforeSavingMetadataAndImmutable409(t *testing.T) {
+	c, _, cleanup := newTestCore(t)
+	defer cleanup()
+	s, err := c.CreateSkillFromMarkdown(7, 1, "atomic-probe", "initial-desc", "initial-desc", nil, "---\nname: atomic-probe\n---\nbody v1\n", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v1 store.SkillVersion
+	if err := c.DB.First(&v1, s.LatestVersionID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.PublishSkillVersion(7, s.ID, v1.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	newDesc := "mutated-despite-400"
+	badContent := "---\nname: wrong-name\n---\nbody\n"
+	if _, err := c.UpdateSkill(7, s.ID, UpdateSkillInput{Description: &newDesc, Content: &badContent}); err == nil {
+		t.Fatal("expected error for mismatched frontmatter name")
+	}
+	reloaded, err := c.GetSkill(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Description != "initial-desc" {
+		t.Fatalf("metadata mutated despite 400: got %q, want initial-desc", reloaded.Description)
+	}
+
+	if _, err := c.UpdateSkillVersionContent(7, s.ID, v1.ID, "body", nil); !errors.Is(err, ErrSkillVersionImmutable) {
+		t.Fatalf("UpdateSkillVersionContent on published version: got %v, want ErrSkillVersionImmutable", err)
+	}
+	if _, _, err := c.UploadSkillVersionZip(7, s.ID, v1.ID, "a.zip", strings.NewReader(""), ""); !errors.Is(err, ErrSkillVersionImmutable) {
+		t.Fatalf("UploadSkillVersionZip on published version: got %v, want ErrSkillVersionImmutable", err)
 	}
 }
