@@ -561,10 +561,12 @@ export function createChatSidebar({ ctx, onSelectThread, onNewThread, onThreadDe
       takeoverBtn.addEventListener('click', async () => {
         try {
           await ctx.api.takeoverBrowser(sid, 'manual debug takeover', uid());
+          if (sid !== currentSid()) return;
           ctx.utils.toast('已接管浏览器控制权', 'success');
           vncOpen = true;
           probeBrowserState();
         } catch (e) {
+          if (sid !== currentSid()) return;
           ctx.utils.toast('接管失败: ' + e.message, 'error');
         }
       });
@@ -572,11 +574,13 @@ export function createChatSidebar({ ctx, onSelectThread, onNewThread, onThreadDe
     const releaseBtn = document.getElementById('bbReleaseBtn');
     if (releaseBtn) {
       releaseBtn.addEventListener('click', () => {
-        if (vncRfb) {
+        const accepted = onBrowserRelease(sid, () => probeBrowserState());
+        if (accepted !== false && vncRfb) {
           vncRfb.viewOnly = true;
-          updateVncStatusEl('已连接 · 仅观看', 'green');
+          if (vncState === 'connected') {
+            updateVncStatusEl('已连接 · 仅观看', 'green');
+          }
         }
-        onBrowserRelease(sid, () => probeBrowserState());
       });
     }
     const refreshBtn = document.getElementById('bbRefreshBtn');

@@ -602,7 +602,12 @@ public class DebugApiController {
                                     .equals(node.path("name").asText(""))) {
                             continue; // 合成提醒 / 压缩摘要不是真实问答
                         }
-                        var content = normalizeMessageText(StateDataParser.extractContentText(node));
+                        var rawMsgRole = rs.getString("role");
+                        var rawContent = StateDataParser.extractContentText(node);
+                        if ("assistant".equalsIgnoreCase(rawMsgRole)) {
+                            rawContent = io.agentmanager.framework.service.StageProgressParser.parse(rawContent).cleanText();
+                        }
+                        var content = normalizeMessageText(rawContent);
                         if (content.isEmpty()) {
                             continue; // 纯工具调用消息：对话日志只列有正文的问答
                         }
@@ -616,8 +621,7 @@ public class DebugApiController {
                         m.put("user_id", rs.getString("user_id"));
                         var remark = rs.getString("remark");
                         m.put("title", remark != null ? remark : "");
-                        var role = rs.getString("role");
-                        m.put("role", role != null ? role.toLowerCase(Locale.ROOT) : "");
+                        m.put("role", rawMsgRole != null ? rawMsgRole.toLowerCase(Locale.ROOT) : "");
                         m.put("content", snippet);
                         m.put("content_truncated", !snippet.equals(content));
                         m.put("content_length", content.length());
@@ -988,10 +992,11 @@ public class DebugApiController {
         var base = Path.of(props.resolvedWorkspaceBaseDir()).resolve(".agentscope").resolve("workspace");
         if (!Files.exists(base)) {
             return Map.of("exists", false, "path", base.toString(), "files", List.of(),
-                "sandbox_mode", sandboxRuntime.enabled());
+                "truncated", false, "sandbox_mode", sandboxRuntime.enabled());
         }
-        return Map.of("exists", true, "path", base.toString(), "files", listWorkspaceFiles(base, base),
-            "sandbox_mode", sandboxRuntime.enabled());
+        var scan = listWorkspaceFilesBounded(base);
+        return Map.of("exists", true, "path", base.toString(), "files", scan.files(),
+            "truncated", scan.truncated(), "sandbox_mode", sandboxRuntime.enabled());
     }
 
     /** 系统日志（内存 Appender，最近 500 条） */
@@ -1041,24 +1046,56 @@ public class DebugApiController {
         }
     }
 
-    private List<Map<String, Object>> listWorkspaceFiles(Path root, Path current) {
+    private record WorkspaceScanResult(List<Map<String, Object>> files, boolean truncated) {
+    }
+
+    private WorkspaceScanResult listWorkspaceFilesBounded(Path root) {
+        final int maxFiles = 500;
+        final int maxDepth = 6;
         var files = new ArrayList<Map<String, Object>>();
-        try (var stream = Files.walk(current)) {
-            for (var p : stream.filter(Files::isRegularFile).toList()) {
-                try {
-                    files.add(Map.of(
-                        "path", root.relativize(p).toString(),
-                        "size", Files.size(p),
-                        "modified", Files.getLastModifiedTime(p).toString()
-                    ));
-                } catch (IOException e) {
-                    log.debug("Skipping file during workspace scan: {}", e.getMessage());
-                }
-            }
+        var truncated = new java.util.concurrent.atomic.AtomicBoolean(false);
+        try {
+            Files.walkFileTree(root, java.util.EnumSet.noneOf(java.nio.file.FileVisitOption.class), maxDepth,
+                new java.nio.file.SimpleFileVisitor<>() {
+                    @Override
+                    public java.nio.file.FileVisitResult preVisitDirectory(
+                            Path dir, java.nio.file.attribute.BasicFileAttributes attrs) {
+                        if (attrs.isSymbolicLink()) {
+                            return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                        }
+                        if (!dir.equals(root) && ".skills-cache".equals(dir.getFileName().toString())) {
+                            return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                        }
+                        return java.nio.file.FileVisitResult.CONTINUE;
+                    }
+
+                    @Override
+                    public java.nio.file.FileVisitResult visitFile(
+                            Path file, java.nio.file.attribute.BasicFileAttributes attrs) {
+                        if (attrs.isSymbolicLink() || !attrs.isRegularFile()) {
+                            return java.nio.file.FileVisitResult.CONTINUE;
+                        }
+                        if (files.size() >= maxFiles) {
+                            truncated.set(true);
+                            return java.nio.file.FileVisitResult.TERMINATE;
+                        }
+                        files.add(Map.of(
+                            "path", root.relativize(file).toString(),
+                            "size", attrs.size(),
+                            "modified", attrs.lastModifiedTime().toString()
+                        ));
+                        return java.nio.file.FileVisitResult.CONTINUE;
+                    }
+
+                    @Override
+                    public java.nio.file.FileVisitResult visitFileFailed(Path file, IOException exc) {
+                        return java.nio.file.FileVisitResult.CONTINUE;
+                    }
+                });
         } catch (IOException e) {
             log.warn("Workspace scan failed: {}", e.getMessage());
         }
-        return files;
+        return new WorkspaceScanResult(files, truncated.get());
     }
 
     private String maskSecret(String secret) {

@@ -3,8 +3,7 @@ package io.agentmanager.framework.service;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Locale;
 
 public final class StageProgressParser {
 
@@ -12,10 +11,9 @@ public final class StageProgressParser {
     public static final String STAGE_CLOSE = "</stage>";
     public static final String SUMMARY_OPEN = "<summary>";
     public static final String SUMMARY_CLOSE = "</summary>";
+    public static final int MAX_TAG_CONTENT_LEN = 160;
 
     private static final int MAX_STAGE_LEN = 60;
-    private static final Pattern TAG_PATTERN = Pattern.compile(
-        "<(stage|summary)>([\\s\\S]*?)</\\1>", Pattern.CASE_INSENSITIVE);
 
     private StageProgressParser() {
     }
@@ -30,40 +28,137 @@ public final class StageProgressParser {
         if (!text.contains("<")) {
             return new ParsedContent(text, List.of(), null);
         }
-        Matcher matcher = TAG_PATTERN.matcher(text);
-        if (!matcher.find()) {
-            return new ParsedContent(text, List.of(), null);
-        }
-        matcher.reset();
+        int len = text.length();
+        String lower = text.toLowerCase(Locale.ROOT);
         List<String> stages = new ArrayList<>();
         String summary = null;
-        StringBuilder clean = new StringBuilder(text.length());
-        int lastEnd = 0;
-        while (matcher.find()) {
-            clean.append(text, lastEnd, matcher.start());
-            String tag = matcher.group(1).toLowerCase();
-            String value = normalizeLine(matcher.group(2));
-            if (!value.isEmpty()) {
-                if ("stage".equals(tag)) {
-                    if (stages.isEmpty() || !stages.get(stages.size() - 1).equals(value)) {
-                        stages.add(value);
+        StringBuilder clean = new StringBuilder(len);
+        boolean inFence = false;
+        char fenceChar = 0;
+        int fenceLen = 0;
+        int detailsDepth = 0;
+        boolean atLineStart = true;
+        int i = 0;
+        while (i < len) {
+            if (atLineStart) {
+                int ws = i;
+                while (ws < len && (text.charAt(ws) == ' ' || text.charAt(ws) == '	')) {
+                    ws++;
+                }
+                if (ws < len && (text.charAt(ws) == '`' || text.charAt(ws) == '~')) {
+                    char ch = text.charAt(ws);
+                    int run = 0;
+                    while (ws + run < len && text.charAt(ws + run) == ch) {
+                        run++;
                     }
-                } else {
-                    summary = value;
+                    if (run >= 3) {
+                        if (!inFence) {
+                            inFence = true;
+                            fenceChar = ch;
+                            fenceLen = run;
+                        } else if (ch == fenceChar && run >= fenceLen) {
+                            inFence = false;
+                            fenceChar = 0;
+                            fenceLen = 0;
+                        }
+                        int lineEnd = text.indexOf('\n', ws + run);
+                        int copyEnd = lineEnd >= 0 ? lineEnd + 1 : len;
+                        clean.append(text, i, copyEnd);
+                        i = copyEnd;
+                        atLineStart = true;
+                        continue;
+                    }
                 }
             }
-            lastEnd = matcher.end();
+            char c = text.charAt(i);
+            if (inFence) {
+                clean.append(c);
+                atLineStart = (c == '\n');
+                i++;
+                continue;
+            }
+            if (c == '<') {
+                if (matchesDetailsOpen(lower, i)) {
+                    int gt = text.indexOf('>', i);
+                    if (gt > i) {
+                        detailsDepth++;
+                        clean.append(text, i, gt + 1);
+                        i = gt + 1;
+                        atLineStart = false;
+                        continue;
+                    }
+                } else if (lower.startsWith("</details>", i)) {
+                    if (detailsDepth > 0) {
+                        detailsDepth--;
+                    }
+                    clean.append(text, i, i + 10);
+                    i += 10;
+                    atLineStart = false;
+                    continue;
+                }
+                String tagName = null;
+                int openLen = 0;
+                if (lower.startsWith(STAGE_OPEN, i)) {
+                    tagName = "stage";
+                    openLen = STAGE_OPEN.length();
+                } else if (detailsDepth == 0 && lower.startsWith(SUMMARY_OPEN, i)) {
+                    tagName = "summary";
+                    openLen = SUMMARY_OPEN.length();
+                }
+                if (tagName != null) {
+                    String closeTag = "stage".equals(tagName) ? STAGE_CLOSE : SUMMARY_CLOSE;
+                    int contentStart = i + openLen;
+                    int searchLimit = Math.min(len, contentStart + MAX_TAG_CONTENT_LEN + closeTag.length());
+                    int closeIdx = lower.indexOf(closeTag, contentStart, searchLimit);
+                    if (closeIdx >= 0 && closeIdx - contentStart <= MAX_TAG_CONTENT_LEN && closeIdx + closeTag.length() <= searchLimit) {
+                        String inner = text.substring(contentStart, closeIdx);
+                        String value = normalizeLine(inner);
+                        if (!value.isEmpty()) {
+                            if ("stage".equals(tagName)) {
+                                if (stages.isEmpty() || !stages.get(stages.size() - 1).equals(value)) {
+                                    stages.add(value);
+                                }
+                            } else {
+                                summary = value;
+                            }
+                        }
+                        i = closeIdx + closeTag.length();
+                        while (i < len && (text.charAt(i) == '\r' || text.charAt(i) == '\n')) {
+                            i++;
+                        }
+                        atLineStart = true;
+                        continue;
+                    }
+                }
+            }
+            clean.append(c);
+            atLineStart = (c == '\n');
+            i++;
         }
-        clean.append(text, lastEnd, text.length());
-        String stripped = clean.toString().replaceFirst("^[\\r\\n]+", "");
+        if (stages.isEmpty() && summary == null) {
+            return new ParsedContent(text, List.of(), null);
+        }
+        String stripped = clean.toString().replaceFirst("^[\r\n]+", "");
         return new ParsedContent(stripped, List.copyOf(stages), summary);
+    }
+
+    private static boolean matchesDetailsOpen(String lower, int idx) {
+        if (!lower.startsWith("<details", idx)) {
+            return false;
+        }
+        int next = idx + 8;
+        if (next >= lower.length()) {
+            return false;
+        }
+        char ch = lower.charAt(next);
+        return ch == '>' || Character.isWhitespace(ch);
     }
 
     public static String normalizeLine(String raw) {
         if (raw == null) {
             return "";
         }
-        String collapsed = raw.replaceAll("\\s+", " ").trim();
+        String collapsed = raw.replaceAll("\s+", " ").trim();
         if (collapsed.length() > MAX_STAGE_LEN) {
             return collapsed.substring(0, MAX_STAGE_LEN) + "…";
         }

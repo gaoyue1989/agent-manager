@@ -393,8 +393,18 @@ async function tryResumeSSE(sessionId) {
             if (evt.replyId || evt.turnId) currentReplyId = evt.replyId || evt.turnId;
             handleEvent(evt);
           },
-          onError: () => {
+          onError: (e) => {
             if (currentSessionId() !== sessionId || !isStreaming) {
+              resetStreamingState();
+              return;
+            }
+            const isHttp4xx = e && typeof e.status === 'number' && e.status >= 400 && e.status < 500;
+            if (isHttp4xx) {
+              handleEvent({ type: 'error', error: e.message || String(e) });
+              if (currentReply) {
+                renderer.finishReply(currentReply.replyId);
+                currentReply = null;
+              }
               resetStreamingState();
               return;
             }
@@ -520,11 +530,13 @@ async function loadThreadHistory(sessionId) {
     let lastAssistantContentEl = null;
     let pendingStages = [];
     let pendingSummary = '';
+    let turnFirstAssistantEl = null;
     for (const m of msgs) {
       if (m.role === 'compaction') renderer.addCompactionDivider(m.content || '');
       else if (m.role === 'user') {
         pendingStages = [];
         pendingSummary = '';
+        turnFirstAssistantEl = null;
         const userMsgEl = renderer.addMessage('user', m.content || '');
         for (const f of (m.files || [])) renderer.renderFileReadyCard({ contentEl: userMsgEl }, f);
       } else if (m.role === 'assistant' || m.role === 'agent') {
@@ -544,12 +556,20 @@ async function loadThreadHistory(sessionId) {
         const refs = renderer.addAssistantHistory(m.content || '', m.tool_calls || [], m.blocks, {
           directReturn: isDirectHist,
           stages: msgStages,
-          summaryStages: hasVisibleContent ? pendingStages : [],
-          turnSummary: hasVisibleContent ? pendingSummary : ''
+          summaryStages: [],
+          turnSummary: ''
         });
+        if (!turnFirstAssistantEl) {
+          turnFirstAssistantEl = refs.contentEl;
+        }
         if (hasVisibleContent) {
+          const resolvedSum = pendingSummary || (pendingStages.length > 0 ? pendingStages[pendingStages.length - 1] : '');
+          if (resolvedSum && turnFirstAssistantEl) {
+            renderer.prependHistoryStageTimeline(turnFirstAssistantEl, pendingStages, resolvedSum);
+          }
           pendingStages = [];
           pendingSummary = '';
+          turnFirstAssistantEl = null;
         }
         lastAssistantEl = refs.msgEl;
         lastAssistantContentEl = refs.contentEl;
@@ -1047,7 +1067,7 @@ async function sendA2AStream(text, sid) {
 function releaseBrowserAndStream(sid, onDone) {
   if (isStreaming) {
     ctx.utils.toast('请等待当前回复结束后再交还控制权', 'warn');
-    return;
+    return false;
   }
   enterStreamingUi();
   activeChatHandle = ctx.api.releaseBrowserStream(sid, uid(), {
@@ -1067,6 +1087,7 @@ function releaseBrowserAndStream(sid, onDone) {
       if (onDone) onDone();
     }
   });
+  return true;
 }
 
 async function submitConfirm(calls, approved) {

@@ -204,7 +204,10 @@ public class SessionTitleService {
 
     /** 标题清洗：取首个非空行、去包裹引号与尾部标点、截断超长 */
     private static final java.util.regex.Pattern CONTROL_BLOCK_PATTERN =
-        java.util.regex.Pattern.compile("(?is)<(tool_call|think|thinking|tool_response)\\b[^>]*>.*?</\\1>|<function=[^>]*>.*?</function>");
+        java.util.regex.Pattern.compile("(?is)<(tool_call|think|thinking|tool_response|function)(?:\\b|=)[^>]*>.*?</\\1\\s*>");
+
+    private static final java.util.regex.Pattern ORPHAN_CLOSE_THINK_PATTERN =
+        java.util.regex.Pattern.compile("(?i)</think(?:ing)?\\s*>");
 
     private static final java.util.regex.Pattern CONTROL_TAG_PATTERN =
         java.util.regex.Pattern.compile("(?i)</?(?:tool_call|think|thinking|function|tool_response)(?:\\b|=|>)");
@@ -213,7 +216,19 @@ public class SessionTitleService {
         if (raw == null) {
             return "";
         }
-        String cleaned = CONTROL_BLOCK_PATTERN.matcher(raw).replaceAll(" ");
+        String working = raw;
+        var closeThink = ORPHAN_CLOSE_THINK_PATTERN.matcher(working);
+        int lastCloseEnd = -1;
+        while (closeThink.find()) {
+            lastCloseEnd = closeThink.end();
+        }
+        if (lastCloseEnd >= 0) {
+            working = working.substring(lastCloseEnd);
+        }
+        String cleaned = CONTROL_BLOCK_PATTERN.matcher(working).replaceAll(" ");
+        if (CONTROL_TAG_PATTERN.matcher(cleaned).find()) {
+            return "";
+        }
         String s = "";
         for (var line : cleaned.strip().split("\\R")) {
             var t = line.strip();
@@ -221,9 +236,6 @@ public class SessionTitleService {
                 s = t;
                 break;
             }
-        }
-        if (CONTROL_TAG_PATTERN.matcher(s).find()) {
-            return "";
         }
         if (s.isEmpty()) {
             return "";

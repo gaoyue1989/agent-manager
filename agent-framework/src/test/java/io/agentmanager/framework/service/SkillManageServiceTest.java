@@ -598,14 +598,18 @@ class SkillManageServiceTest {
                     });
                 } else if (sql.startsWith("DELETE")) {
                     org.mockito.Mockito.when(ps.executeUpdate()).thenAnswer(di -> {
-                        sharedRows.remove(params[1]);
-                        return 1;
+                        var set = sharedRows.get(params[1]);
+                        if (set == null) return 0;
+                        int removed = 0;
+                        if (params[2] != null && set.remove(params[2])) removed++;
+                        if (params[3] != null && set.remove(params[3])) removed++;
+                        return removed;
                     });
                 } else if (sql.startsWith("INSERT")) {
-                    org.mockito.Mockito.doAnswer(bi -> {
+                    org.mockito.Mockito.when(ps.executeUpdate()).thenAnswer(bi -> {
                         sharedRows.computeIfAbsent(params[1], k -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(params[2]);
-                        return null;
-                    }).when(ps).addBatch();
+                        return 1;
+                    });
                 }
                 return ps;
             });
