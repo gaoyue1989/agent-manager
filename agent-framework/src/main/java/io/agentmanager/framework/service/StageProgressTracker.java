@@ -78,6 +78,12 @@ public final class StageProgressTracker {
             awaitingConfirm = true;
             return event;
         }
+        if (event instanceof io.agentscope.core.event.AgentResultEvent res
+                && res.getResult() != null
+                && res.getResult().getGenerateReason() == io.agentscope.core.message.GenerateReason.INTERRUPTED) {
+            stopped = true;
+            return event;
+        }
         if (event instanceof ModelCallStartEvent) {
             flushPendingAsText();
             stageEmittedInIter = false;

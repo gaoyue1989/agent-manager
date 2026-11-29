@@ -200,6 +200,20 @@ class Issue855To874VerificationTest {
         stopTracker.process(new AgentEndEvent("r2"));
         assertFalse(stopEmitted.contains("turn_progress_summary"));
         assertEquals(List.of("<stage>unclosed"), stopFlushed);
+
+        List<String> interruptedEmitted = new ArrayList<>();
+        var interruptedTracker = new StageProgressTracker(
+            "s3", "r3", (t, p) -> interruptedEmitted.add(t), null);
+        interruptedTracker.process(new ToolCallStartEvent("r3", "tc3", "shell"));
+        interruptedTracker.process(new ModelCallEndEvent("r3", null));
+        var interruptedMsg = Msg.builder().role(MsgRole.ASSISTANT)
+            .textContent("partial")
+            .generateReason(GenerateReason.INTERRUPTED)
+            .build();
+        interruptedTracker.process(new io.agentscope.core.event.AgentResultEvent(interruptedMsg));
+        interruptedTracker.process(new AgentEndEvent("r3"));
+        assertTrue(interruptedEmitted.contains("stage_progress"));
+        assertFalse(interruptedEmitted.contains("turn_progress_summary"));
     }
 
     @Test
