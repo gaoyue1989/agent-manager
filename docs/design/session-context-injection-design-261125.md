@@ -291,3 +291,9 @@ CREATE TABLE IF NOT EXISTS session_context (
 ## 顺带发现（不在本设计范围）
 
 `POST /mcp/ui-context` 只校验 sessionId 格式，未做会话归属裁决（未调用 `SessionAccessGuard`），而写入内容会进入目标会话每轮的系统提示词。属于既有的越权写入面，建议另立 issue 处理。
+
+
+### 近期加固补充（#686 / #729）
+
+- 条目数超限时返回独立 `413 context_entry_limit_exceeded`（含 `count`、`maxEntries`），与总字符预算超限 `413 context_budget_exceeded` 区分。
+- 归属校验新增 `existsAsUserId` 碰撞拦截：若 `sessionId` 与 `session_user` 表中其他用户的 `user_id` 重名且不等于当前请求者，返回 `404 thread_not_found`。
