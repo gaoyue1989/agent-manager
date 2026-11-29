@@ -41,7 +41,8 @@ public class BrowserViewWebSocketConfig implements WebSocketConfigurer {
     @Bean
     public BrowserViewHandshakeInterceptor browserViewHandshakeInterceptor(
             SessionUserStore sessionUserStore, BrowserViewTicketStore ticketStore) {
-        return new BrowserViewHandshakeInterceptor(sessionUserStore, ticketStore, props.originPatterns());
+        return new BrowserViewHandshakeInterceptor(
+            sessionUserStore, ticketStore, props.originPatterns(), props.trustedProxyCidrList());
     }
 
     @Override

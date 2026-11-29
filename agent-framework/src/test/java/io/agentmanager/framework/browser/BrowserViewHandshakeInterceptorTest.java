@@ -154,6 +154,8 @@ class BrowserViewHandshakeInterceptorTest {
 
     @Test
     void forwardedHttpsOriginWithoutForwardedPortShouldMatchStandardHttpsOrigin() {
+        var trustedInterceptor = new BrowserViewHandshakeInterceptor(
+            store, ticketStore, java.util.List.of(), java.util.List.of("10.244.0.0/16"));
         when(ticketStore.consume(TICKET)).thenReturn(new BrowserViewTicketStore.Claim(SESSION, USER));
         when(store.findUserIdBySession(SESSION)).thenReturn(USER);
         var req = mock(org.springframework.http.server.ServerHttpRequest.class);
@@ -164,12 +166,15 @@ class BrowserViewHandshakeInterceptorTest {
         headers.add("X-Forwarded-Host", "app.example.com");
         when(req.getURI()).thenReturn(java.net.URI.create("http://10.244.0.9:8100/threads/" + SESSION + "/browser/vnc?ticket=" + TICKET));
         when(req.getHeaders()).thenReturn(headers);
+        when(req.getRemoteAddress()).thenReturn(new java.net.InetSocketAddress("10.244.0.2", 54321));
 
-        assertTrue(interceptor.beforeHandshake(req, resp, mock(org.springframework.web.socket.WebSocketHandler.class), new HashMap<>()));
+        assertTrue(trustedInterceptor.beforeHandshake(req, resp, mock(org.springframework.web.socket.WebSocketHandler.class), new HashMap<>()));
     }
 
     @Test
     void forwardedHttpHostWithExplicitPortShouldMatchOrigin() {
+        var trustedInterceptor = new BrowserViewHandshakeInterceptor(
+            store, ticketStore, java.util.List.of(), java.util.List.of("10.244.0.0/16"));
         when(ticketStore.consume(TICKET)).thenReturn(new BrowserViewTicketStore.Claim(SESSION, USER));
         when(store.findUserIdBySession(SESSION)).thenReturn(USER);
         var req = mock(org.springframework.http.server.ServerHttpRequest.class);
@@ -180,7 +185,44 @@ class BrowserViewHandshakeInterceptorTest {
         headers.add("X-Forwarded-Host", "100.66.1.11:8911");
         when(req.getURI()).thenReturn(java.net.URI.create("http://10.244.0.9:8100/threads/" + SESSION + "/browser/vnc?ticket=" + TICKET));
         when(req.getHeaders()).thenReturn(headers);
+        when(req.getRemoteAddress()).thenReturn(new java.net.InetSocketAddress("10.244.0.2", 54321));
 
-        assertTrue(interceptor.beforeHandshake(req, resp, mock(org.springframework.web.socket.WebSocketHandler.class), new HashMap<>()));
+        assertTrue(trustedInterceptor.beforeHandshake(req, resp, mock(org.springframework.web.socket.WebSocketHandler.class), new HashMap<>()));
+    }
+
+    @Test
+    void spoofedForwardedHeadersRejectedWhenNoTrustedProxiesConfigured() {
+        var req = mock(org.springframework.http.server.ServerHttpRequest.class);
+        var resp = mock(org.springframework.http.server.ServerHttpResponse.class);
+        var headers = new org.springframework.http.HttpHeaders();
+        headers.setOrigin("https://evil.example");
+        headers.add("X-Forwarded-Proto", "https");
+        headers.add("X-Forwarded-Host", "evil.example");
+        when(req.getURI()).thenReturn(java.net.URI.create("http://10.244.0.9:8100/threads/" + SESSION + "/browser/vnc?ticket=" + TICKET));
+        when(req.getHeaders()).thenReturn(headers);
+        when(req.getRemoteAddress()).thenReturn(new java.net.InetSocketAddress("10.244.0.2", 54321));
+
+        assertFalse(interceptor.beforeHandshake(req, resp, mock(org.springframework.web.socket.WebSocketHandler.class), new HashMap<>()));
+        org.mockito.Mockito.verify(ticketStore, org.mockito.Mockito.never()).consume(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void spoofedForwardedHeadersRejectedFromUntrustedRemoteAddress() {
+        var trustedInterceptor = new BrowserViewHandshakeInterceptor(
+            store, ticketStore, java.util.List.of(), java.util.List.of("10.244.0.0/16"));
+        var req = mock(org.springframework.http.server.ServerHttpRequest.class);
+        var resp = mock(org.springframework.http.server.ServerHttpResponse.class);
+        var headers = new org.springframework.http.HttpHeaders();
+        headers.setOrigin("https://evil.example");
+        headers.add("X-Forwarded-Proto", "https");
+        headers.add("X-Forwarded-Host", "evil.example");
+        when(req.getURI()).thenReturn(java.net.URI.create("http://10.244.0.9:8100/threads/" + SESSION + "/browser/vnc?ticket=" + TICKET));
+        when(req.getHeaders()).thenReturn(headers);
+        when(req.getRemoteAddress()).thenReturn(new java.net.InetSocketAddress("198.51.100.7", 54321));
+
+        assertFalse(trustedInterceptor.beforeHandshake(req, resp, mock(org.springframework.web.socket.WebSocketHandler.class), new HashMap<>()));
+        when(req.getRemoteAddress()).thenReturn(null);
+        assertFalse(trustedInterceptor.beforeHandshake(req, resp, mock(org.springframework.web.socket.WebSocketHandler.class), new HashMap<>()));
+        org.mockito.Mockito.verify(ticketStore, org.mockito.Mockito.never()).consume(org.mockito.ArgumentMatchers.any());
     }
 }

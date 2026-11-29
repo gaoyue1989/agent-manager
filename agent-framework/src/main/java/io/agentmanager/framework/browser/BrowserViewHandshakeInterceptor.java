@@ -1,5 +1,8 @@
 package io.agentmanager.framework.browser;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -29,21 +32,30 @@ public class BrowserViewHandshakeInterceptor implements HandshakeInterceptor {
     private final SessionUserStore sessionUserStore;
     private final BrowserViewTicketStore ticketStore;
     private final OriginHandshakeInterceptor originInterceptor;
+    private final List<CidrBlock> trustedProxies;
 
     public BrowserViewHandshakeInterceptor(SessionUserStore sessionUserStore,
                                            BrowserViewTicketStore ticketStore) {
-        this(sessionUserStore, ticketStore, List.of());
+        this(sessionUserStore, ticketStore, List.of(), List.of());
     }
 
     public BrowserViewHandshakeInterceptor(SessionUserStore sessionUserStore,
                                            BrowserViewTicketStore ticketStore,
                                            List<String> allowedOriginPatterns) {
+        this(sessionUserStore, ticketStore, allowedOriginPatterns, List.of());
+    }
+
+    public BrowserViewHandshakeInterceptor(SessionUserStore sessionUserStore,
+                                           BrowserViewTicketStore ticketStore,
+                                           List<String> allowedOriginPatterns,
+                                           List<String> trustedProxyCidrs) {
         this.sessionUserStore = sessionUserStore;
         this.ticketStore = ticketStore;
         this.originInterceptor = new OriginHandshakeInterceptor();
         if (allowedOriginPatterns != null && !allowedOriginPatterns.isEmpty()) {
             this.originInterceptor.setAllowedOriginPatterns(allowedOriginPatterns);
         }
+        this.trustedProxies = parseCidrs(trustedProxyCidrs);
     }
 
     @Override
@@ -56,7 +68,10 @@ public class BrowserViewHandshakeInterceptor implements HandshakeInterceptor {
             return false;
         }
         try {
-            if (!originInterceptor.beforeHandshake(withForwardedOrigin(request), response, wsHandler, attributes)) {
+            ServerHttpRequest originRequest = isTrustedProxy(request.getRemoteAddress())
+                ? withForwardedOrigin(request)
+                : request;
+            if (!originInterceptor.beforeHandshake(originRequest, response, wsHandler, attributes)) {
                 log.info("[browser-view] handshake rejected: origin not allowed (path={})", path);
                 return false;
             }
@@ -187,5 +202,70 @@ public class BrowserViewHandshakeInterceptor implements HandshakeInterceptor {
         int comma = raw.indexOf(',');
         String first = (comma >= 0 ? raw.substring(0, comma) : raw).trim();
         return first.isEmpty() ? null : first;
+    }
+
+    private boolean isTrustedProxy(InetSocketAddress remoteAddress) {
+        if (trustedProxies.isEmpty() || remoteAddress == null) {
+            return false;
+        }
+        InetAddress addr = remoteAddress.getAddress();
+        if (addr == null) {
+            return false;
+        }
+        byte[] target = addr.getAddress();
+        for (CidrBlock block : trustedProxies) {
+            if (block.matches(target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<CidrBlock> parseCidrs(List<String> rawCidrs) {
+        if (rawCidrs == null || rawCidrs.isEmpty()) {
+            return List.of();
+        }
+        List<CidrBlock> result = new ArrayList<>();
+        for (String raw : rawCidrs) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            String trimmed = raw.trim();
+            int slash = trimmed.indexOf('/');
+            String ipPart = slash >= 0 ? trimmed.substring(0, slash).trim() : trimmed;
+            try {
+                byte[] network = InetAddress.getByName(ipPart).getAddress();
+                int maxBits = network.length * 8;
+                int prefixLen = slash >= 0 ? Integer.parseInt(trimmed.substring(slash + 1).trim()) : maxBits;
+                if (prefixLen < 0 || prefixLen > maxBits) {
+                    log.warn("[browser-view] ignoring invalid trusted proxy CIDR: {}", trimmed);
+                    continue;
+                }
+                result.add(new CidrBlock(network, prefixLen));
+            } catch (Exception e) {
+                log.warn("[browser-view] ignoring unparseable trusted proxy CIDR {}: {}", trimmed, e.getMessage());
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private record CidrBlock(byte[] network, int prefixLength) {
+        boolean matches(byte[] target) {
+            if (target == null || target.length != network.length) {
+                return false;
+            }
+            int fullBytes = prefixLength / 8;
+            int remainingBits = prefixLength % 8;
+            for (int i = 0; i < fullBytes; i++) {
+                if (target[i] != network[i]) {
+                    return false;
+                }
+            }
+            if (remainingBits > 0) {
+                int mask = (0xFF << (8 - remainingBits)) & 0xFF;
+                return (target[fullBytes] & mask) == (network[fullBytes] & mask);
+            }
+            return true;
+        }
     }
 }

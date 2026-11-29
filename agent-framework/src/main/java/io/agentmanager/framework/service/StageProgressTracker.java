@@ -201,16 +201,23 @@ public final class StageProgressTracker {
                 String contentLower = content.toLowerCase(Locale.ROOT);
                 if (contentLower.endsWith(closeTag)) {
                     String inner = content.substring(0, content.length() - closeTag.length());
-                    if ("stage".equals(activeTag)) {
-                        emitStage(inner);
+                    if (inner.length() <= MAX_TAG_CONTENT_LEN) {
+                        if ("stage".equals(activeTag)) {
+                            emitStage(inner);
+                        } else {
+                            emitSummary(inner);
+                        }
+                        stripLeadingNewlines = true;
                     } else {
-                        emitSummary(inner);
+                        String openTag = activeOpenLiteral != null
+                            ? activeOpenLiteral
+                            : ("stage".equals(activeTag) ? StageProgressParser.STAGE_OPEN : StageProgressParser.SUMMARY_OPEN);
+                        appendVisible(out, openTag + content);
                     }
                     activeTag = null;
                     activeOpenLiteral = null;
                     tagBuffer.setLength(0);
-                    stripLeadingNewlines = true;
-                } else if (tagBuffer.length() > MAX_TAG_CONTENT_LEN) {
+                } else if (tagBuffer.length() >= MAX_TAG_CONTENT_LEN + closeTag.length()) {
                     String openTag = activeOpenLiteral != null
                         ? activeOpenLiteral
                         : ("stage".equals(activeTag) ? StageProgressParser.STAGE_OPEN : StageProgressParser.SUMMARY_OPEN);
@@ -275,7 +282,7 @@ public final class StageProgressTracker {
         }
         if (stripLeadingNewlines) {
             int idx = 0;
-            while (idx < text.length() && (text.charAt(idx) == '\n' || text.charAt(idx) == '\n')) {
+            while (idx < text.length() && (text.charAt(idx) == '\r' || text.charAt(idx) == '\n')) {
                 idx++;
             }
             if (idx == text.length()) {
@@ -358,6 +365,14 @@ public final class StageProgressTracker {
     }
 
     private static int trailingPrefixLength(String pLower) {
+        int lt = pLower.lastIndexOf('<');
+        if (lt >= 0 && pLower.indexOf('>', lt) < 0) {
+            String tail = pLower.substring(lt);
+            if (tail.length() <= 256 && tail.startsWith("<details")
+                    && tail.length() > 8 && Character.isWhitespace(tail.charAt(8))) {
+                return tail.length();
+            }
+        }
         int maxCheck = Math.min(pLower.length(), 10);
         for (int len = maxCheck; len >= 1; len--) {
             String suffix = pLower.substring(pLower.length() - len);
