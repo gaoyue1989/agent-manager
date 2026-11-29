@@ -141,4 +141,14 @@ print(z.read('mcp-configs/bearer-mcp-$TS/config.yaml').decode() if 'mcp-configs/
   fi
 fi
 
+# 参数校验与 SSRF 防护（#699 / #820）
+assert_eq "非法 authType 返回 400" "$(code POST /console/workspaces/$WS/tools "{\"name\":\"m6-bad-auth-$TS\",\"transport\":\"streamable_http\",\"endpoint\":\"$MCP_EP\",\"authType\":\"basic\"}" "$TOKEN")" "400"
+assert_eq "非对象 toolScope 返回 400" "$(code POST /console/workspaces/$WS/tools "{\"name\":\"m6-bad-scope-$TS\",\"transport\":\"streamable_http\",\"endpoint\":\"$MCP_EP\",\"toolScope\":\"not-an-object\"}" "$TOKEN")" "400"
+SSRF_C=$(req POST /console/workspaces/$WS/tools "{\"name\":\"m6-ssrf-$TS\",\"transport\":\"streamable_http\",\"endpoint\":\"http://127.0.0.1:8080/mcp\",\"authType\":\"none\"}" "$TOKEN" | jqr "['data']['id']" 2>/dev/null || echo "")
+if [ -n "$SSRF_C" ]; then
+  SSRF_V=$(req POST /console/workspaces/$WS/tools/$SSRF_C/verify "" "$TOKEN")
+  assert_contains "loopback verify 被 SSRF 防护拦截" "$SSRF_V" '"ok":false'
+  code DELETE /console/workspaces/$WS/tools/$SSRF_C "" "$TOKEN" >/dev/null || true
+fi
+
 finish "M6-mcp-connector"

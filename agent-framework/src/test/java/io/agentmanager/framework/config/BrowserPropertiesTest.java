@@ -52,4 +52,13 @@ class BrowserPropertiesTest {
                     props.originPatterns());
             });
     }
+
+    @Test
+    void obfuscatedWildcardOriginPatternsAreRejected() {
+        for (String bad : List.of("*.*", "*.", "..", "*:*")) {
+            runner.withPropertyValues("agent.browser.allowed-origin-patterns=" + bad)
+                .run(ctx -> org.junit.jupiter.api.Assertions.assertNotNull(
+                    ctx.getStartupFailure(), "Expected rejection for " + bad));
+        }
+    }
 }

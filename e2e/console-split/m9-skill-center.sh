@@ -239,6 +239,11 @@ print(z.read('skills/$SKILL/SKILL.md').decode())")
 import json
 print(json.dumps({'mode':'harness','name':'m9draft-$TS','description':'draft ref','modelConnections':[{'connectionId':$MC,'isDefault':True}],'prompt':'draft ref','skills':[{'name':'$SKILL','source':'skill','skillId':$SID,'version':'$V3_VER'}],'subAgents':[],'mcpServers':[],'replicas':1}))")
   assert_eq "引用 draft 版本 400" "$(code POST /console/workspaces/$WS/agents "$DRAFTFORM" "" "$TOKEN")" "400"
+  # 草稿版本内容读写与 frontmatter name 一致性校验（#766 / #844）
+  V3_ID=$(echo "$V3" | jqr "['data']['id']")
+  assert_eq "读取草稿版本内容 200" "$(code GET /console/workspaces/$WS/skill-center/$SID/versions/$V3_ID/content "" "$TOKEN")" "200"
+  assert_eq "草稿 frontmatter name 不匹配 400" "$(code PUT /console/workspaces/$WS/skill-center/$SID/versions/$V3_ID/content "{\"content\":\"---\\nname: mismatched-name\\n---\\nbody\"}" "$TOKEN")" "400"
+  assert_eq "更新草稿版本内容 200" "$(code PUT /console/workspaces/$WS/skill-center/$SID/versions/$V3_ID/content "{\"content\":\"---\\nname: $SKILL\\ndescription: v1.1.0\\n---\\nupdated body\"}" "$TOKEN")" "200"
   # 停用技能不可引用 400
   req POST /console/workspaces/$WS/skill-center/$SID/disable "" "$TOKEN" >/dev/null
   DISABLED_FORM=$(echo "$FORM" | python3 -c "import sys,json;d=json.load(sys.stdin);d['name']='m9disabled-$TS';print(json.dumps(d))")

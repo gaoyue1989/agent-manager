@@ -221,4 +221,28 @@ class StageProgressTest {
         assertSame(raw, captured[0]);
         assertTrue(io.agentmanager.framework.config.StageProgressConfig.defaults().enabled());
     }
+
+    @Test
+    void trackerPreservesTagsInsideChunkSplitFencedCodeBlockAndPlainDetails() {
+        var emitted = new java.util.ArrayList<String>();
+        var tracker = new StageProgressTracker("sid-fence", "rid-fence",
+            (type, payload) -> emitted.add(type + ":" + payload), null);
+
+        var out = new StringBuilder();
+        for (String chunk : List.of(
+                "``", "`html\n<stage>in-fence</stage>\n``", "`\n",
+                "<details><summary>折叠标题</summary>正文</details>")) {
+            var ev = new io.agentscope.core.event.TextBlockDeltaEvent("r1", "b1", chunk);
+            var processed = tracker.process(ev);
+            if (processed instanceof io.agentscope.core.event.TextBlockDeltaEvent outEv
+                    && outEv.getDelta() != null) {
+                out.append(outEv.getDelta());
+            }
+        }
+        tracker.process(new TextBlockEndEvent("r1", "b1"));
+
+        assertTrue(emitted.isEmpty());
+        assertTrue(out.toString().contains("<stage>in-fence</stage>"));
+        assertTrue(out.toString().contains("<details><summary>折叠标题</summary>正文</details>"));
+    }
 }
