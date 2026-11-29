@@ -1617,3 +1617,48 @@ func TestDisabledSwitchLegacyServiceUpdateEnvAndRepublishWithEnv(t *testing.T) {
 		t.Fatalf("unprovisioned service switching to openviking under disabled switch must still be rejected")
 	}
 }
+
+func TestUpdateEnvCountsOpenVikingAutoInjectedMemoryProviderAgainstMaxEnvKeys894(t *testing.T) {
+	fake := &fakeOpenViking{}
+	core, _ := newVikingTestCore(t, fake.handler())
+	pkg := uploadTestPkg(t, core, "")
+	svc, err := core.Publish(PublishRequest{
+		PackageID:   pkg.ID,
+		Image:       "agent-framework:latest",
+		Name:        "ovk-maxkeys-894",
+		WorkspaceID: 7,
+	})
+	if err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	waitForVikingTerminal(t, core, svc.ID)
+
+	env64 := make(map[string]string, MaxEnvKeys)
+	for i := 0; i < MaxEnvKeys; i++ {
+		env64[fmt.Sprintf("USER_KEY_%02d", i)] = "v"
+	}
+	if _, err := core.UpdateEnv(svc.ID, env64, nil); err == nil || !strings.Contains(err.Error(), "too many env keys") {
+		t.Fatalf("expected too many env keys when 64 user keys omit AGENT_MEMORY_PROVIDER under OpenViking, got %v", err)
+	}
+
+	env63 := make(map[string]string, MaxEnvKeys-1)
+	for i := 0; i < MaxEnvKeys-1; i++ {
+		env63[fmt.Sprintf("USER_KEY_%02d", i)] = "v"
+	}
+	updated, err := core.UpdateEnv(svc.ID, env63, nil)
+	if err != nil {
+		t.Fatalf("UpdateEnv with 63 user keys should succeed: %v", err)
+	}
+	waitForVikingTerminal(t, core, updated.ID)
+
+	var persisted map[string]string
+	if err := json.Unmarshal([]byte(updated.EnvJSON), &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted[AgentMemoryProviderEnv] != MemoryProviderOpenViking {
+		t.Fatalf("expected AGENT_MEMORY_PROVIDER=%s, got %q", MemoryProviderOpenViking, persisted[AgentMemoryProviderEnv])
+	}
+	if _, err := core.UpdateEnv(updated.ID, persisted, nil); err != nil {
+		t.Fatalf("re-submitting persisted envJson must not self-lock: %v", err)
+	}
+}
