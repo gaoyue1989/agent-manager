@@ -12,8 +12,19 @@ public record BrowserProperties(
     @DefaultValue("6080") int viewPort,
     @DefaultValue("/websockify") String viewPath,
     @DefaultValue("60") long vncTicketTtlSeconds,
-    @DefaultValue List<String> allowedOriginPatterns
+    @DefaultValue List<String> allowedOriginPatterns,
+    @DefaultValue List<String> trustedProxyCidrs
 ) {
+
+    public BrowserProperties(
+            boolean enabled,
+            long takeoverTtlMinutes,
+            int viewPort,
+            String viewPath,
+            long vncTicketTtlSeconds,
+            List<String> allowedOriginPatterns) {
+        this(enabled, takeoverTtlMinutes, viewPort, viewPath, vncTicketTtlSeconds, allowedOriginPatterns, List.of());
+    }
 
     public BrowserProperties {
         if (allowedOriginPatterns != null) {
@@ -51,7 +62,21 @@ public record BrowserProperties(
     }
 
     public List<String> originPatterns() {
+        if (allowedOriginPatterns == null) {
+            return List.of();
+        }
         return allowedOriginPatterns.stream()
+            .filter(p -> p != null)
+            .map(String::trim)
+            .filter(p -> !p.isEmpty())
+            .toList();
+    }
+
+    public List<String> trustedProxyCidrList() {
+        if (trustedProxyCidrs == null) {
+            return List.of();
+        }
+        return trustedProxyCidrs.stream()
             .filter(p -> p != null)
             .map(String::trim)
             .filter(p -> !p.isEmpty())
