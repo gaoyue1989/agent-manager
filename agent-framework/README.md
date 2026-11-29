@@ -143,7 +143,8 @@ config/                                  # AGENT_CONFIG_DIR（默认 /config）
 | GET | `/tools` | 工具列表 |
 | GET | `/debug` | 调试页面（302 → `/debug/`） |
 | GET | `/debug/user-skills` | 全量用户技能索引（运维/调试；触顶截断带 `truncated=true`） |
-| GET | `/debug/monitor/overview` 、`/debug/monitor/sessions`、`/debug/monitor/messages` | 运营监控数据（调试页 Monitor 面板：跨用户汇总 / 会话列表（keyword/时间范围/onlyProblem 过滤）/ 消息检索） |
+| GET | `/debug/monitor/overview`、`/sessions`、`/messages`、`/tools` | 运营监控数据（调试页 Monitor 面板：跨用户汇总 / 会话列表 / 消息检索 / 工具调用明细） |
+| GET/PUT/POST/DELETE | `/skills/manage`、`/skills/{name}/toggle`、`/skills/upload`、`/skills/{name}/content` | 包内技能管理（只读挂载下返回 `X-Skills-Read-Only` / `X-Skills-Toggle-Writable`，启停经共享库 `skill_state` 持久化） |
 | GET | `/monitor` | 运营监控独立页（只读，仅挂载 Monitor 模块，静态资源复用 `/debug`） |
 | POST/GET | `/admin/reload` | OAF 配置动态 reload（`?scope=auto\|mcp\|agent`；失败保持旧配置 500；GET 为只读状态：已注册 MCP server） |
 | GET | `/system-prompt` | 系统提示词 |
@@ -151,10 +152,10 @@ config/                                  # AGENT_CONFIG_DIR（默认 /config）
 | GET | `/threads/{sid}/history` | 历史消息 + pendingConfirm（含文件下载卡片补齐） |
 | GET | `/threads/{sid}/llm-calls` | LLM 调用记录 |
 | GET | `/threads/{sid}/subscribe` | SSE 断连续传（`afterSeq` 回放 + 实时追赶，支持 `replyId` 过滤；终态补 `done`、被抢占补 `interrupted`） |
-| GET | `/threads/{sid}/status` | Turn 状态（`working` / `waiting_confirm` / `completed` / `interrupted` / `idle` / `failed`） |
-| POST | `/threads/{sid}/stop` | 单轮停止（协作式中断：写 `turn_stop` 栅栏 → 属主副本中断 agent；202 受理 / 404 无运行中 turn / 409 HITL 挂起 / 503 关闭；终态帧 `cancelled`） |
+| GET | `/threads/{sid}/status` | Turn 状态（`working` / `waiting_confirm` / `completed` / `interrupted` / `idle` / `failed`，并附带向后兼容布尔字段 `stopping`） |
+| POST | `/threads/{sid}/stop` | 单轮停止（协作式中断：写 `turn_stop` 栅栏 + Redis Pub/Sub `turn-stop:notify:<agent>` 毫秒级唤醒属主副本，MySQL 1s 轮询兜底；202 受理 / 404 无运行中 turn / 409 HITL 挂起或 `turn_not_ready` / 503 关闭；终态帧 `cancelled`） |
 | PATCH | `/threads/{sid}` | 更新会话（`title` 重命名 + `model` 会话模型切换） |
-| POST | `/threads/chat` | **主对话入口** 单次流 SSE（`{message?, userId?, sessionId?, fileIds?, model?, skills?}`；不传 sessionId 自动生成 UUID 并首发 `session_created`；Turn 租约排队 waiting 帧；model=绑定会话模型本 turn 生效、skills=本轮技能白名单（缺省全部、`[]`=无技能、未知名忽略，仅本轮生效不落库）） |
+| POST | `/threads/chat` | **主对话入口** 单次流 SSE（`{message?, userId?, sessionId?, fileIds?, model?, skills?, tools?, presetTurn?}`；不传 sessionId 自动生成 UUID 并首发 `session_created`；`presetTurn` 支持预设问答直落会话并跳过沙箱配额预检与 `/Skill` 注入） |
 | POST | `/threads/{sid}/confirm` | HITL 同步确认 |
 | POST | `/threads/{sid}/confirm-stream` | HITL 流式确认（新执行段重新 acquire 租约） |
 | GET/POST | `/models`；GET/PATCH/DELETE `/models/{id}` | 会话模型管理（系统模型 + 托管模型 CRUD；`?all=true` 含禁用；采样参数与方言见 AGENTS.md） |
@@ -243,6 +244,7 @@ TurnLeaseStore.acquire()  ── 抢租约（wait 15s 发 waiting 帧，120s 超
 | `AGENT_REDIS_URL` | `redis://127.0.0.1:6379` | | session_event 事件流存储（Redis Streams）；集群内必配 `redis://oaf-redis.agent-platform.svc.cluster.local:6379`（缺省指向 Pod 自身，事件不落地） |
 | `AGENT_REDIS_PREFIX` | 空 | | key 统一前缀（多 Agent 共用 Redis 的隔离切分；平台发布新服务自动派生 `{k8s 名}:`） |
 | `AGENT_TURN_STOP_ENABLED` / `_POLL_MS` / `_GRACE_MS` | `true` / `1000` / `15000` | | 单轮停止三参数（总开关 false=端点 503 / 属主停止派发轮询周期 / 协作式停止告警阈值） |
+| `AGENT_STAGE_PROGRESS_ENABLED` | `true` | 开启阶段进度提示（流式 `stage_progress` / `turn_progress_summary` 与历史 `stages` / `turn_summary`） |
 | `SANDBOX_ENABLED` | `false` | | 沙箱模式开关（true 时文件/Shell 在 OpenSandbox 隔离执行） |
 | `SANDBOX_IMAGE` | `opensandbox/code-interpreter:v1.1.0` | | 沙箱镜像 |
 | `SANDBOX_ENTRYPOINT` | `/opt/code-interpreter/code-interpreter.sh` | | 沙箱启动命令（逗号分隔） |

@@ -64,7 +64,7 @@ X-User-Id: <网关注入的用户身份>
 
 ### 4.1 执行中的 turn
 
-1. 属主副本按 `AGENT_TURN_STOP_POLL_MS`（默认 1s）轮询消费请求，调用 `HarnessAgent.interrupt(effectiveUserId, effectiveSessionId)`；
+1. `TurnStopService` 写库后同步触发本副本唤醒与 Redis Pub/Sub（通道 `turn-stop:notify:<agentNamespace>`，叠加 `AGENT_REDIS_PREFIX` 隔离）毫秒级通知属主副本调用 `HarnessAgent.interrupt(effectiveUserId, effectiveSessionId)`，同时保留 `AGENT_TURN_STOP_POLL_MS`（默认 1s）MySQL 轮询兜底；
 2. SDK 在下一个检查点中止（模型流 chunk 之间 / 每轮 reasoning、acting 前）；
 3. 事件流依次输出：
 
@@ -74,7 +74,7 @@ X-User-Id: <网关注入的用户身份>
 ```
 
 4. `cancelled` 属于终态类型，`/subscribe` 观察者据此收流；
-5. `/threads/{sid}/status` **不新增状态位**，归为终态 `completed`；
+5. `/threads/{sid}/status` **不新增 `state` 枚举值**，停止进行中返回 `stopping: true`，终态后归为 `state: completed, stopping: false`；
 6. `/threads/{sid}/history` 中对应 assistant 消息内容替换为「（本次回复已被用户停止）」，
    并附带 `"stopped": true`（只增字段，旧字段不变）。
 

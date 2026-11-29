@@ -131,12 +131,12 @@ curl http://localhost:8100/skills
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/skills/manage` | 全部技能（含禁用项，多一个 `enabled` 字段） |
-| GET | `/skills/available` | `/` 补全候选。按 `X-User-Id`（或 `?userId=`）合并该用户的 L4 技能；可选 `?skills=`（逗号分隔）：按本轮可用技能白名单过滤返回，缺省/空=不过滤（session-skill-list-design §6，#212） |
+| GET | `/skills/manage` | 全部技能（含禁用项，含 `enabled`、`displayName`、`readOnly`/`writable` 字段；响应头附带 `X-Skills-Read-Only` 与 `X-Skills-Toggle-Writable`） |
+| GET | `/skills/available` | `/` 补全候选（返回项含 `displayName`；规范技能名支持中文标点如 `（）`，`/Skill` 解析按最长前缀+右边界匹配）。按 `X-User-Id`（或 `?userId=`）合并该用户的 L4 技能；可选 `?skills=`（逗号分隔）白名单过滤 |
 | GET | `/skills/parse-refs?message=` | 预览消息中的 `/Skill` 解析结果：`{skills:[...], count}`；可选 `?skills=`（逗号分隔）：按本轮可用技能白名单过滤返回，缺省/空=不过滤（session-skill-list-design §6，#212） |
 | POST | `/skills/upload` | multipart `file`（.zip，≤20MB），返回 `{name, message, skill?}` |
 | DELETE | `/skills/{name}` | 删除（校验无 `..` / `/` / `\` 开头 `.`） |
-| PUT | `/skills/{name}/toggle` | 启停切换：`{name, enabled, message}` |
+| PUT | `/skills/{name}/toggle` | 启停切换：`{name, enabled, message}`；只读挂载且有共享库时写入 `skill_state` 表（无共享库返回 `403 read_only`）；只读挂载下上传/删除/改写内容返回 `403 read_only` |
 | GET | `/skills/{name}/content` | 读 `SKILL.md`：`{name, content}` |
 | PUT | `/skills/{name}/content` | 写 `SKILL.md`，body `{content}`（≤100KB） |
 | GET | `/skills/{name}/download` | **下载技能整目录为 zip**（`{name}.zip`，含 `scripts` 等资源、保留原始字节）；技能仅被 frontmatter 声明而无目录 → 404 |
@@ -827,8 +827,7 @@ curl -sN -G "http://localhost:8100/threads/acme-test-agent:thread-1/subscribe" \
 ### POST /threads/{sessionId}/stop
 
 停止当前运行中的 turn（**协作式中断**，完整接口契约见 [thread-stop-api.md](thread-stop-api.md)，设计见 [turn-stop-design.md](turn-stop-design.md)）。
-请求经共享存储 `turn_stop` 投递，由持有该 turn 的副本调用 SDK 按会话 interrupt；
-可在任意副本发起（无会话粘性）。停止只终止当前 turn，**不删除会话、不撤销已执行工具的副作用**。
+请求先落共享存储 `turn_stop`，再立即触发本副本唤醒与 Redis Pub/Sub（频道 `turn-stop:notify:<agentNamespace>`，叠加 `AGENT_REDIS_PREFIX` 实现多 Agent 共用 Redis 零串扰）毫秒级通知属主副本调用 SDK 按会话 interrupt，同时保留 `AGENT_TURN_STOP_POLL_MS` MySQL 轮询兜底；可在任意副本发起（无会话粘性）。停止只终止当前 turn，**不删除会话、不撤销已执行工具的副作用**。
 
 ```bash
 curl -X POST "http://localhost:8100/threads/acme-test-agent:thread-1/stop" \
@@ -871,6 +870,7 @@ curl http://localhost:8100/threads/acme-test-agent:thread-1/status
   "state": "completed",
   "latest_event_seq": 42,
   "reply_id": "reply-001",
+  "stopping": false,
   "pending_confirm": null
 }
 ```
@@ -886,8 +886,7 @@ curl http://localhost:8100/threads/acme-test-agent:thread-1/status
 | `interrupted` | 有事件但**无租约、无待确认**——执行副本崩溃或被抢占 | 展示中断态并允许重发 |
 
 > **`interrupted` 是 2026-09 起新增的第 5 态**（此前文档只写 4 态）。
-> **用户主动停止**（`POST /threads/{sid}/stop`）不新增状态位：事件流以 `cancelled` 收尾，
-> `/status` 归为 `completed`，history 中对应消息带 `stopped: true`。
+> **用户主动停止**（`POST /threads/{sid}/stop`）不新增 `state` 枚举值，但在停止进行中响应额外返回向后兼容布尔字段 `stopping: true`（便于前端刷新后识别停止态，避免重复触发或闪回生成态）；生效后事件流以 `cancelled` → `AGENT_END` 收尾，`/status` 归为 `state: completed, stopping: false`，history 中对应消息带 `stopped: true`。
 
 **503 语义：** 事件存储不可用时返回 `503 {"error":"event_store_unavailable"}`。
 **前端必须保留本地游标、不得重置为 0**——否则会触发整场重放。MySQL / Redis 任一不可用都会显式报错，
@@ -1135,7 +1134,7 @@ curl -X PUT http://localhost:8100/models/system/fallback   # 清除 DB 覆盖，
 | GET | `/debug/sandbox` | 沙箱状态（沙箱模式） |
 | GET | `/debug/sandbox-bindings` | 沙箱配额与绑定（sandbox-pool-opensandbox-design §4.8，PR-D）：lifecycle 配置回显（7 项）+ sandbox_binding 绑定表（跨副本聚合，user_key 脱敏、turn_running 由 turn_lease JOIN + updated_at 新鲜度双事实源派生）+ 本副本续期注册表健康 + 事件环形缓冲；lifecycle 未装配 fail-soft 返回 enabled=false（调试页「配额与绑定」区块数据源） |
 | POST | `/debug/sandbox-cleanup?retentionDays=N` | e2e L11 测试钩子（沙箱绑定过期清理手动触发，与 SessionCleanupService.cleanupSandboxBindings 同语义）；**仅 `SANDBOX_LIFECYCLE_E2E_HOOKS=true` 时注册**（默认不注册，POST 得 404，issue #293）；retentionDays 合法区间 1~365（默认 7，超界 400 bad_request）；lifecycle 未装配返回 enabled=false |
-| GET | `/debug/workspace` | 工作区文件浏览 |
+| GET | `/debug/workspace` | 工作区文件浏览（基于 `AGENT_WORKSPACE_DIR` 解析，自动过滤 `.skills-cache` 与符号链接，上限 `maxFiles=500`、`maxDepth=6`，触顶返回 `truncated: true`） |
 | GET | `/debug/logs` | 运行日志（内存 Appender）。query `level`（默认 all）、`limit`（默认 100，上限 500） |
 | GET | `/debug/user-skills` | 用户个人技能（L4）索引：`{count, users[], truncated?}` |
 
@@ -1157,14 +1156,14 @@ curl http://localhost:8100/actuator/health
 
 ## 数据库表（无状态单次流架构）
 
-自建 14 张表，表结构由 **Flyway 迁移**管理（`src/main/resources/db/migration/` V1–V19，启动自动执行，
+自建 15 张表，表结构由 **Flyway 迁移**管理（`src/main/resources/db/migration/` V1–V21，启动自动执行，
 存量库自动 baseline；演进一律新增迁移文件，代码内不再手工 DDL）：`confirm_context`（V16 补 `skills` 列）/
 `turn_lease` / `tool_audit_log`（V17 补 `result_state` 列）/ `ui_context` / `file_asset` /
 `model_config` / `session_user` / `session_message`（V5，消息轨归档；V14 补 `trace_id`）/
 `remote_task_registry`（V8，远程子任务在途登记）/ `turn_intent`（V10，排队 turn 意图）/
 `turn_stop`（V13，单轮停止请求）/ `sandbox_user`（V15，单用户沙箱配额计数锚，binding_count 与绑定行数不变量）/
 `sandbox_binding`（V15，沙箱借出簿记：uk_sandbox/uk_session 唯一键 + PENDING 占额行；见 sandbox-pool-opensandbox-design §4.1）/
-`session_context`（V19，会话注入上下文持久化）；历史 `kv_sync_key` 表已于 V18 删除。
+`session_context`（V19，会话注入上下文持久化）/ `skill_state`（V20 新增，V21 将 `skill_name` 调整为 `utf8mb4_bin` 区分大小写，供只读挂载下包内技能启停持久化）；历史 `kv_sync_key` 表已于 V18 删除。
 设计与规范见 [db-migration-flyway-design.md](../../docs/design/db-migration-flyway-design.md)。
 
 事件流（`session_event`）已整体迁至 Redis Streams，见本节末。SDK 侧的

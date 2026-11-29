@@ -51,7 +51,7 @@ GET    /api/v1/console/workspaces/:ws/tools
 POST   /api/v1/console/workspaces/:ws/tools          （owner/admin）
   {name, transport, endpoint, authType?, authToken?, timeoutSec?, toolScope?, permissions?, directReturn?}
   → 201；name 冲突 400 duplicate_name；endpoint 须 http(s)；permissions / directReturn 形态非法 400（validatePermissions / validateDirectReturn）
-PATCH  /api/v1/console/workspaces/:ws/tools/:id      （局部更新；authToken 传 "" = 清除；directReturn 缺省 = 不变）
+PATCH  /api/v1/console/workspaces/:ws/tools/:id      （局部更新；authType 仅接受 none|bearer，切为 none 时清除 authToken 并重置 status=unverified；toolScope 须为 JSON 对象或 null；authToken 传 "" = 清除；directReturn 缺省 = 不变；verify 探测阻止 loopback/link-local 与 HTTP 重定向以防 SSRF）
 POST   /api/v1/console/workspaces/:ws/tools/:id/verify
   → {data:{ok, toolCount, tools:[{name,description}], latencyMs, error}}
      // MCP initialize + tools/list 探测（Go 侧最小 MCP 客户端：POST {endpoint} initialize → tools/list）

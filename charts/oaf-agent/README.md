@@ -47,7 +47,7 @@ rewrite-target `/$2` 统一生效；ingress-nginx 正则按长度降序，更长
 | `mysql.createDatabase` | 缺省 false | true 时启用建库 hook Job（`mysql.jobImage` 缺省 `mysql:8.0`，离线环境改为内网引用）；建库目标从 env/secretEnv 的 `CHECKPOINT_JDBC_URL` 解析，账号取 `CHECKPOINT_USERNAME`/`CHECKPOINT_PASSWORD`（缺省 root） |
 | `imagePullSecrets` / `resources` / `replicas`（缺省 2）/ `podAnnotations` | 可选 | — |
 
-渲染期 `oaf-agent.validate` 守卫（缺值/非法值 `helm install` 直接失败）：fullname 格式与长度、镜像两必填、configInjection.mode、env.AGENT_CONFIG_DIR 与 configInjection.dir 一致、replicas ≥1、ingress 双模式参数、tls secretName、mysql 建库前提。
+渲染期 `oaf-agent.validate` 守卫（缺值/非法值 `helm install` 直接失败）：fullname 格式与长度、镜像两必填、configInjection.mode、env.AGENT_CONFIG_DIR 与 configInjection.dir 一致、replicas ≥1、ingress 双模式参数（`ingress.mode=router` 禁止与 `ingress.tls.enabled=true` 同开，TLS 由共享 router 终止）、tls secretName、mysql 建库前提。
 
 ## 部署示例（host 模式）
 
