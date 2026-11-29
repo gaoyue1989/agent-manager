@@ -98,6 +98,9 @@ public class AguiRunController {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private io.agentmanager.framework.config.StageProgressConfig stageProgressConfig;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.service.TurnStopWatcher turnStopWatcher;
     private final AguiEventCodec codec;
     private final Duration heartbeatInterval;
 
@@ -618,6 +621,9 @@ public class AguiRunController {
         }
         event = directReturnJoiner.apply(event);
         if (stageProgress != null) {
+            if (turnStopWatcher != null && turnStopWatcher.isStopRequested(replyId)) {
+                stageProgress.markStopped();
+            }
             event = stageProgress.process(event);
             if (event == null) {
                 return;
