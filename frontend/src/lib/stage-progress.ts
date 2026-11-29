@@ -4,6 +4,8 @@ export interface StageAwareMsg {
   pending?: boolean;
   stages?: string[];
   turnSummary?: string;
+  confirm?: unknown;
+  quota?: unknown;
 }
 
 export interface GroupedRenderItem<T extends StageAwareMsg> {
@@ -18,7 +20,7 @@ export function appendStageStep<T extends StageAwareMsg>(messages: T[], text: un
   if (!trimmed) return messages;
   const next = [...messages];
   for (let i = next.length - 1; i >= 0; i--) {
-    if (next[i].role === "assistant") {
+    if (next[i].role === "assistant" && !next[i].confirm && !next[i].quota) {
       const prevStages = next[i].stages ?? [];
       if (prevStages.length > 0 && prevStages[prevStages.length - 1] === trimmed) {
         return messages;
@@ -36,7 +38,7 @@ export function setTurnSummary<T extends StageAwareMsg>(messages: T[], summary: 
   if (!trimmed) return messages;
   const next = [...messages];
   for (let i = next.length - 1; i >= 0; i--) {
-    if (next[i].role === "assistant") {
+    if (next[i].role === "assistant" && !next[i].confirm && !next[i].quota) {
       next[i] = { ...next[i], turnSummary: trimmed };
       return next;
     }
@@ -47,25 +49,27 @@ export function setTurnSummary<T extends StageAwareMsg>(messages: T[], summary: 
 export function groupRenderItems<T extends StageAwareMsg>(messages: T[]): GroupedRenderItem<T>[] {
   const items: GroupedRenderItem<T>[] = [];
   let pendingTools: T[] = [];
+  let nonToolIdx = 0;
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
     if (m.role === "tool") {
       pendingTools.push(m);
       continue;
     }
+    const stableKey = nonToolIdx++;
     if (m.role === "assistant" && (m.stages?.length || m.turnSummary)) {
-      items.push({ key: i, msg: m, tools: pendingTools });
+      items.push({ key: stableKey, msg: m, tools: pendingTools });
       pendingTools = [];
       continue;
     }
     for (let j = 0; j < pendingTools.length; j++) {
-      items.push({ key: i * 1000 + j, msg: pendingTools[j], tools: [] });
+      items.push({ key: (stableKey + 1) * 10000 + j, msg: pendingTools[j], tools: [] });
     }
     pendingTools = [];
-    items.push({ key: i, msg: m, tools: [] });
+    items.push({ key: stableKey, msg: m, tools: [] });
   }
   for (let j = 0; j < pendingTools.length; j++) {
-    items.push({ key: messages.length * 1000 + j, msg: pendingTools[j], tools: [] });
+    items.push({ key: (nonToolIdx + 1) * 10000 + j, msg: pendingTools[j], tools: [] });
   }
   return items;
 }

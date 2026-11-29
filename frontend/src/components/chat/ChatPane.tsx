@@ -161,10 +161,21 @@ export default function ChatPane({
       msgs.push(...contextMessagesFromHistory(data));
       let pendingStages: string[] = [];
       let pendingSummary: string | undefined;
-      for (const m of (data.messages ?? [])) {
-        if (m.role === "user") {
+      const flushPendingStages = () => {
+        if (pendingStages.length > 0 || pendingSummary) {
+          msgs.push({
+            role: "assistant",
+            content: "",
+            ...(pendingStages.length > 0 ? { stages: pendingStages } : {}),
+            ...(pendingSummary ? { turnSummary: pendingSummary } : {}),
+          });
           pendingStages = [];
           pendingSummary = undefined;
+        }
+      };
+      for (const m of (data.messages ?? [])) {
+        if (m.role === "user") {
+          flushPendingStages();
           msgs.push({ role: "user", content: m.content ?? "" });
         } else if (m.role === "assistant") {
           if (Array.isArray(m.stages)) {
@@ -207,6 +218,7 @@ export default function ChatPane({
           }
         }
       }
+      flushPendingStages();
       // 产出文件卡片：挂到最后一条 assistant 气泡（与 SSE file_ready 渲染一致）
       const files: FileCard[] = (data.files ?? []).map((f: any) => ({
         file_id: f.file_id, file_name: f.file_name, mime_type: f.mime_type,
