@@ -407,6 +407,11 @@ public final class StateDataParser {
      * @param toolOutputMaxChars 单个工具结果保留的最大字符数；{@code <= 0} 表示不截断
      */
     public static List<Map<String, Object>> toRoleContentList(JsonNode messagesArray, int toolOutputMaxChars) {
+        return toRoleContentList(messagesArray, toolOutputMaxChars, true);
+    }
+
+    public static List<Map<String, Object>> toRoleContentList(JsonNode messagesArray, int toolOutputMaxChars,
+                                                              boolean stageProgressEnabled) {
         if (messagesArray == null || !messagesArray.isArray()) {
             return List.of();
         }
@@ -432,28 +437,22 @@ public final class StateDataParser {
                 ? UploadWorkspaceInjector.stripUploadHints(
                     SkillInjectionService.stripInjectedSkills(extractContentText(m)))
                 : extractContentText(m);
-            StageProgressParser.ParsedContent stageParsed = "assistant".equals(role)
-                ? StageProgressParser.parse(rawContent)
-                : new StageProgressParser.ParsedContent(rawContent, List.of(), null);
-            var content = stageParsed.cleanText();
-            // 用户主动停止后的 SDK 恢复消息（generateReason=INTERRUPTED，文案固定为
-            // "I noticed that you have interrupted me…"）：不是模型输出，history 展示层
-            // 换成本地化提示并打 stopped 标记，与实时流的 cancelled 终态帧对齐。
             var generateReason = m.path("metadata")
                 .path(io.agentscope.core.message.Msg.METADATA_GENERATE_REASON).asText("");
             boolean stopped = generateReason.equals(
                 io.agentscope.core.message.GenerateReason.INTERRUPTED.name());
+            boolean directReturn = generateReason.equals(
+                io.agentscope.core.message.GenerateReason.TOOL_RETURN_DIRECT.name());
+            boolean parseStages = stageProgressEnabled && "assistant".equals(role) && !directReturn;
+            StageProgressParser.ParsedContent stageParsed = parseStages
+                ? StageProgressParser.parse(rawContent)
+                : new StageProgressParser.ParsedContent(rawContent, List.of(), null);
+            var content = stageParsed.cleanText();
             if (stopped) {
                 content = "（本次回复已被用户停止）";
             }
-            // 用户上传文件 id（写入侧 UploadWorkspaceInjector.METADATA_FILE_IDS）：供 history
-            // 层把上传卡片挂回本用户消息。纯文件轮（无文本）也借此保留，不被下面的"空消息"剪掉
             var fileIds = "user".equals(role) ? extractFileIds(m) : List.<String>of();
             var tools = extractToolCalls(m, resultsByCallId);
-            // 直返收尾消息（issue #492）：纯图片直返的 content 无 text 块、也无 tool_use，
-            // 真实内容（ImageBlock）经 blocks 下发，不得按"空消息"剪掉
-            boolean directReturn = generateReason.equals(
-                io.agentscope.core.message.GenerateReason.TOOL_RETURN_DIRECT.name());
             if (content.isBlank() && tools.isEmpty() && fileIds.isEmpty() && !directReturn && stageParsed.stages().isEmpty() && stageParsed.turnSummary() == null) {
                 continue;
             }
@@ -489,7 +488,7 @@ public final class StateDataParser {
                 msg.put("turn_reply_id", turnReplyId);
             }
             List<String> resolvedStages = stageParsed.stages();
-            if ("assistant".equals(role) && resolvedStages.isEmpty() && !tools.isEmpty()) {
+            if (stageProgressEnabled && "assistant".equals(role) && !directReturn && resolvedStages.isEmpty() && !tools.isEmpty()) {
                 List<String> names = new ArrayList<>(tools.size());
                 for (var t : tools) {
                     Object n = t.get("name");
@@ -513,7 +512,7 @@ public final class StateDataParser {
             }
             // 有序块序列（只增不改的附加字段）：content/tool_calls 是两条平行提取，彼此先后已丢，
             // Debug Console 据此按真实发生顺序渲染（缺省时前端退回「工具组在上」旧布局）
-            var blocks = extractOrderedBlocks(m);
+            var blocks = extractOrderedBlocks(m, parseStages);
             if (!blocks.isEmpty()) {
                 msg.put("blocks", blocks);
             }
@@ -663,7 +662,7 @@ public final class StateDataParser {
      *         {@code {type:"image", media_type, data?/url?}}；
      *         content 非数组（旧格式字符串 / 缺失）时为空列表，调用方据此不写 blocks 键
      */
-    private static List<Map<String, Object>> extractOrderedBlocks(JsonNode msg) {
+    private static List<Map<String, Object>> extractOrderedBlocks(JsonNode msg, boolean stripStageTags) {
         var content = msg.path("content");
         if (!content.isArray() || !"assistant".equals(extractRole(msg))) {
             return List.of();
@@ -672,7 +671,8 @@ public final class StateDataParser {
         for (var block : content) {
             var type = block.path("type").asText("");
             if ("text".equals(type)) {
-                var text = StageProgressParser.parse(block.path("text").asText("")).cleanText();
+                var rawBlockText = block.path("text").asText("");
+                var text = stripStageTags ? StageProgressParser.parse(rawBlockText).cleanText() : rawBlockText;
                 if (text.isBlank()) {
                     continue;
                 }

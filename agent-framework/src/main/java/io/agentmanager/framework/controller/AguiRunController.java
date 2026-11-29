@@ -301,15 +301,17 @@ public class AguiRunController {
                 mcpToolRegistrar::resolveToolCallMeta,
                 (type, payload) -> emitSyntheticAgui(threadId, runId, type, payload));
             var directReturnJoiner = new io.agentmanager.framework.service.DirectReturnDeltaJoiner();
+            var codecCtx = codec.newContext(threadId, runId);
             var stageProgress = (stageProgressConfig == null || stageProgressConfig.enabled())
                 ? new io.agentmanager.framework.service.StageProgressTracker(
                     threadId, runId,
                     (type, payload) -> emitSyntheticAgui(threadId, runId, type, payload),
-                    mcpToolRegistrar::displayNameFor)
+                    mcpToolRegistrar::displayNameFor,
+                    delta -> {
+                        String pa = codec.encode(delta, codecCtx);
+                        eventBus.emitAgui(threadId, delta, runId, payloadForEvent(delta), pa);
+                    })
                 : null;
-            // run 级编码上下文：blockId→messageId 映射、token 累计、pending interrupts
-            // 都是 run 级状态——必须跨事件复用，不能逐事件新建
-            var codecCtx = codec.newContext(threadId, runId);
             var renderer = new AguiTailRenderer(threadId, runId);
             // 本 turn 触及的桶 key（toolCallId），收尾统一清理（A4，与 /chat 同模式）
             var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
@@ -449,13 +451,17 @@ public class AguiRunController {
                 mcpToolRegistrar::resolveToolCallMeta,
                 (type, payload) -> emitSyntheticAgui(threadId, runId, type, payload));
             var directReturnJoiner = new io.agentmanager.framework.service.DirectReturnDeltaJoiner();
+            var codecCtx = codec.newContext(threadId, runId);
             var stageProgress = (stageProgressConfig == null || stageProgressConfig.enabled())
                 ? new io.agentmanager.framework.service.StageProgressTracker(
                     threadId, runId,
                     (type, payload) -> emitSyntheticAgui(threadId, runId, type, payload),
-                    mcpToolRegistrar::displayNameFor)
+                    mcpToolRegistrar::displayNameFor,
+                    delta -> {
+                        String pa = codec.encode(delta, codecCtx);
+                        eventBus.emitAgui(threadId, delta, runId, payloadForEvent(delta), pa);
+                    })
                 : null;
-            var codecCtx = codec.newContext(threadId, runId);
             var renderer = new AguiTailRenderer(threadId, runId);
 
             // 播种已确认的工具调用：SDK ToolResultEventConverter 有 hasStartedToolCall 守卫

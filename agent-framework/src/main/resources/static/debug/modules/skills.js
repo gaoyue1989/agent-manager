@@ -59,11 +59,13 @@ async function loadSkills() {
   const body = document.getElementById('skillsBody');
   const summary = document.getElementById('skillsSummary');
   var dirReadOnly = false;
+  var toggleWritable = true;
   try {
     if (typeof ctx.api.getSkillsManageWithMeta === 'function') {
       var res = await ctx.api.getSkillsManageWithMeta();
       skillData = (res && res.skills) || [];
       dirReadOnly = !!(res && res.readOnly);
+      toggleWritable = !(res && res.toggleWritable === false);
     } else {
       skillData = (await ctx.api.getSkillsManage()) || [];
     }
@@ -118,7 +120,8 @@ async function loadSkills() {
       '<div class="panel-body">' +
         '<p style="color:var(--text-dim);font-size:11px">' + ctx.utils.esc(s.description || '暂无描述') + '</p>' +
         '<div class="skill-actions">' +
-          '<button class="btn small skill-toggle-btn" data-idx="' + idx + '">' +
+          '<button class="btn small skill-toggle-btn" data-idx="' + idx + '"' +
+            (!toggleWritable ? ' disabled title="当前技能目录只读且未配置共享数据库，不支持启停切换"' : '') + '>' +
             (s.enabled !== false ? '禁用' : '启用') +
           '</button>' +
           '<button class="btn small skill-detail-btn" data-idx="' + idx + '">详情</button>' +

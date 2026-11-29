@@ -57,6 +57,7 @@ public class VikingSessionCommitStateStore implements AgentStateStore {
     /** slot 键 → 真实用户反查（Channel 链路 slot.userId=前端 sessionId=session_user.session_id；
      *  A2A 链路 slot.sessionId 才是会话键，userId 是真实用户不得反查——见 SessionKeyResolver） */
     private final SessionUserStore sessionUserStore;
+    private final boolean stageProgressEnabled;
     /** Pod 本地去重集（slotKey → msg ids）；容量护栏超限整体清空（宁可重复不可丢消息）。
      *  实例字段：装饰器每 Pod 单实例，static 会把去重态泄漏到不同装配世代（reload/测试）。 */
     final Map<String, Set<String>> seenBySlot = BoundedLruMap.of(SLOT_CAPACITY);
@@ -75,9 +76,16 @@ public class VikingSessionCommitStateStore implements AgentStateStore {
 
     public VikingSessionCommitStateStore(AgentStateStore delegate, VikingMemoryClient client,
                                          SessionUserStore sessionUserStore) {
+        this(delegate, client, sessionUserStore, true);
+    }
+
+    public VikingSessionCommitStateStore(AgentStateStore delegate, VikingMemoryClient client,
+                                         SessionUserStore sessionUserStore,
+                                         boolean stageProgressEnabled) {
         this.delegate = delegate;
         this.client = client;
         this.sessionUserStore = sessionUserStore;
+        this.stageProgressEnabled = stageProgressEnabled;
     }
 
     @Override
@@ -191,7 +199,7 @@ public class VikingSessionCommitStateStore implements AgentStateStore {
                 }
                 var role = msg.getRole() != null ? msg.getRole().name().toLowerCase() : "user";
                 var text = msg.getTextContent();
-                if ("assistant".equals(role) && text != null) {
+                if (stageProgressEnabled && "assistant".equals(role) && text != null) {
                     text = StageProgressParser.parse(text).cleanText();
                 }
                 if (text == null || text.isBlank()) {

@@ -429,6 +429,7 @@ Store/Bridge 层把 DB/Redis 异常吞成默认值（catch → `false`/`null`）
 | `AGENT_HISTORY_ARCHIVE_ENABLED` | `true` | | 会话消息轨归档开关：AgentState 落库时把 context 消息 write-through 归档到 session_message，history 返回双源合并视图（压缩后历史可查）；false 完全回退现状（见 docs/session-history-archive-design.md） |
 | `AGENT_SESSION_CONTEXT_MAX_TOTAL_CHARS` | `30000` | | 会话注入上下文的会话合计字符上限（单会话全部资料名之和，超限 413 `context_budget_exceeded`）。系统提示词的增长不计入压缩触发条件，模型窗口较小的服务应同步下调。没有启用开关：调用 `POST /threads/{sid}/context` 即对该会话生效，未注入的会话行为不变 |
 | `AGENT_TURN_STOP_ENABLED` | `true` | | 单轮停止总开关（`POST /threads/{sid}/stop`，docs/turn-stop-design.md）：false = 端点 503、属主不轮询，行为回退「只能断流」 |
+| `AGENT_STAGE_PROGRESS_ENABLED` | `true` | 是否启用工具执行阶段进度播报（`<stage>`/`<summary>` 与兜底阶段时间线）；设为 `false` 可彻底回退实时流、历史回放与记忆归档 |
 | `AGENT_TURN_STOP_POLL_MS` | `1000` | | 属主副本停止派发轮询周期（ms，下限 100）：所有活跃 turn 共用一次 `turn_stop` 查询，成本与并发 turn 数解耦 |
 | `AGENT_TURN_STOP_GRACE_MS` | `15000` | | 协作式停止告警阈值（ms）：超时仍无终态只打 WARN（通常是阻塞中的工具调用，SDK 检查点在步骤之间），不做破坏性收尾 |
 | `AGENT_MEMORY_ENABLED` | `true` | | 记忆总开关：`false` = 完全关闭记忆——不注册 `memory_*` 工具 + 不执行 flush/整合（`disableMemoryHooks` + `disableMemoryTools`）；沙箱不再注入/回写记忆文件（技能回写不受影响） |

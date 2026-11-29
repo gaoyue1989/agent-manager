@@ -665,7 +665,7 @@ public class ChatStreamController {
             // 直返多块文本分隔（issue #494）：SDK 直返 delta 块间无分隔而 /history 以
             // 换行拼接，实时流按 /history 口径重写。turn 闭包局部对象，随 turn 丢弃。
             var directReturnJoiner = new io.agentmanager.framework.service.DirectReturnDeltaJoiner();
-            var stageProgress = (stageProgressConfig == null || stageProgressConfig.enabled())
+            var stageProgress = (presetTurn == null && (stageProgressConfig == null || stageProgressConfig.enabled()))
                 ? new io.agentmanager.framework.service.StageProgressTracker(
                     finalSessionId, replyId,
                     (type, payload) -> eventBus.emitSynthetic(finalSessionId, replyId, type, payload),
@@ -947,6 +947,9 @@ public class ChatStreamController {
         // 直返多块文本分隔（issue #494）：先于一切消费方重写，SSE/落库/回放同帧一致
         event = directReturnJoiner.apply(event);
         if (stageProgress != null) {
+            if (turnStopWatcher != null && turnStopWatcher.isStopRequested(replyId)) {
+                stageProgress.markStopped();
+            }
             event = stageProgress.process(event);
             if (event == null) {
                 return;

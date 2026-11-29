@@ -483,6 +483,9 @@ public class ConfirmController {
         // 直返多块文本分隔（issue #494）：先于一切消费方重写，SSE/落库/回放同帧一致
         event = directReturnJoiner.apply(event);
         if (stageProgress != null) {
+            if (turnStopWatcher != null && turnStopWatcher.isStopRequested(replyId)) {
+                stageProgress.markStopped();
+            }
             event = stageProgress.process(event);
             if (event == null) {
                 return;

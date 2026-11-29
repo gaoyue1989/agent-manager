@@ -45,11 +45,20 @@ public class StageProgressMiddleware implements MiddlewareBase {
     @Override
     public Flux<AgentEvent> onReasoning(Agent agent, RuntimeContext ctx, ReasoningInput input,
                                         Function<ReasoningInput, Flux<AgentEvent>> next) {
-        if (!enabled || input == null || input.tools() == null || input.tools().isEmpty()) {
-            return next.apply(input);
+        if (input == null) {
+            return next.apply(null);
         }
         List<Msg> messages = input.messages();
-        if (messages == null || !isEnabledForTurn(messages) || hasInstruction(messages)) {
+        boolean turnEnabled = enabled && input.tools() != null && !input.tools().isEmpty()
+            && messages != null && isEnabledForTurn(messages);
+        if (!turnEnabled) {
+            List<Msg> cleaned = stripHistoricalStageTags(messages);
+            if (cleaned != messages) {
+                return next.apply(new ReasoningInput(cleaned, input.tools(), input.options()));
+            }
+            return next.apply(input);
+        }
+        if (hasInstruction(messages)) {
             return next.apply(input);
         }
         List<Msg> updated = new ArrayList<>(messages.size() + 1);
@@ -98,6 +107,38 @@ public class StageProgressMiddleware implements MiddlewareBase {
             }
         }
         return false;
+    }
+
+    private static List<Msg> stripHistoricalStageTags(List<Msg> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return messages;
+        }
+        boolean anyChanged = false;
+        List<Msg> out = new ArrayList<>(messages.size());
+        for (Msg m : messages) {
+            if (m != null && m.getRole() == MsgRole.ASSISTANT && m.getContent() != null) {
+                boolean msgChanged = false;
+                List<ContentBlock> blocks = new ArrayList<>(m.getContent().size());
+                for (ContentBlock b : m.getContent()) {
+                    if (b instanceof TextBlock tb && tb.getText() != null && tb.getText().contains("<")) {
+                        String clean = StageProgressParser.parse(tb.getText()).cleanText();
+                        if (!clean.equals(tb.getText())) {
+                            blocks.add(TextBlock.builder().text(clean).build());
+                            msgChanged = true;
+                            continue;
+                        }
+                    }
+                    blocks.add(b);
+                }
+                if (msgChanged) {
+                    out.add(m.withContent(blocks));
+                    anyChanged = true;
+                    continue;
+                }
+            }
+            out.add(m);
+        }
+        return anyChanged ? List.copyOf(out) : messages;
     }
 
     private static Msg appendToSystem(Msg sys) {

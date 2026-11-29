@@ -84,6 +84,8 @@ public class ThreadController {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SessionContextStore sessionContextStore;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.config.StageProgressConfig stageProgressConfig;
 
     /** 测试用简化构造：不注入 state 读取器配置（用默认截断上限，不启用归档合并） */
     public ThreadController(DataSource dataSource,
@@ -862,7 +864,8 @@ public class ThreadController {
                 }
             }
 
-            var dtos = io.agentmanager.framework.service.StateDataParser.toRoleContentList(merged, toolOutputMaxChars);
+            boolean stageEnabled = stageProgressConfig == null || stageProgressConfig.enabled();
+            var dtos = io.agentmanager.framework.service.StateDataParser.toRoleContentList(merged, toolOutputMaxChars, stageEnabled);
             var messages = postProcessMerged(dtos, archivedIds, replyByMsgId, createdAtByMsgId, traceIdByMsgId);
             fillReplyIds(sessionId, messages);
             return new HistoryView(messages, hasMore, nextBeforeId);
@@ -1099,9 +1102,10 @@ public class ThreadController {
             if (stateData == null) {
                 return List.of();
             }
+            boolean stageEnabled = stageProgressConfig == null || stageProgressConfig.enabled();
             var msgs = io.agentmanager.framework.service.StateDataParser
                 .toRoleContentList(io.agentmanager.framework.service.StateDataParser
-                    .findMessagesArray(stateData), toolOutputMaxChars);
+                    .findMessagesArray(stateData), toolOutputMaxChars, stageEnabled);
             var normalized = normalizeCompactionSummaries(msgs);
             fillReplyIds(sessionId, normalized);
             return normalized;

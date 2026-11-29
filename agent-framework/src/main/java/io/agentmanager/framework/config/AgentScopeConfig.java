@@ -487,7 +487,8 @@ public class AgentScopeConfig {
             io.agentmanager.framework.service.SessionMessageStore sessionMessageStore,
             io.agentmanager.framework.config.HistoryConfig historyConfig,
             org.springframework.beans.factory.ObjectProvider<io.agentmanager.framework.service.VikingMemoryClient> vikingClientProvider,
-            org.springframework.beans.factory.ObjectProvider<io.agentmanager.framework.config.VikingConfig> vikingCfgProvider) {
+            org.springframework.beans.factory.ObjectProvider<io.agentmanager.framework.config.VikingConfig> vikingCfgProvider,
+            org.springframework.beans.factory.ObjectProvider<io.agentmanager.framework.config.StageProgressConfig> stageProgressCfgProvider) {
         var dbName = props.checkpoint().resolvedDbName();
         var harness = props.harness() != null ? props.harness() : AgentManagerProperties.HarnessConfig.defaults();
         // AgentStateStore 装饰链（自内向外，顺序不可换）：
@@ -505,9 +506,11 @@ public class AgentScopeConfig {
         var vikingCfg = vikingCfgProvider.getIfAvailable();
         var vikingClient = vikingClientProvider.getIfAvailable();
         if (vikingSessionCommitEnabled(vikingClient, vikingCfg, harness)) {
+            var stageProgressCfg = stageProgressCfgProvider.getIfAvailable();
             agentStateStore = new io.agentmanager.framework.service.VikingSessionCommitStateStore(
                 agentStateStore, vikingClient,
-                new io.agentmanager.framework.service.SessionUserStore(dataSource));
+                new io.agentmanager.framework.service.SessionUserStore(dataSource),
+                stageProgressCfg == null || stageProgressCfg.enabled());
         }
         if (historyConfig == null || historyConfig.archiveEnabled()) {
             agentStateStore = new io.agentmanager.framework.service.SessionMessageArchiveStateStore(

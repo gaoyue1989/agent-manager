@@ -18,7 +18,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import javax.sql.DataSource;
 
 import org.slf4j.Logger;
@@ -54,7 +53,6 @@ public class SkillManageService {
     private final Path skillsDir;
     private final DataSource dataSource;
     private final String agentSlug;
-    private volatile boolean stateTableReady;
 
     public SkillManageService(AgentManagerProperties props) {
         this(props, null, null);
@@ -147,10 +145,15 @@ public class SkillManageService {
             var skillRoot = located.skillRoot();
             var skillMd = located.skillMd();
 
-            // 3. 从 SKILL.md frontmatter 提取 name
-            var skillName = SkillZipSupport.extractSkillName(skillMd);
+            var frontmatterName = SkillZipSupport.extractSkillName(skillMd);
+            if (frontmatterName != null && !frontmatterName.isBlank()
+                    && !SkillZipSupport.isShellSafeSegment(frontmatterName)) {
+                SkillZipSupport.deleteRecursive(tmpDir);
+                throw new IllegalArgumentException("SKILL.md frontmatter name '" + frontmatterName
+                    + "' 包含不支持的字符（空白、路径分隔符或 shell 元字符）");
+            }
+            var skillName = frontmatterName;
             if (skillName == null || skillName.isBlank()) {
-                // 降级：用包裹目录名或 zip 文件名
                 if (!skillRoot.equals(tmpDir)) {
                     skillName = skillRoot.getFileName().toString();
                 } else {
@@ -158,7 +161,6 @@ public class SkillManageService {
                 }
             }
 
-            // 4. 名称安全校验
             skillName = SkillZipSupport.sanitizeSkillName(skillName);
             if (skillName == null || skillName.isBlank()) {
                 SkillZipSupport.deleteRecursive(tmpDir);
@@ -290,8 +292,15 @@ public class SkillManageService {
             throw new IllegalArgumentException("Skill '" + name + "' 不存在");
         }
         var canonical = SkillZipSupport.canonicalSkillName(dir);
+        if (!isSkillsDirWritable()) {
+            if (dataSource == null) {
+                throw new IOException("当前技能目录为只读挂载且未配置共享数据库，无法持久化启停状态");
+            }
+            boolean nowEnabled = toggleSkillInDb(canonical, dir.getFileName().toString());
+            log.info("Skill '{}' {}", name, nowEnabled ? "enabled" : "disabled");
+            return nowEnabled;
+        }
         var disabled = loadDisabledSet();
-
         boolean nowEnabled;
         if (disabled.contains(canonical)) {
             disabled.remove(canonical);
@@ -409,32 +418,15 @@ public class SkillManageService {
 
     // ========== 启停状态持久化 ==========
 
-    private void ensureStateTable(Connection conn) throws SQLException {
-        if (stateTableReady) {
-            return;
-        }
-        try (Statement st = conn.createStatement()) {
-            st.execute("CREATE TABLE IF NOT EXISTS skill_state ("
-                + "agent_slug VARCHAR(128) NOT NULL, "
-                + "skill_name VARCHAR(255) NOT NULL, "
-                + "disabled BOOLEAN NOT NULL DEFAULT TRUE, "
-                + "updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, "
-                + "PRIMARY KEY (agent_slug, skill_name))");
-        }
-        stateTableReady = true;
-    }
-
     private Set<String> loadDisabledSetFromDb() {
         var out = new HashSet<String>();
-        try (Connection conn = dataSource.getConnection()) {
-            ensureStateTable(conn);
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT skill_name FROM skill_state WHERE agent_slug = ? AND disabled = TRUE")) {
-                ps.setString(1, agentSlug);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        out.add(rs.getString(1));
-                    }
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                 "SELECT skill_name FROM skill_state WHERE agent_slug = ? AND disabled = TRUE")) {
+            ps.setString(1, agentSlug);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(rs.getString(1));
                 }
             }
             return normalizeToCanonicalNames(out);
@@ -444,29 +436,40 @@ public class SkillManageService {
         }
     }
 
-    private void saveDisabledSetToDb(Set<String> disabled) throws IOException {
+    private boolean toggleSkillInDb(String canonical, String dirName) throws IOException {
         try (Connection conn = dataSource.getConnection()) {
-            ensureStateTable(conn);
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
-                try (PreparedStatement del = conn.prepareStatement(
-                        "DELETE FROM skill_state WHERE agent_slug = ?")) {
-                    del.setString(1, agentSlug);
-                    del.executeUpdate();
-                }
-                if (!disabled.isEmpty()) {
-                    try (PreparedStatement ins = conn.prepareStatement(
-                            "INSERT INTO skill_state (agent_slug, skill_name, disabled) VALUES (?, ?, TRUE)")) {
-                        for (String name : disabled) {
-                            ins.setString(1, agentSlug);
-                            ins.setString(2, name);
-                            ins.addBatch();
-                        }
-                        ins.executeBatch();
+                int deleted;
+                if (dirName != null && !dirName.equals(canonical)) {
+                    try (PreparedStatement del = conn.prepareStatement(
+                            "DELETE FROM skill_state WHERE agent_slug = ? AND skill_name IN (?, ?)")) {
+                        del.setString(1, agentSlug);
+                        del.setString(2, canonical);
+                        del.setString(3, dirName);
+                        deleted = del.executeUpdate();
+                    }
+                } else {
+                    try (PreparedStatement del = conn.prepareStatement(
+                            "DELETE FROM skill_state WHERE agent_slug = ? AND skill_name = ?")) {
+                        del.setString(1, agentSlug);
+                        del.setString(2, canonical);
+                        deleted = del.executeUpdate();
                     }
                 }
+                if (deleted > 0) {
+                    conn.commit();
+                    return true;
+                }
+                try (PreparedStatement ins = conn.prepareStatement(
+                        "INSERT INTO skill_state (agent_slug, skill_name, disabled) VALUES (?, ?, TRUE)")) {
+                    ins.setString(1, agentSlug);
+                    ins.setString(2, canonical);
+                    ins.executeUpdate();
+                }
                 conn.commit();
+                return false;
             } catch (SQLException e) {
                 try {
                     conn.rollback();
@@ -480,7 +483,7 @@ public class SkillManageService {
                 }
             }
         } catch (SQLException e) {
-            throw new IOException("共享数据库保存技能状态失败: " + e.getMessage(), e);
+            throw new IOException("共享数据库切换技能状态失败: " + e.getMessage(), e);
         }
     }
 
@@ -543,10 +546,7 @@ public class SkillManageService {
             Files.writeString(skillsDir.resolve(STATES_FILE), json, StandardCharsets.UTF_8);
             return;
         }
-        if (dataSource != null) {
-            saveDisabledSetToDb(disabled);
-            return;
-        }
+
         throw new IOException("当前技能目录为只读挂载且未配置共享数据库，无法持久化启停状态");
     }
 }

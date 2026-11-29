@@ -80,12 +80,7 @@ function consumeSsePost(path, body, headers, { onEvent, onWaiting, onError, onEn
       return;
     }
     if (!resp.ok || !resp.body) {
-      let msg = 'HTTP ' + resp.status;
-      try {
-        const j = await resp.json();
-        if (j && (j.message || j.error)) msg = j.message || j.error;
-      } catch (e) {}
-      if (onError) onError(new Error(msg));
+      if (onError) onError(await httpError(resp, path));
       return;
     }
     const reader = resp.body.getReader();
@@ -144,7 +139,7 @@ export const api = {
   getSkillsManage: () => get('/skills/manage'),
   getSkillsManageWithMeta: async () => {
     const r = await fetch(BASE + '/skills/manage');
-    if (!r.ok) throw await httpError(r);
+    if (!r.ok) throw await httpError(r, '/skills/manage');
     const skills = await r.json();
     const roHeader = r.headers.get('X-Skills-Read-Only');
     const twHeader = r.headers.get('X-Skills-Toggle-Writable');
@@ -297,7 +292,7 @@ export const api = {
         return;
       }
       if (!resp.ok || !resp.body) {
-        if (onError) onError(new Error('HTTP ' + resp.status));
+        if (onError) onError(await httpError(resp, path));
         return;
       }
       const reader = resp.body.getReader();

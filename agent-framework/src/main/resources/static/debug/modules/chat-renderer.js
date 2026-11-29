@@ -505,6 +505,7 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     if (r.currentGroup && r.currentGroup.el && r.currentGroup.el.parentNode === r.contentEl && !r.currentGroup.stageAttached) {
       r.contentEl.insertBefore(marker, r.currentGroup.el);
       r.currentGroup.stageAttached = true;
+      r.currentGroup = null;
     } else {
       endThinking(r);
       closeTextTail(r);
@@ -545,7 +546,6 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     writeMarkdown(r.textEl, renderMarkdown(r.text));
     r.textEl = null;
     r.text = '';
-    r.directBadgeAdded = false;
   }
 
   function ensureThinking(r) {
@@ -587,6 +587,7 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
   function ensureTextBubble(r) {
     if (r.textEl) return r.textEl;
     r.currentGroup = null;
+    r.pendingStageAttached = false;
     const bubble = document.createElement('div');
     bubble.className = 'msg-bubble';
     r.contentEl.appendChild(bubble);
@@ -842,22 +843,13 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     };
     if (data.type === 'TEXT_BLOCK_DELTA') {
       appendTextDelta(fakeR, data.delta || '');
-      p.textEl = fakeR.textEl;
-      p.text = fakeR.text;
-      p.currentGroup = fakeR.currentGroup;
     } else if (data.type === 'THINKING_BLOCK_DELTA') {
       appendThinkingDelta(fakeR, data.delta || '');
-      p.thinkingEl = fakeR.thinkingEl;
-      p.thinkingContentEl = fakeR.thinkingContentEl;
-      p.thinkingText = fakeR.thinkingText;
-      p.currentGroup = fakeR.currentGroup;
     } else if (data.type === 'THINKING_BLOCK_END') {
       endThinking(fakeR);
-      p.thinkingEl = null;
     } else if (data.type === 'TOOL_CALL_START') {
       remoteToolOwner[data.toolCallId] = p;
       onToolCallStart(fakeR, data.toolCallId, data.toolName);
-      p.currentGroup = fakeR.currentGroup;
     } else if (data.type === 'TOOL_CALL_DELTA') {
       onToolCallDelta(fakeR, data.toolCallId, data.delta);
     } else if (data.type === 'TOOL_RESULT_TEXT_DELTA') {
@@ -865,6 +857,12 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     } else if (data.type === 'TOOL_RESULT_END') {
       onToolResultEnd(fakeR, data.toolCallId, data.state);
     }
+    p.textEl = fakeR.textEl;
+    p.text = fakeR.text;
+    p.thinkingEl = fakeR.thinkingEl;
+    p.thinkingContentEl = fakeR.thinkingContentEl;
+    p.thinkingText = fakeR.thinkingText;
+    p.currentGroup = fakeR.currentGroup;
     scrollToBottom(false);
   }
 
@@ -916,18 +914,26 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     return '#';
   }
 
+  const ALLOWED_RASTER_IMAGE_MIME = /^image\/(png|jpe?g|gif|webp|avif|bmp|x-icon)$/i;
+
   function resolveImageSrc(rawUrl, rawData, rawMediaType) {
+    const mt = rawMediaType ? String(rawMediaType).trim() : '';
+    if (mt && !ALLOWED_RASTER_IMAGE_MIME.test(mt)) {
+      return null;
+    }
     if (typeof rawUrl === 'string' && rawUrl.trim()) {
       const trimmed = rawUrl.trim();
       const lower = trimmed.toLowerCase();
-      if (lower.startsWith('data:image/')) {
+      if (lower.startsWith('data:')) {
+        const m = lower.match(/^data:(image\/[a-z0-9.+-]+)(?:;|,)/);
+        if (!m || !ALLOWED_RASTER_IMAGE_MIME.test(m[1])) return null;
         return trimmed;
       }
       const href = safeFileHref(trimmed);
       return href === '#' ? null : href;
     }
-    if (rawData && rawMediaType && /^image\/[a-z0-9.+-]+$/i.test(String(rawMediaType).trim())) {
-      return 'data:' + String(rawMediaType).trim() + ';base64,' + rawData;
+    if (rawData && mt && ALLOWED_RASTER_IMAGE_MIME.test(mt)) {
+      return 'data:' + mt + ';base64,' + rawData;
     }
     return null;
   }
@@ -938,10 +944,12 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     const src = resolveImageSrc(data.url, data.data, mediaType);
     if (!src) return;
     endThinking(r);
+    closeTextTail(r);
     r.currentGroup = null;
-    if ((data.directReturn || data.direct_return) && !r.directBadgeRendered) {
+    r.pendingStageAttached = false;
+    if ((data.directReturn || data.direct_return) && !r.directBadgeAdded) {
       r.contentEl.appendChild(renderDirectBadge(data.toolCallName || data.tool_call_name));
-      r.directBadgeRendered = true;
+      r.directBadgeAdded = true;
     }
     const wrap = document.createElement('div');
     wrap.className = 'msg-image-block';
@@ -1193,6 +1201,12 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     getPendingToolCall: (tcId) => pendingToolCalls[tcId],
     parseToolArgs,
     buildToolResult,
-    showRemoteFooter
+    showRemoteFooter,
+    prependHistoryStageTimeline: (el, stages, summary) => {
+      if (!el || !summary) return;
+      const tl = buildStageTimelineEl(stages || [], summary, false, true, false);
+      if (el.firstChild) el.insertBefore(tl, el.firstChild);
+      else el.appendChild(tl);
+    }
   };
 }
