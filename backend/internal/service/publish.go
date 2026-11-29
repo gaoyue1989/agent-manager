@@ -553,7 +553,11 @@ func (c *Core) UpdateEnv(id uint, env map[string]string, secretKeys []string) (*
 	// 会话隔离派生重跑（issue #385，与 Republish 同理）：全量覆盖语义下未回传派生键
 	// 时不得让 Pod 回退共享库；缺失或等于平台默认才派生，显式值零影响。
 	c.applyIsolationEnv(svc.K8sName, plain, secret)
-	if n := countUserEnvKeys(plain, secret); n > MaxEnvKeys {
+	extraKeys := 0
+	if c.Viking != nil && strings.TrimSpace(plain[AgentMemoryProviderEnv]) == "" {
+		extraKeys++
+	}
+	if n := countUserEnvKeys(plain, secret) + extraKeys; n > MaxEnvKeys {
 		return nil, fmt.Errorf("too many env keys: %d (max %d)", n, MaxEnvKeys)
 	}
 	// OpenViking 派生幂等重跑（provider 切换经 UpdateEnv 时的补装入口；已供给则零外呼）。
