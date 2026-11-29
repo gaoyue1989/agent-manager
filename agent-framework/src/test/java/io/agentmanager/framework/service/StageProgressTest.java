@@ -245,4 +245,65 @@ class StageProgressTest {
         assertTrue(out.toString().contains("<stage>in-fence</stage>"));
         assertTrue(out.toString().contains("<details><summary>折叠标题</summary>正文</details>"));
     }
+
+    @Test
+    void trackerPreservesSummaryInsideAttributedDetailsOpenTag() {
+        var emitted = new ArrayList<String>();
+        var tracker = new StageProgressTracker("sid-det", "rid-det",
+            (type, payload) -> emitted.add(type + ":" + payload), null);
+
+        var out = new StringBuilder();
+        for (String chunk : List.of("<det", "ails open", "><sum", "mary>查看详情</summary>正文内容</details>")) {
+            var ev = tracker.process(new TextBlockDeltaEvent("r1", "b1", chunk));
+            if (ev instanceof TextBlockDeltaEvent outEv && outEv.getDelta() != null) {
+                out.append(outEv.getDelta());
+            }
+        }
+        tracker.process(new TextBlockEndEvent("r1", "b1"));
+
+        String expected = "<details open><summary>查看详情</summary>正文内容</details>";
+        assertTrue(emitted.isEmpty());
+        assertEquals(expected, out.toString());
+        var parsed = StageProgressParser.parse(expected);
+        assertEquals(expected, parsed.cleanText());
+        assertNull(parsed.turnSummary());
+    }
+
+    @Test
+    void normalizeLineCollapsesTabsNewlinesAndCrlf() {
+        assertEquals("a b c d e", StageProgressParser.normalizeLine("a\tb\nc\r\nd   e"));
+    }
+
+    @Test
+    void trackerStripsCrlfAfterTagAndMatchesMaxTagContentLen160() throws Exception {
+        List<Map<String, Object>> emitted = new ArrayList<>();
+        var tracker = new StageProgressTracker("sid-len", "rid-len", (type, payload) -> {
+            try {
+                emitted.add(MAPPER.readValue(payload, Map.class));
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }, null);
+
+        String stage160 = "x".repeat(160);
+        String summary155 = "y".repeat(155);
+        String over161 = "z".repeat(161);
+        String input = "<stage>" + stage160 + "</stage>\r\n<summary>" + summary155 + "</summary>\r\n正文<stage>" + over161 + "</stage>";
+
+        StringBuilder visible = new StringBuilder();
+        var ev = tracker.process(new TextBlockDeltaEvent("r1", "b1", input));
+        if (ev instanceof TextBlockDeltaEvent outEv && outEv.getDelta() != null) {
+            visible.append(outEv.getDelta());
+        }
+        tracker.process(new TextBlockEndEvent("r1", "b1"));
+
+        var parsed = StageProgressParser.parse(input);
+        assertEquals("正文<stage>" + over161 + "</stage>", visible.toString());
+        assertEquals(parsed.cleanText(), visible.toString());
+        assertEquals(2, emitted.size());
+        assertEquals("stage_progress", emitted.get(0).get("type"));
+        assertEquals("turn_progress_summary", emitted.get(1).get("type"));
+        assertEquals(parsed.stages().get(0), emitted.get(0).get("text"));
+        assertEquals(parsed.turnSummary(), emitted.get(1).get("summary"));
+    }
 }

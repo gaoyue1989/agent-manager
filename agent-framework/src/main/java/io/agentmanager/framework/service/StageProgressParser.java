@@ -158,7 +158,7 @@ public final class StageProgressParser {
         if (raw == null) {
             return "";
         }
-        String collapsed = raw.replaceAll("\s+", " ").trim();
+        String collapsed = raw.replaceAll("\\s+", " ").trim();
         if (collapsed.length() > MAX_STAGE_LEN) {
             return collapsed.substring(0, MAX_STAGE_LEN) + "…";
         }
