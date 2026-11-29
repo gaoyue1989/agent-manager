@@ -3,6 +3,7 @@ package io.agentmanager.framework.config;
 import java.util.List;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 @ConfigurationProperties(prefix = "agent.browser")
@@ -26,6 +27,7 @@ public record BrowserProperties(
         this(enabled, takeoverTtlMinutes, viewPort, viewPath, vncTicketTtlSeconds, allowedOriginPatterns, List.of());
     }
 
+    @ConstructorBinding
     public BrowserProperties {
         if (allowedOriginPatterns != null) {
             for (var raw : allowedOriginPatterns) {
