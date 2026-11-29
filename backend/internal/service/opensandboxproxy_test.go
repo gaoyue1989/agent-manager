@@ -1448,3 +1448,57 @@ func TestValidateSandboxName(t *testing.T) {
 		})
 	}
 }
+
+func TestAdminGetSandboxPoolAttachesConfig(t *testing.T) {
+	core, _, h, done := newProxyCore(t, nil)
+	defer done()
+	h.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/pools/managed-pool":
+			_, _ = w.Write([]byte(`{"name":"managed-pool","capacitySpec":{"poolMin":0,"poolMax":2}}`))
+		case "/v1/pools/external-pool":
+			_, _ = w.Write([]byte(`{"name":"external-pool","capacitySpec":{"poolMin":0,"poolMax":1}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	if err := core.DB.Create(&store.SandboxPoolConfigEntity{
+		Name:              "managed-pool",
+		Image:             "opensandbox/code-interpreter:v1.1.0",
+		TaskExecutorImage: "docker.io/opensandbox/task-executor:release-1.1.0",
+		ExecdImage:        "docker.io/opensandbox/execd:release-1.1.0",
+		DisableSyncd:      true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := core.AdminGetSandboxPool("managed-pool")
+	if err != nil {
+		t.Fatalf("AdminGetSandboxPool managed-pool: %v", err)
+	}
+	var managed map[string]any
+	if err := json.Unmarshal(raw, &managed); err != nil {
+		t.Fatal(err)
+	}
+	cfg, ok := managed["config"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected config field in managed-pool response, got %s", string(raw))
+	}
+	if cfg["image"] != "opensandbox/code-interpreter:v1.1.0" || cfg["disableSyncd"] != true {
+		t.Fatalf("unexpected config payload: %+v", cfg)
+	}
+
+	rawExt, err := core.AdminGetSandboxPool("external-pool")
+	if err != nil {
+		t.Fatalf("AdminGetSandboxPool external-pool: %v", err)
+	}
+	var ext map[string]any
+	if err := json.Unmarshal(rawExt, &ext); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := ext["config"]; exists {
+		t.Fatalf("expected no config field for external pool, got %s", string(rawExt))
+	}
+}

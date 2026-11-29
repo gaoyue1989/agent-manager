@@ -478,7 +478,21 @@ func (c *Core) AdminGetSandboxPool(name string) (json.RawMessage, error) {
 	if err := mapSandboxUpstream(status, body, err); err != nil {
 		return nil, err
 	}
-	return json.RawMessage(body), nil
+	var payload map[string]interface{}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("parse pool response: %w", err)
+	}
+	var row store.SandboxPoolConfigEntity
+	if err := c.DB.Where("name = ?", name).First(&row).Error; err == nil {
+		payload["config"] = sandboxPoolConfigView(row)
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(out), nil
 }
 
 // AdminCreateSandboxPool POST /api/v1/admin/sandboxes/pools → POST /v1/pools。
