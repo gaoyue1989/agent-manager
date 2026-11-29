@@ -1029,7 +1029,9 @@ async function sendChannelSingleStream(text, sid, fileIds, model) {
       hideWaiting();
       if (currentSessionId() !== sid) return;
       const isHttpErr = e && typeof e.status === 'number' && e.status >= 400 && e.status < 500;
-      if (isStreaming && !terminalReceived && !isHttpErr && transport().subscribe) {
+      const isTerminalErr = Boolean(e && e.terminal);
+      if (isTerminalErr) terminalReceived = true;
+      if (isStreaming && !terminalReceived && !isHttpErr && !isTerminalErr && transport().subscribe) {
         startReconnect();
         return;
       }
@@ -1100,8 +1102,6 @@ async function submitConfirm(calls, approved) {
     accept_rule: false
   }));
   enterStreamingUi();
-  const replyId = 'confirm-' + Date.now();
-  currentReply = renderer.ensureReply(replyId);
   let failed = false;
   try {
     const t = transport();
@@ -1154,6 +1154,7 @@ function stop() {
     stopConfirmPending = true;
     requestServerStop(sid, uid()).then(() => {
       stopConfirmPending = false;
+      if (stoppingBuffer.length > 0) flushStoppingBuffer();
       clearTimeout(stopSlowTimer);
       stopSlowTimer = setTimeout(() => {
         if (isStreaming) ctx.utils.toast('已受理停止请求，正在等待运行中的工具返回', 'warn');

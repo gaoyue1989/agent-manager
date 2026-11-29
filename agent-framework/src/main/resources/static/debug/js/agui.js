@@ -78,7 +78,12 @@ function sseRequest(path, { method, body, headers, onEvent, onError, onEnd, onWa
           console.log('[SSE/agui]', JSON.stringify(evt, null, 2));
           for (const native of translate(evt)) {
             if (native.type === '__end__') { if (onEnd) onEnd(); return; }
-            if (native.type === '__error__') { if (onError) onError(new Error(native.error)); return; }
+            if (native.type === '__error__') {
+              const err = new Error(native.error);
+              err.terminal = true;
+              if (onError) onError(err);
+              return;
+            }
             if (onEvent) onEvent(native);
           }
         }

@@ -107,7 +107,13 @@ function consumeSsePost(path, body, headers, { onEvent, onWaiting, onError, onEn
           let evt;
           try { evt = JSON.parse(dataStr); } catch (e) { continue; }
           if (evt.type === 'done') { active = false; if (onEnd) onEnd(evt); return; }
-          if (evt.type === 'error') { active = false; if (onError) onError(new Error(evt.error || evt.message || 'stream error')); return; }
+          if (evt.type === 'error') {
+            active = false;
+            const err = new Error(evt.error || evt.message || 'stream error');
+            err.terminal = true;
+            if (onError) onError(err);
+            return;
+          }
           if (evt.type === 'waiting') { if (onWaiting) onWaiting(evt); continue; }
           if (onEvent) onEvent(evt);
         }
