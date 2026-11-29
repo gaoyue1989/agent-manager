@@ -343,4 +343,41 @@ class AguiRunControllerTest {
         assertTrue(records.get(0).msgJson().contains("沙箱创建失败也要留住这句提问"),
             "AG-UI 轮沙箱失败也必须在 history 归档轨留下用户提问");
     }
+
+    @Test
+    void runsAndResumeShouldRegisterAndUnregisterTurnStopWatcher() {
+        var watcher = mock(io.agentmanager.framework.service.TurnStopWatcher.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "turnStopWatcher", watcher);
+
+        var threadId = "agui-stop-1";
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-stop-1");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) new AgentEndEvent("run-stop-1")));
+
+        controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "run-stop-1",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "hello")), null),
+                null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        verify(watcher).register(threadId, "run-stop-1");
+        verify(watcher, org.mockito.Mockito.timeout(3000)).unregister(threadId, "run-stop-1");
+
+        var resumeThreadId = "agui-stop-2";
+        when(turnLeaseStore.acquire(eq(resumeThreadId), any())).thenReturn("tok-stop-2");
+        when(runtimeService.resumeWithConfirmEvents(eq(resumeThreadId), isNull(), anyList(), any()))
+            .thenReturn(Flux.just((AgentEvent) new AgentEndEvent("run-stop-2")));
+
+        controller.runs(
+                new AguiRunController.AguiRunRequest(resumeThreadId, "run-stop-2", null,
+                    List.of(new AguiRunController.AguiResumeDTO("run-stop-2:tc-1", "resolved",
+                        Map.of("approved", true)))),
+                null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        verify(watcher).register(resumeThreadId, "run-stop-2");
+        verify(watcher, org.mockito.Mockito.timeout(3000)).unregister(resumeThreadId, "run-stop-2");
+    }
 }
