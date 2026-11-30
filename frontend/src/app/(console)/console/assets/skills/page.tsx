@@ -4,6 +4,7 @@
 // 一期仅内置源「平台精选」）；③ Agent 使用情况（每个 Agent 最后生成的 OAF 包实时解析：
 // 包内 skills/ 目录 + frontmatter skills 声明；行「查看详情」= 单 Agent 抽屉）。
 // 创建方式两种：zip 技能包上传 / Markdown 定义（对标 AgentCore create-skill）。
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import { api, type MarketItemRec, type MarketSourceRec, type SkillDetail, type SkillRec, type SkillUsageDetail, type SkillUsageItem, type SkillVersionRec } from "@/lib/api";
 import { useConsoleWs, useConsoleWsRole } from "@/lib/useMe";
@@ -564,7 +565,7 @@ function UsageTab({ ws }: { ws: number }) {
                     </span>
                   )}
                 </td>
-                <td className="px-4 py-2 text-xs text-gray-400">{r.packageGeneratedAt ? new Date(r.packageGeneratedAt).toLocaleString("zh-CN", { hour12: false }) : "—"}</td>
+                <td className="px-4 py-2 text-xs text-gray-400">{formatDateTime(r.packageGeneratedAt, "—")}</td>
                 <td className="px-4 py-2"><div className="flex justify-end gap-1.5">
                   <Btn sm kind="pri" onClick={() => openDetail(r.agentId)} data-testid={`usage-detail-${r.agentId}`}>查看详情</Btn>
                   <a href={`/console/agents/${r.agentId}/edit`} className="rounded border border-gray-300 px-2 py-0.5 text-[11px] text-gray-600 hover:border-blue-200 hover:text-blue-600">换绑版本</a>
@@ -595,7 +596,7 @@ function UsageDetailDrawer({ detail, onClose }: { detail: SkillUsageDetail; onCl
           <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-xs">
             <div><dt className="text-gray-400">运行状态</dt><dd><Badge status={agent.status === "running" ? "running" : "pending"}>{agentStatusLabel(agent.status)}</Badge></dd></div>
             <div><dt className="text-gray-400">当前包</dt><dd><b>{agent.packageVersion}</b></dd></div>
-            <div><dt className="text-gray-400">包生成时间</dt><dd>{agent.packageGeneratedAt ? new Date(agent.packageGeneratedAt).toLocaleString("zh-CN", { hour12: false }) : "—"}</dd></div>
+            <div><dt className="text-gray-400">包生成时间</dt><dd>{formatDateTime(agent.packageGeneratedAt, "—")}</dd></div>
             <div><dt className="text-gray-400">数据来源</dt><dd className="text-gray-600">最后生成的 OAF 包实时解析（skills/ 目录扫描 + frontmatter skills 声明）</dd></div>
           </dl>
           <div>

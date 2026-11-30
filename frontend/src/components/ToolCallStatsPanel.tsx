@@ -3,6 +3,7 @@
 // 用户侧观测大盘（工作空间范围）与运维侧全局页共用同一数据结构 + 展示形态，
 // 仅数据获取函数（fetcher）不同。指标来自平台观测栈（backend PromQL 聚合），
 // 明细来自各 agent tool_audit_log（backend fan-out 合并）。
+import { formatDateTime, formatTime } from "@/lib/time";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type ToolCallStatsView, type ToolCallServiceRow, type ToolCallToolRow, type ToolCallTrendPoint } from "@/lib/api";
 import { Btn, Card, StatCard } from "@/components/ui";
@@ -35,7 +36,7 @@ export function ToolCallStatsPanel({ fetcher, testid }: {
       if (seq !== reqSeqRef.current) return;
       setData(view);
       setError("");
-      setUpdatedAt(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
+      setUpdatedAt(formatTime(new Date()));
     } catch (e: any) {
       if (seq !== reqSeqRef.current) return;
       // 静默轮询失败保留旧数据（页面级门控口径，#377/#379）；首载失败展示错误态
@@ -246,7 +247,7 @@ function fmtNum(n: number): string {
 
 /** framework created_at（"2026-11-21 10:00:00" / ISO 皆可）→ 本地展示 */
 function fmtAt(at: string): string {
-  return (at || "").replace("T", " ").substring(0, 19);
+  return formatDateTime(at);
 }
 
 function short(s: string): string {

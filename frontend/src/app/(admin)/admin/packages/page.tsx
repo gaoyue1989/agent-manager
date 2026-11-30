@@ -1,5 +1,6 @@
 "use client";
 // 配置包列表：OAF 包管理与入口（预览/编辑/发布/删除）
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -97,7 +98,7 @@ export default function PackagesPage() {
                     ? <Badge status="running">官方模板</Badge>
                     : <Btn sm onClick={() => toggleTemplate(p)}>设为模板</Btn>}
                 </td>
-                <td className="p-2 text-xs">{new Date(p.createdAt).toLocaleString()}</td>
+                <td className="p-2 text-xs">{formatDateTime(p.createdAt)}</td>
                 <td className="p-2 space-x-1 whitespace-nowrap">
                   <Link href={`/admin/packages/${p.id}`} data-testid={`pkg-view-${p.id}`}
                     className="text-xs px-2 py-1 border rounded hover:bg-gray-100 inline-block">预览</Link>

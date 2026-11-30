@@ -69,7 +69,7 @@ external:
     database: oaf_platform
     username: ""
     password: ""                 # 建议改用 backend.existingSecret（chart 内明文仅示例）
-    params: "charset=utf8mb4&parseTime=True&loc=Local"
+    params: "charset=utf8mb4&parseTime=True&loc=UTC&time_zone=%27%2B00%3A00%27"
   redis:
     url: ""                      # 业务侧 Redis URL（bootstrap 种子用；平台自身不用 Redis）
 

@@ -3,6 +3,7 @@
 // 修改默认配置不影响任何已发布服务——服务只携带自己发布/编辑时显式确认的 env；
 // 敏感键（模板 Sensitive）在展示视图掩码，经发布页/详情页填入后落服务 Secret。
 // 设计见 docs/design/platform-default-config-secret-design.md
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import { api, PlatformConfigField, PlatformConfigView } from "@/lib/api";
 
@@ -70,7 +71,7 @@ export default function SettingsPage() {
         <p className="text-xs text-gray-500 mt-1">
           作为「发布新服务 / 编辑环境变量」时的表单默认填入模板（带锁字段经填入后存入服务 Secret）。
           修改默认配置<b>不影响任何已发布服务</b>，只影响之后的填入内容。
-          {view.updatedAt && <span className="ml-2">最近更新：{new Date(view.updatedAt).toLocaleString()}</span>}
+          {view.updatedAt && <span className="ml-2">最近更新：{formatDateTime(view.updatedAt)}</span>}
         </p>
       </div>
       {msg && <div data-testid="cfg-msg" className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded p-2">{msg}</div>}

@@ -1,5 +1,6 @@
 "use client";
 // 用户侧 · 凭证管理（M8 §2.2，demo c/credentials）：API Key 表 + 签发弹窗（作用域全空间/单 Agent）+ 一次性明文。
+import { formatDate } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import { api, type AgentListItem, type ApiKeyView } from "@/lib/api";
 import { useConsoleWs, useConsoleWsRole } from "@/lib/useMe";
@@ -61,7 +62,7 @@ export default function CredentialsPage() {
               <td className="p-2.5 font-medium">{k.name}</td>
               <td className="p-2.5 font-mono text-xs">{k.keyPrefix}</td>
               <td className="p-2.5 text-xs">{k.agentId ? (k.agentName || `Agent #${k.agentId}`) : "空间内全部 Agent"}</td>
-              <td className="p-2.5 text-xs">{k.expiresAt ? new Date(k.expiresAt).toLocaleDateString() : "永不过期"}</td>
+              <td className="p-2.5 text-xs">{k.expiresAt ? formatDate(k.expiresAt) : "永不过期"}</td>
               <td className="p-2.5"><Badge status={k.status === "active" ? "running" : "stopped"}>{k.status === "active" ? "启用" : k.status === "expired" ? "已过期" : "已吊销"}</Badge></td>
               <td className="p-2.5 text-right">
                 {writable && k.status === "active" && <Btn sm kind="danger" onClick={() => revoke(k)}>吊销</Btn>}
