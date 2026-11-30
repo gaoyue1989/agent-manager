@@ -1127,9 +1127,11 @@ curl -X PUT http://localhost:8100/models/system/fallback   # 清除 DB 覆盖，
 | GET | `/debug/config/env` | 生效环境变量（脱敏）。`llm.fallback_model_id` = 备用模型配置（`LLM_FALLBACK_MODEL_ID`，空串 = 未启用） |
 | GET | `/debug/config/oaf` | OAF 配置 + 技能合并视图（dynamic/declaredButMissing 标记） |
 | GET | `/debug/database/status` | 数据库连接健康状态 |
-| GET | `/debug/monitor/overview` | 运营监控总览：会话/轮次/回答/消息总数与今日增量、问题会话数（工具失败 + HITL 待确认）；DB 不可用返回 `{"connected":false}` |
+| GET | `/debug/monitor/overview` | 运营监控总览：`total_users`/`total_sessions`/`new_sessions`/`total_turns`/`total_answers`/`total_messages`/`tool_calls` + 问题会话数（`sessions_with_error`/`sessions_pending_confirm`/`sessions_with_problem`）。可选 `userId`/`from`/`to`（未填 = 全部用户 / 全部时间）限定统计范围；`sessions_pending_confirm` 为实时状态，仅受 `userId` 限定。DB 不可用返回 `{"connected":false}` |
+| GET | `/debug/monitor/tools` | 工具调用统计：每工具 `calls`/`errors`/`last_call` + 最近明细 `recent`（`limit` 默认 50）；可选 `userId`/`from`/`to` 按会话归属与时间过滤 |
 | GET | `/debug/monitor/sessions` | 跨用户会话列表（query `userId`、`keyword`（标题/会话 ID LIKE）、`from`/`to`、`onlyProblem`、`limit`（默认 100）/`offset`；行内附 `turn_count`/`message_count`/`error_count`/`pending_confirm`） |
 | GET | `/debug/monitor/messages` | 对话日志检索：仅 USER/ASSISTANT 有正文消息；`keyword` 正文模糊检索（LIKE 粗筛 + 提取正文精确包含，扫描窗口封顶 `scan_capped:true`）、`userId`/`from`/`to`/`limit`/`offset`；每条附 `trace_id`（V14，Monitor 回放「消息 ↔ Jaeger trace」入口） |
+| GET | `/debug/monitor/qa-export` | 问答 CSV 导出（供运营分析）：可选 `userId`/`from`/`to`/`keyword`，按 USER 消息切轮、合并该轮全部 ASSISTANT 正文为回答；时间窗只约束提问时间（回答晚于 `to` 仍导出），`keyword` 轮级匹配提问或回答。返回 `text/csv`（UTF-8 BOM + RFC4180），列：用户/会话ID/会话标题/提问时间/用户提问/回答时间/助手回答/trace_id；单次上限 5000 轮，触顶响应头 `X-Export-Truncated:true`，轮次数见 `X-Export-Turns` |
 | GET | `/debug/memory` | MEMORY.md / memory/ 内容查看 |
 | GET | `/debug/sandbox` | 沙箱状态（沙箱模式） |
 | GET | `/debug/sandbox-bindings` | 沙箱配额与绑定（sandbox-pool-opensandbox-design §4.8，PR-D）：lifecycle 配置回显（7 项）+ sandbox_binding 绑定表（跨副本聚合，user_key 脱敏、turn_running 由 turn_lease JOIN + updated_at 新鲜度双事实源派生）+ 本副本续期注册表健康 + 事件环形缓冲；lifecycle 未装配 fail-soft 返回 enabled=false（调试页「配额与绑定」区块数据源） |

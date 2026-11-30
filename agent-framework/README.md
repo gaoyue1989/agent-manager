@@ -143,7 +143,7 @@ config/                                  # AGENT_CONFIG_DIR（默认 /config）
 | GET | `/tools` | 工具列表 |
 | GET | `/debug` | 调试页面（302 → `/debug/`） |
 | GET | `/debug/user-skills` | 全量用户技能索引（运维/调试；触顶截断带 `truncated=true`） |
-| GET | `/debug/monitor/overview`、`/sessions`、`/messages`、`/tools` | 运营监控数据（调试页 Monitor 面板：跨用户汇总 / 会话列表 / 消息检索 / 工具调用明细） |
+| GET | `/debug/monitor/overview`、`/sessions`、`/messages`、`/tools`、`/qa-export` | 运营监控数据（Monitor 页：跨用户范围汇总 / 会话列表 / 消息检索 / 工具调用明细 / 问答 CSV 导出） |
 | GET/PUT/POST/DELETE | `/skills/manage`、`/skills/{name}/toggle`、`/skills/upload`、`/skills/{name}/content` | 包内技能管理（只读挂载下返回 `X-Skills-Read-Only` / `X-Skills-Toggle-Writable`，启停经共享库 `skill_state` 持久化） |
 | GET | `/monitor` | 运营监控独立页（只读，仅挂载 Monitor 模块，静态资源复用 `/debug`） |
 | POST/GET | `/admin/reload` | OAF 配置动态 reload（`?scope=auto\|mcp\|agent`；失败保持旧配置 500；GET 为只读状态：已注册 MCP server） |

@@ -38,6 +38,14 @@ async function del(path, headers) {
   return resp.json();
 }
 
+function query(params = {}) {
+  const qs = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== null && v !== '')
+    .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v))
+    .join('&');
+  return qs ? '?' + qs : '';
+}
+
 async function put(path, body, headers) {
   const resp = await fetch(BASE + path, {
     method: 'PUT',
@@ -258,21 +266,19 @@ export const api = {
     return scheme + '://' + window.location.host + BASE + '/threads/' + encodeURIComponent(sessionId) + '/browser/vnc?ticket=' + encodeURIComponent(ticket);
   },
 
-  getMonitorOverview: () => get('/debug/monitor/overview'),
-  getMonitorTools: (limit = 50) => get('/debug/monitor/tools?limit=' + limit),
-  getMonitorSessions: (params = {}) => {
-    const qs = Object.entries(params)
-      .filter(([, v]) => v !== undefined && v !== null && v !== '')
-      .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v))
-      .join('&');
-    return get('/debug/monitor/sessions' + (qs ? '?' + qs : ''));
-  },
-  getMonitorMessages: (params = {}) => {
-    const qs = Object.entries(params)
-      .filter(([, v]) => v !== undefined && v !== null && v !== '')
-      .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v))
-      .join('&');
-    return get('/debug/monitor/messages' + (qs ? '?' + qs : ''));
+  getMonitorOverview: (params = {}) => get('/debug/monitor/overview' + query(params)),
+  getMonitorTools: (limit = 50, params = {}) => get('/debug/monitor/tools' + query({ limit, ...params })),
+  getMonitorSessions: (params = {}) => get('/debug/monitor/sessions' + query(params)),
+  getMonitorMessages: (params = {}) => get('/debug/monitor/messages' + query(params)),
+  exportMonitorQa: async (params = {}) => {
+    const path = '/debug/monitor/qa-export' + query(params);
+    const resp = await fetch(BASE + path);
+    if (!resp.ok) throw await httpError(resp, path);
+    return {
+      blob: await resp.blob(),
+      truncated: resp.headers.get('X-Export-Truncated') === 'true',
+      turns: Number(resp.headers.get('X-Export-Turns') || 0)
+    };
   },
 
   sendChat: (sessionId, message, userId, fileIds, { model, onEvent, onWaiting, onError, onEnd } = {}) => {

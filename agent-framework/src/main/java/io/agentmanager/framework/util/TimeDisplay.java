@@ -1,7 +1,6 @@
 package io.agentmanager.framework.util;
 
 import java.sql.Timestamp;
-import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -76,41 +75,40 @@ public final class TimeDisplay {
             .toOffsetDateTime().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
     }
 
-    public static String startOfDisplayTodayUtcSql() {
-        return startOfDisplayTodayUtcSql(Clock.systemUTC(), DISPLAY_ZONE);
-    }
-
-    public static String startOfDisplayTodayUtcSql(Clock clock, ZoneId displayZone) {
-        Instant start = LocalDate.now(clock.withZone(displayZone)).atStartOfDay(displayZone).toInstant();
-        return SQL_UTC_FMT.format(LocalDateTime.ofInstant(start, ZoneOffset.UTC));
-    }
-
     public static String parseQueryBoundToUtcSql(String raw, boolean endOfDay) {
         return parseQueryBoundToUtcSql(raw, endOfDay, DISPLAY_ZONE);
     }
 
     public static String parseQueryBoundToUtcSql(String raw, boolean endOfDay, ZoneId displayZone) {
+        Instant instant = parseQueryBoundToInstant(raw, endOfDay, displayZone);
+        if (instant == null) {
+            return raw == null || raw.isBlank() ? raw : raw.trim();
+        }
+        return SQL_UTC_FMT.format(LocalDateTime.ofInstant(instant, ZoneOffset.UTC));
+    }
+
+    public static Instant parseQueryBoundToInstant(String raw, boolean endOfDay) {
+        return parseQueryBoundToInstant(raw, endOfDay, DISPLAY_ZONE);
+    }
+
+    static Instant parseQueryBoundToInstant(String raw, boolean endOfDay, ZoneId displayZone) {
         if (raw == null || raw.isBlank()) {
-            return raw;
+            return null;
         }
         String trimmed = raw.trim();
         try {
             if (trimmed.contains("T") && (trimmed.endsWith("Z") || trimmed.matches(".*[+-]\\d{2}:?\\d{2}$"))) {
-                Instant instant = OffsetDateTime.parse(trimmed).toInstant();
-                return SQL_UTC_FMT.format(LocalDateTime.ofInstant(instant, ZoneOffset.UTC));
+                return OffsetDateTime.parse(trimmed).toInstant();
             }
             if (trimmed.matches("\\d{4}-\\d{2}-\\d{2}")) {
                 LocalDate date = LocalDate.parse(trimmed);
-                Instant instant = endOfDay
+                return endOfDay
                     ? date.atTime(23, 59, 59, 999_000_000).atZone(displayZone).toInstant()
                     : date.atStartOfDay(displayZone).toInstant();
-                return SQL_UTC_FMT.format(LocalDateTime.ofInstant(instant, ZoneOffset.UTC));
             }
-            LocalDateTime ldt = LocalDateTime.parse(trimmed, FLEX_LOCAL_DT);
-            Instant instant = ldt.atZone(displayZone).toInstant();
-            return SQL_UTC_FMT.format(LocalDateTime.ofInstant(instant, ZoneOffset.UTC));
+            return LocalDateTime.parse(trimmed, FLEX_LOCAL_DT).atZone(displayZone).toInstant();
         } catch (Exception ignored) {
-            return trimmed;
+            return null;
         }
     }
 }

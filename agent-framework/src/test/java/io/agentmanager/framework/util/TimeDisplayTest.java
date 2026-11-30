@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.sql.Timestamp;
-import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -32,15 +31,6 @@ class TimeDisplayTest {
     }
 
     @Test
-    void computesStartOfDisplayTodayInUtcAcrossMidnightWindow() {
-        Clock beijing0130 = Clock.fixed(Instant.parse("2026-11-29T17:30:00Z"), ZoneId.of("UTC"));
-        assertEquals("2026-11-29 16:00:00.000", TimeDisplay.startOfDisplayTodayUtcSql(beijing0130, SHANGHAI));
-
-        Clock beijing1030 = Clock.fixed(Instant.parse("2026-11-30T02:30:00Z"), ZoneId.of("UTC"));
-        assertEquals("2026-11-29 16:00:00.000", TimeDisplay.startOfDisplayTodayUtcSql(beijing1030, SHANGHAI));
-    }
-
-    @Test
     void parsesQueryBoundsToUtcSql() {
         assertEquals("2026-11-29 16:00:00.000",
             TimeDisplay.parseQueryBoundToUtcSql("2026-11-30", false, SHANGHAI));
@@ -52,5 +42,21 @@ class TimeDisplayTest {
             TimeDisplay.parseQueryBoundToUtcSql("2026-11-30T10:00:00+08:00", false, SHANGHAI));
         assertEquals("2026-11-30 02:00:00.000",
             TimeDisplay.parseQueryBoundToUtcSql("2026-11-30T02:00:00Z", false, SHANGHAI));
+    }
+
+    @Test
+    void parsesQueryBoundsToInstants() {
+        assertEquals(Instant.parse("2026-11-29T16:00:00Z"),
+            TimeDisplay.parseQueryBoundToInstant("2026-11-30", false, SHANGHAI));
+        assertEquals(Instant.parse("2026-11-30T15:59:59.999Z"),
+            TimeDisplay.parseQueryBoundToInstant("2026-11-30", true, SHANGHAI));
+        assertEquals(Instant.parse("2026-11-30T02:00:00Z"),
+            TimeDisplay.parseQueryBoundToInstant("2026-11-30 10:00:00", false, SHANGHAI));
+        assertEquals(Instant.parse("2026-11-30T02:00:00Z"),
+            TimeDisplay.parseQueryBoundToInstant("2026-11-30T10:00:00+08:00", false, SHANGHAI));
+        assertEquals(Instant.parse("2026-11-30T02:00:00Z"),
+            TimeDisplay.parseQueryBoundToInstant("2026-11-30T02:00:00Z", false, SHANGHAI));
+        assertNull(TimeDisplay.parseQueryBoundToInstant("not-a-time", false, SHANGHAI));
+        assertNull(TimeDisplay.parseQueryBoundToInstant("  ", true, SHANGHAI));
     }
 }
