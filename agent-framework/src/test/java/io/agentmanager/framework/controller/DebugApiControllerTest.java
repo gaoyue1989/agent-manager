@@ -414,9 +414,18 @@ class DebugApiControllerTest {
         assertTrue(joined.contains("su.updated_at >= ?"), "会话数应按范围内活跃时间统计");
         assertTrue(joined.contains("su.created_at >= ?"), "新增会话应按范围内创建时间统计");
         assertTrue(joined.contains("sm.created_at >= ?"), "消息指标应按范围内消息时间统计");
-        assertTrue(joined.contains("SUBSTRING_INDEX(sm.session_id, ':', 1) = su.session_id"),
+        assertTrue(joined.contains("SUBSTRING_INDEX(sm.session_id, ':', 1)"
+            + " COLLATE utf8mb4_unicode_ci = su.session_id COLLATE utf8mb4_unicode_ci"),
             "按用户过滤消息需按 slot 双形态归属");
         assertTrue(joined.contains("EXISTS (SELECT 1 FROM session_user su"), "工具指标应带用户归属条件");
+        var toolSql = sql.getAllValues().stream()
+            .filter(s -> s.contains("FROM tool_audit_log t"))
+            .map(s -> s.replaceAll("\\s+", " "))
+            .findFirst().orElseThrow();
+        assertTrue(toolSql.contains("AND EXISTS (SELECT 1 FROM session_user su"),
+            "工具计数应带用户归属条件");
+        assertTrue(toolSql.contains("COLLATE utf8mb4_unicode_ci"),
+            "跨表 slot 比较必须显式排序规则：tool_audit_log 为基线 0900_ai_ci，直接比较会报 Illegal mix of collations");
     }
 
     /** 幽灵 slot（前缀/后缀都不在 session_user 中，如已清理会话的网关键）必须被忽略，不得计数 */
@@ -1029,6 +1038,32 @@ class DebugApiControllerTest {
         mockMvc.perform(get("/debug/monitor/qa-export"))
             .andExpect(status().isInternalServerError())
             .andExpect(jsonPath("$.error").value("db down"));
+    }
+
+    /** 时间参数归一化：兼容 datetime-local 的 T 分隔；非法格式 400 而非静默放开范围 */
+    @Test
+    void qaExportShouldNormalizeTimeParamsAndRejectInvalid() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(false);
+
+        mockMvc.perform(get("/debug/monitor/qa-export")
+                .param("from", "2026-11-01T00:00")
+                .param("to", "2026-11-01T23:59:59"))
+            .andExpect(status().isOk());
+
+        var sqlCap = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(conn).prepareStatement(sqlCap.capture());
+        assertTrue(sqlCap.getValue().replaceAll("\\s+", " ").contains("sm.created_at >= ?"));
+        verify(ps).setString(2, "2026-11-01 00:00:00");
+
+        mockMvc.perform(get("/debug/monitor/qa-export").param("from", "not-a-time"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("invalid time")));
     }
 
     // ---------- user skills（L4 个人覆盖索引） ----------
