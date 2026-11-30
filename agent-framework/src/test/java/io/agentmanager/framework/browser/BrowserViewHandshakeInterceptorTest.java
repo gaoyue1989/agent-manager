@@ -6,8 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.util.HashMap;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
@@ -46,6 +48,22 @@ class BrowserViewHandshakeInterceptorTest {
 
     private static String vncUri(String sessionId, String ticket) {
         return "https://entry/threads/" + sessionId + "/browser/vnc?ticket=" + ticket;
+    }
+
+    private boolean forwardedHandshake(BrowserViewHandshakeInterceptor target, String remoteAddress) {
+        when(ticketStore.consume(TICKET)).thenReturn(new BrowserViewTicketStore.Claim(SESSION, USER));
+        when(store.findUserIdBySession(SESSION)).thenReturn(USER);
+        var req = mock(ServerHttpRequest.class);
+        var headers = new HttpHeaders();
+        headers.setOrigin("https://app.example.com");
+        headers.add("X-Forwarded-Proto", "https");
+        headers.add("X-Forwarded-Host", "app.example.com");
+        when(req.getURI()).thenReturn(URI.create(
+            "http://10.0.0.9:8100/threads/" + SESSION + "/browser/vnc?ticket=" + TICKET));
+        when(req.getHeaders()).thenReturn(headers);
+        when(req.getRemoteAddress()).thenReturn(new InetSocketAddress(remoteAddress, 54321));
+        return target.beforeHandshake(req, mock(ServerHttpResponse.class),
+            mock(WebSocketHandler.class), new HashMap<>());
     }
 
     @Test
@@ -150,6 +168,38 @@ class BrowserViewHandshakeInterceptorTest {
 
         assertFalse(interceptor.beforeHandshake(req, resp, mock(org.springframework.web.socket.WebSocketHandler.class), new HashMap<>()));
         org.mockito.Mockito.verify(ticketStore, org.mockito.Mockito.never()).consume(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void nonByteAlignedMaskBoundaryGatesForwardedHeaders() {
+        var trustedInterceptor = new BrowserViewHandshakeInterceptor(
+            store, ticketStore, List.of(), List.of("10.0.0.0/25"));
+
+        assertTrue(forwardedHandshake(trustedInterceptor, "10.0.0.127"),
+            "块内末地址 10.0.0.127 必须命中 /25 掩码（边界须按位比较，不能按字节取整）");
+        assertTrue(forwardedHandshake(trustedInterceptor, "10.0.0.126"));
+        assertFalse(forwardedHandshake(trustedInterceptor, "10.0.0.128"),
+            "块外首地址 10.0.0.128 不得被 /25 掩码放行");
+        assertFalse(forwardedHandshake(trustedInterceptor, "10.0.0.200"));
+    }
+
+    @Test
+    void invalidCidrEntriesIgnoredAndTrustStaysWithinAddressFamily() {
+        var mixedInterceptor = new BrowserViewHandshakeInterceptor(store, ticketStore, List.of(),
+            List.of("10.0.0.0/33", "10.0.0.0/abc", "10.0.0.0/8"));
+        assertTrue(forwardedHandshake(mixedInterceptor, "10.1.2.3"),
+            "非法项不得拖累其后的合法项 10.0.0.0/8");
+        assertFalse(forwardedHandshake(mixedInterceptor, "11.0.0.1"));
+
+        var ipv6LoopbackInterceptor = new BrowserViewHandshakeInterceptor(store, ticketStore,
+            List.of(), List.of("::1/128"));
+        assertFalse(forwardedHandshake(ipv6LoopbackInterceptor, "10.0.0.1"),
+            "IPv6 可信块不得放行 IPv4 远端");
+
+        var ipv6BlockInterceptor = new BrowserViewHandshakeInterceptor(store, ticketStore,
+            List.of(), List.of("2001:db8::/32"));
+        assertTrue(forwardedHandshake(ipv6BlockInterceptor, "2001:db8::1"));
+        assertFalse(forwardedHandshake(ipv6BlockInterceptor, "2001:db9::1"));
     }
 
     @Test
