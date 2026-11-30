@@ -3,10 +3,12 @@ package store
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -239,6 +241,61 @@ func TestInspectZipExtractedTooLarge(t *testing.T) {
 	}
 }
 
+func TestInspectZipRejectsForgedZip64Size(t *testing.T) {
+	f, done := newTestFS(t)
+	defer done()
+	const (
+		centralHeaderLen     = 46
+		centralCompSizeOff   = 20
+		centralUncompSizeOff = 24
+		centralNameLenOff    = 28
+		centralExtraLenOff   = 30
+		eocdDirOffsetOff     = 16
+		zip64ExtraID         = 0x0001
+		zip64ExtraLen        = 20
+	)
+	for _, forged := range []uint64{1 << 63, ^uint64(0)} {
+		t.Run(strconv.FormatUint(forged, 10), func(t *testing.T) {
+			data := buildRawZip(t, []rawEntry{{name: "AGENTS.md", content: []byte("no frontmatter")}})
+			eocd := bytes.LastIndex(data, []byte("PK\x05\x06"))
+			if eocd < 0 {
+				t.Fatalf("fixture: end of central directory not found")
+			}
+			cdOff := int(binary.LittleEndian.Uint32(data[eocd+eocdDirOffsetOff : eocd+eocdDirOffsetOff+4]))
+			cd := data[cdOff:]
+			if !bytes.Equal(cd[:4], []byte("PK\x01\x02")) {
+				t.Fatalf("fixture: central directory header not found at %d", cdOff)
+			}
+			extra := make([]byte, zip64ExtraLen)
+			binary.LittleEndian.PutUint16(extra[0:2], zip64ExtraID)
+			binary.LittleEndian.PutUint16(extra[2:4], zip64ExtraLen-4)
+			binary.LittleEndian.PutUint64(extra[4:12], forged)
+			copy(extra[12:16], cd[centralCompSizeOff:centralCompSizeOff+4])
+			insertAt := cdOff + centralHeaderLen + int(binary.LittleEndian.Uint16(cd[centralNameLenOff:centralNameLenOff+2]))
+			patched := append([]byte(nil), data[:insertAt]...)
+			patched = append(patched, extra...)
+			patched = append(patched, data[insertAt:]...)
+			binary.LittleEndian.PutUint32(patched[cdOff+centralUncompSizeOff:cdOff+centralUncompSizeOff+4], 0xFFFFFFFF)
+			extraLen := int(binary.LittleEndian.Uint16(cd[centralExtraLenOff : centralExtraLenOff+2]))
+			binary.LittleEndian.PutUint16(patched[cdOff+centralExtraLenOff:cdOff+centralExtraLenOff+2], uint16(extraLen+zip64ExtraLen))
+
+			zr, err := zip.NewReader(bytes.NewReader(patched), int64(len(patched)))
+			if err != nil {
+				t.Fatalf("fixture: zip.NewReader: %v", err)
+			}
+			if len(zr.File) != 1 || zr.File[0].UncompressedSize64 != forged {
+				t.Fatalf("fixture: want a single entry declaring %d bytes, got %+v", forged, zr.File)
+			}
+			if _, err := f.InspectZip(bytes.NewReader(patched)); !errors.Is(err, ErrExtractTooLarge) {
+				t.Errorf("InspectZip: expected ErrExtractTooLarge, got %v", err)
+			}
+			if _, err := f.InspectSkillZip(bytes.NewReader(patched)); !errors.Is(err, ErrExtractTooLarge) {
+				t.Errorf("InspectSkillZip: expected ErrExtractTooLarge, got %v", err)
+			}
+		})
+	}
+}
+
 // 回归锁：zip 条目自带 0600 等私有权限时，解包必须归一化为最低可读
 // （业务 Pod 非 root 用户需读 /config，否则 CrashLoop）。
 func TestExtractZipNormalizesPermissions(t *testing.T) {
@@ -321,5 +378,89 @@ func TestWriteZipToEnforcesActualExtractedLimit(t *testing.T) {
 	}
 	if _, statErr := os.Stat(f.PackageDir("packages/write-bomb")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected dest dir to be cleaned up, statErr=%v", statErr)
+	}
+}
+
+func TestReplaceZipTo(t *testing.T) {
+	f, done := newTestFS(t)
+	defer done()
+	rel := "skills/pkg"
+	dest := f.PackageDir(rel)
+	steps := []struct {
+		desc string
+		file map[string]string
+	}{
+		{"dest absent", map[string]string{"old.txt": "old"}},
+		{"dest present", map[string]string{"new.txt": "new"}},
+	}
+	for _, step := range steps {
+		count, total, err := f.ReplaceZipTo(rel, buildZip(t, step.file))
+		if err != nil || count != len(step.file) {
+			t.Fatalf("%s: count=%d err=%v", step.desc, count, err)
+		}
+		for name, body := range step.file {
+			got, err := os.ReadFile(filepath.Join(dest, name))
+			if err != nil || string(got) != body || total != int64(len(body)) {
+				t.Errorf("%s: %s=%q total=%d err=%v", step.desc, name, got, total, err)
+			}
+		}
+		ents, err := os.ReadDir(dest)
+		if err != nil || len(ents) != len(step.file) {
+			t.Errorf("%s: dest must hold exactly the zip entries, got %v (%v)", step.desc, ents, err)
+		}
+		ents, err = os.ReadDir(filepath.Dir(dest))
+		if err != nil || len(ents) != 1 || ents[0].Name() != filepath.Base(dest) {
+			t.Errorf("%s: parent must hold only the package dir, got %v (%v)", step.desc, ents, err)
+		}
+	}
+}
+
+func TestReplaceZipToFailureKeepsOriginal(t *testing.T) {
+	f, done := newTestFS(t)
+	defer done()
+	rel := "skills/pkg"
+	dest := f.PackageDir(rel)
+	zeros := bytes.Repeat([]byte{0}, 51<<20)
+	cases := []struct {
+		desc    string
+		zip     []byte
+		wantErr error
+	}{
+		{"extracted size overflow", buildRawZip(t, []rawEntry{
+			{name: "a.bin", content: zeros},
+			{name: "b.bin", content: zeros},
+		}), ErrExtractTooLarge},
+		{"zip-slip entry", buildRawZip(t, []rawEntry{
+			{name: "a.txt", content: []byte("x")},
+			{name: "../evil.txt", content: []byte("x")},
+		}), ErrZipSlip},
+	}
+	for _, tc := range cases {
+		t.Run(tc.desc, func(t *testing.T) {
+			if err := os.RemoveAll(dest); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := f.WriteZipTo(rel, buildZip(t, map[string]string{"old.txt": "old"})); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			count, total, err := f.ReplaceZipTo(rel, tc.zip)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("expected %v, got %v", tc.wantErr, err)
+			}
+			if count != 0 || total != 0 {
+				t.Errorf("failed replace must report no progress: count=%d total=%d", count, total)
+			}
+			ents, err := os.ReadDir(dest)
+			if err != nil || len(ents) != 1 || ents[0].Name() != "old.txt" {
+				t.Errorf("failed replace must keep the original dir untouched, got %v (%v)", ents, err)
+			}
+			if body, err := os.ReadFile(filepath.Join(dest, "old.txt")); err != nil || string(body) != "old" {
+				t.Errorf("old.txt: %q %v", body, err)
+			}
+			ents, err = os.ReadDir(filepath.Dir(dest))
+			if err != nil || len(ents) != 1 || ents[0].Name() != filepath.Base(dest) {
+				t.Errorf("parent must hold only the package dir, got %v (%v)", ents, err)
+			}
+		})
 	}
 }

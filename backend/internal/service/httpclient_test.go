@@ -113,3 +113,40 @@ func TestProbeHTTPClientIgnoresEnvProxyForSSRF(t *testing.T) {
 		t.Fatalf("probe client must not route requests through HTTP_PROXY")
 	}
 }
+
+func TestProbeHTTPClientDropsEnvProxyFunc(t *testing.T) {
+	prev := allowLoopbackProbeForTest
+	allowLoopbackProbeForTest = false
+	t.Cleanup(func() { allowLoopbackProbeForTest = prev })
+
+	proxyHit := false
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxySrv.Close()
+
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("HTTPS_PROXY", proxySrv.URL)
+	t.Setenv("NO_PROXY", "")
+
+	client := newProbeHTTPClient(5)
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport, got %T", client.Transport)
+	}
+	if transport.Proxy != nil {
+		t.Errorf("probe transport must drop the Proxy func cloned from http.DefaultTransport, got %T", transport.Proxy)
+	}
+
+	_, err := client.Get("http://169.254.169.254/latest/meta-data/")
+	if err == nil {
+		t.Fatalf("expected link-local target to be blocked")
+	}
+	if !strings.Contains(err.Error(), "link-local") || strings.Contains(err.Error(), "loopback") {
+		t.Errorf("expected the target itself to be rejected as link-local, got %v", err)
+	}
+	if proxyHit {
+		t.Errorf("probe client must not route requests through HTTP_PROXY")
+	}
+}
