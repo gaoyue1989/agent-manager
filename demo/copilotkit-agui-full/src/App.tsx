@@ -22,6 +22,7 @@ import {
   type SubagentTraceItem,
 } from "./components/SubagentAndRemotePanel";
 import { ToolAndMcpRenderer, type ToolSummaryMeta } from "./components/ToolAndMcpRenderer";
+import { FEATURE_GUIDES } from "./feature-guides";
 
 interface EventLogEntry {
   id: string;
@@ -47,6 +48,7 @@ function AgentStreamBridge({
   onSubagent,
   onRemoteAgent,
   onTokenUsage,
+  onFeatureTriggered,
 }: {
   base: string;
   threadId: string;
@@ -58,6 +60,7 @@ function AgentStreamBridge({
   onSubagent: (item: SubagentTraceItem) => void;
   onRemoteAgent: (item: RemoteAgentTraceItem) => void;
   onTokenUsage: (usage: { input?: number; output?: number; total?: number }) => void;
+  onFeatureTriggered: (featureId: string) => void;
 }) {
   const { agent } = useAgent({ agentId: "default" });
 
@@ -67,10 +70,11 @@ function AgentStreamBridge({
       .then((msgs) => {
         if (msgs.length > 0 && agent.messages.length === 0) {
           agent.setMessages(msgs);
+          onFeatureTriggered("history-replay");
         }
       })
       .catch(() => {});
-  }, [agent, base, threadId, userId]);
+  }, [agent, base, threadId, userId, onFeatureTriggered]);
 
   useEffect(() => {
     if (!agent) return;
@@ -79,11 +83,20 @@ function AgentStreamBridge({
       onEvent({ id: randomId("ev"), ts: now(), type, payload });
     };
     const sub = agent.subscribe({
-      onRunStartedEvent: ({ event }) => push("RUN_STARTED", event),
+      onRunStartedEvent: ({ event }) => {
+        push("RUN_STARTED", event);
+        onFeatureTriggered("basic-chat");
+      },
       onTextMessageContentEvent: ({ event }) => push("TEXT_MESSAGE_CONTENT", { delta: event.delta }),
       onToolCallStartEvent: ({ event }) => push("TOOL_CALL_START", event),
       onToolCallResultEvent: ({ event }) => push("TOOL_CALL_RESULT", event),
-      onRunFinishedEvent: ({ event }) => push("RUN_FINISHED", event),
+      onRunFinishedEvent: ({ event }) => {
+        push("RUN_FINISHED", event);
+        const outcome = (event as unknown as { outcome?: { interrupts?: unknown[] } }).outcome;
+        if (outcome?.interrupts && outcome.interrupts.length > 0) {
+          onFeatureTriggered("hitl-approval");
+        }
+      },
       onRunErrorEvent: ({ event }) => push("RUN_ERROR", event),
       onCustomEvent: ({ event }) => {
         push(`CUSTOM:${event.name}`, event.value);
@@ -91,8 +104,10 @@ function AgentStreamBridge({
         if (!v) return;
         if (event.name === "tool_call_summary" && v.toolCallId && typeof v.summary === "string") {
           onToolSummary(String(v.toolCallId), { summary: v.summary });
+          onFeatureTriggered("tool-summary");
         } else if (event.name === "tool_result_preview" && v.toolCallId && typeof v.preview === "string") {
           onToolSummary(String(v.toolCallId), { preview: v.preview });
+          onFeatureTriggered("tool-summary");
         } else if (event.name === "mcp_app_ui" && v.toolCallId && v.resourceUri && v.server) {
           onMcpApp({
             toolCallId: String(v.toolCallId),
@@ -100,12 +115,14 @@ function AgentStreamBridge({
             server: String(v.server),
             resourceUri: String(v.resourceUri),
           });
+          onFeatureTriggered("mcp-apps");
         } else if (event.name === "file_ready" && v.file_id) {
           onFileReady({
             file_id: String(v.file_id),
             file_name: String(v.file_name ?? "file"),
             download_url: String(v.download_url ?? `/files/${v.file_id}`),
           });
+          onFeatureTriggered("forwarded-props");
         } else if (event.name === "token_usage") {
           const d = (v.delta ?? v) as Record<string, unknown>;
           onTokenUsage({
@@ -115,6 +132,7 @@ function AgentStreamBridge({
           });
         } else if (event.name.startsWith("subagent.") || event.name === "subagent_exposed") {
           onSubagent({ id: randomId("sub"), ts: now(), name: event.name, payload: v });
+          onFeatureTriggered("local-subagent");
         } else if (event.name === "remote_agent_event") {
           const inner = (v.event ?? {}) as Record<string, unknown>;
           onRemoteAgent({
@@ -124,19 +142,33 @@ function AgentStreamBridge({
             eventType: String(inner.type ?? "EVENT"),
             payload: inner,
           });
+          onFeatureTriggered("remote-agent");
         }
       },
     });
     return () => {
       sub.unsubscribe();
     };
-  }, [agent, onEvent, onToolSummary, onMcpApp, onFileReady, onSubagent, onRemoteAgent, onTokenUsage]);
+  }, [
+    agent,
+    onEvent,
+    onToolSummary,
+    onMcpApp,
+    onFileReady,
+    onSubagent,
+    onRemoteAgent,
+    onTokenUsage,
+    onFeatureTriggered,
+  ]);
 
   return null;
 }
 
 export default function App() {
   const base = (import.meta.env.VITE_API_BASE || "").replace(/\/+$/, "");
+  const [selectedFeatureId, setSelectedFeatureId] = useState<string>(FEATURE_GUIDES[0].id);
+  const [triggered, setTriggered] = useState<Record<string, boolean>>({});
+  const [copied, setCopied] = useState<boolean>(false);
   const [threadId, setThreadId] = useState<string>(() => randomId("full-demo"));
   const [userId, setUserId] = useState<string>("demo-user");
   const [model, setModel] = useState<string>("system");
@@ -152,9 +184,14 @@ export default function App() {
   const [remoteTraces, setRemoteTraces] = useState<RemoteAgentTraceItem[]>([]);
   const [events, setEvents] = useState<EventLogEntry[]>([]);
   const [tokenUsage, setTokenUsage] = useState<{ input?: number; output?: number; total?: number }>({});
-  const [tab, setTab] = useState<"multi" | "events">("multi");
+  const [tab, setTab] = useState<"guide" | "multi" | "events">("guide");
   const [statusNote, setStatusNote] = useState<string>("");
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const selectedGuide = useMemo(
+    () => FEATURE_GUIDES.find((g) => g.id === selectedFeatureId) ?? FEATURE_GUIDES[0],
+    [selectedFeatureId]
+  );
 
   const optionsRef = useRef<RunOptions>({});
   useEffect(() => {
@@ -164,12 +201,16 @@ export default function App() {
       if (t === "[]") return [];
       return t.split(",").map((s) => s.trim()).filter(Boolean);
     };
-    optionsRef.current = {
+    const next: RunOptions = {
       model: model !== "system" ? model : undefined,
       fileIds: attachments.map((a) => a.file_id),
       skills: parseList(skillsInput),
       tools: parseList(toolsInput),
     };
+    optionsRef.current = next;
+    if (next.model || (next.fileIds && next.fileIds.length > 0) || next.skills || next.tools) {
+      setTriggered((prev) => (prev["forwarded-props"] ? prev : { ...prev, "forwarded-props": true }));
+    }
   }, [model, attachments, skillsInput, toolsInput]);
 
   useEffect(() => {
@@ -187,6 +228,10 @@ export default function App() {
       }),
     [base, threadId, userId]
   );
+
+  const markTriggered = useCallback((featureId: string) => {
+    setTriggered((prev) => (prev[featureId] ? prev : { ...prev, [featureId]: true }));
+  }, []);
 
   const handleEvent = useCallback((entry: EventLogEntry) => {
     setEvents((prev) => [entry, ...prev].slice(0, 200));
@@ -218,6 +263,7 @@ export default function App() {
     try {
       const res = await uploadFile(base, file, userId);
       setAttachments((prev) => [...prev, res]);
+      markTriggered("forwarded-props");
     } finally {
       e.target.value = "";
     }
@@ -227,6 +273,7 @@ export default function App() {
     setStatusNote("回放中...");
     try {
       const frames = await replayAguiEvents(base, threadId, 0, userId);
+      markTriggered("history-replay");
       setStatusNote(`已回放 ${frames.length} 帧`);
     } catch (err) {
       setStatusNote(err instanceof Error ? err.message : String(err));
@@ -236,6 +283,24 @@ export default function App() {
   const handleStop = async () => {
     const code = await stopTurn(base, threadId, userId);
     setStatusNote(`stop HTTP ${code}`);
+  };
+
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(selectedGuide.code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+    }
+  };
+
+  const handleFillPrompt = (prompt: string) => {
+    const textarea = document.querySelector<HTMLTextAreaElement>(".chat-wrap textarea");
+    if (!textarea) return;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+    setter?.call(textarea, prompt);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    textarea.focus();
   };
 
   const handleSwitchThread = (nextId: string) => {
@@ -249,11 +314,13 @@ export default function App() {
     setTokenUsage({});
   };
 
+  const phases: Array<"Phase 1" | "Phase 2" | "Phase 3"> = ["Phase 1", "Phase 2", "Phase 3"];
+
   return (
     <div className="layout">
       <header className="topbar">
-        <span className="brand">CopilotKit AG-UI Full Demo</span>
-        <span className="badge">Phase 1 + 2 + 3</span>
+        <span className="brand">CopilotKit + AG-UI 交互式接入演示</span>
+        <span className="badge">Phase 1 · 2 · 3</span>
         <select
           value={threadId}
           onChange={(e) => handleSwitchThread(e.target.value)}
@@ -275,7 +342,7 @@ export default function App() {
           value={userId}
           onChange={(e) => setUserId(e.target.value)}
           placeholder="X-User-Id"
-          style={{ width: 96, height: 28, fontSize: 12 }}
+          style={{ width: 92, height: 28, fontSize: 12 }}
         />
         <select value={model} onChange={(e) => setModel(e.target.value)} style={{ height: 28, fontSize: 12 }}>
           <option value="system">system</option>
@@ -289,20 +356,20 @@ export default function App() {
           value={skillsInput}
           onChange={(e) => setSkillsInput(e.target.value)}
           placeholder="skills: a,b"
-          style={{ width: 90, height: 28, fontSize: 12 }}
+          style={{ width: 84, height: 28, fontSize: 12 }}
         />
         <input
           value={toolsInput}
           onChange={(e) => setToolsInput(e.target.value)}
           placeholder="tools: a,b"
-          style={{ width: 90, height: 28, fontSize: 12 }}
+          style={{ width: 84, height: 28, fontSize: 12 }}
         />
         <input ref={fileRef} type="file" style={{ display: "none" }} onChange={handleUpload} />
         <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}>
           上传附件
         </button>
         <button className="btn btn-ghost" onClick={handleReplay}>
-          断联续传回放
+          断联回放
         </button>
         <button className="btn btn-danger" onClick={handleStop}>
           停止
@@ -310,10 +377,41 @@ export default function App() {
         {statusNote && <span className="badge">{statusNote}</span>}
       </header>
 
-      <main className="workspace">
+      <main className="showcase-grid">
+        <aside className="pane guide-rail" data-testid="feature-guide-rail">
+          <div className="pane-header">
+            <span>功能接入目录 ({FEATURE_GUIDES.length})</span>
+          </div>
+          <div className="rail-body">
+            {phases.map((phase) => (
+              <div key={phase} className="phase-group">
+                <div className="phase-label">{phase}</div>
+                {FEATURE_GUIDES.filter((g) => g.phase === phase).map((g) => {
+                  const active = g.id === selectedGuide.id;
+                  const hit = Boolean(triggered[g.id]);
+                  return (
+                    <button
+                      key={g.id}
+                      className={`rail-item ${active ? "active" : ""}`}
+                      data-testid={`guide-nav-${g.id}`}
+                      onClick={() => {
+                        setSelectedFeatureId(g.id);
+                        setTab("guide");
+                      }}
+                    >
+                      <span className="rail-title">{g.title}</span>
+                      {hit && <span className="hit-pill">已触发</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </aside>
+
         <section className="pane">
           <div className="pane-header">
-            <span>对话主窗口（含工具总结 / MCP Apps 卡片 / HITL 审批）</span>
+            <span>实时对话演示（CopilotKit v2 直连 /agui/runs）</span>
             {tokenUsage.total ? (
               <span className="badge">
                 {tokenUsage.input ?? 0} in / {tokenUsage.output ?? 0} out
@@ -355,11 +453,12 @@ export default function App() {
                 onSubagent={handleSubagent}
                 onRemoteAgent={handleRemoteAgent}
                 onTokenUsage={setTokenUsage}
+                onFeatureTriggered={markTriggered}
               />
               <CopilotChat
                 agentId="default"
                 threadId={threadId}
-                labels={{ chatInputPlaceholder: "输入消息，验证 Phase 1 + Phase 2 + Phase 3 全功能..." }}
+                labels={{ chatInputPlaceholder: "发送消息或点击右侧「填入示例」体验各功能..." }}
               />
             </CopilotKitProvider>
           </div>
@@ -368,28 +467,72 @@ export default function App() {
         <section className="pane">
           <div className="pane-header">
             <div className="tabs">
+              <button className={`tab ${tab === "guide" ? "active" : ""}`} onClick={() => setTab("guide")}>
+                接入代码
+              </button>
               <button className={`tab ${tab === "multi" ? "active" : ""}`} onClick={() => setTab("multi")}>
-                子 Agent 与远程调用 ({subagentTraces.length + remoteTraces.length})
+                多 Agent ({subagentTraces.length + remoteTraces.length})
               </button>
               <button className={`tab ${tab === "events" ? "active" : ""}`} onClick={() => setTab("events")}>
-                原始事件流 ({events.length})
+                事件流 ({events.length})
               </button>
             </div>
           </div>
           <div className="pane-body">
-            {tab === "multi" ? (
-              <SubagentAndRemotePanel subagentTraces={subagentTraces} remoteTraces={remoteTraces} />
-            ) : (
-              events.map((ev) => (
-                <div key={ev.id} className="event-row">
-                  <div className="event-head">
-                    <span className="event-type">{ev.type}</span>
-                    <span>{ev.ts}</span>
-                  </div>
-                  <div className="event-payload">{JSON.stringify(ev.payload)}</div>
+            {tab === "guide" && (
+              <div className="guide-detail" data-testid="feature-guide-detail">
+                <div className="guide-meta-row">
+                  <span className="badge">{selectedGuide.phase}</span>
+                  <code className="guide-file">{selectedGuide.sourceFile}</code>
                 </div>
-              ))
+                <h3 className="guide-heading">{selectedGuide.title}</h3>
+                <p className="guide-desc">{selectedGuide.summary}</p>
+                <div className="guide-contract">{selectedGuide.contract}</div>
+                <div className="guide-actions">
+                  <button className="btn" onClick={handleCopyCode}>
+                    {copied ? "已复制" : "复制代码"}
+                  </button>
+                  {selectedGuide.samplePrompt && (
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() => handleFillPrompt(selectedGuide.samplePrompt!)}
+                    >
+                      填入示例 Prompt 体验
+                    </button>
+                  )}
+                  {selectedGuide.id === "history-replay" && (
+                    <button className="btn btn-ghost" onClick={handleReplay}>
+                      立即执行断联回放
+                    </button>
+                  )}
+                  {selectedGuide.id === "forwarded-props" && (
+                    <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}>
+                      上传文件体验 fileIds
+                    </button>
+                  )}
+                </div>
+                <pre className="guide-code">{selectedGuide.code}</pre>
+              </div>
             )}
+
+            {tab === "multi" && (
+              <SubagentAndRemotePanel subagentTraces={subagentTraces} remoteTraces={remoteTraces} />
+            )}
+
+            {tab === "events" &&
+              (events.length === 0 ? (
+                <div className="muted-empty">发送消息后将在此实时显示 AG-UI 原始事件帧。</div>
+              ) : (
+                events.map((ev) => (
+                  <div key={ev.id} className="event-row">
+                    <div className="event-head">
+                      <span className="event-type">{ev.type}</span>
+                      <span>{ev.ts}</span>
+                    </div>
+                    <div className="event-payload">{JSON.stringify(ev.payload)}</div>
+                  </div>
+                ))
+              ))}
           </div>
         </section>
       </main>
