@@ -1,6 +1,7 @@
 "use client";
 // 用户侧 · 模型连接（M5 §3.1，demo c/models）：连接表 + Agent 使用情况表；
 // 新建/编辑走右侧抽屉（slide-over，不复刻 demo 右栏常驻表单——评审反馈改为弹出）。
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import { api, type ModelConnectionView, type ModelConnUsageRow } from "@/lib/api";
 import { useConsoleWs, useConsoleWsRole } from "@/lib/useMe";
@@ -152,7 +153,7 @@ export default function ModelsPage() {
               <td className="p-2.5 font-mono text-xs">{cn.modelId}</td>
               <td className="p-2.5 max-w-[220px] truncate font-mono text-[11px] text-gray-500" title={cn.baseUrl}>{cn.baseUrl}</td>
               <td className="p-2.5" title={cn.lastTestedAt
-                ? `最近验证：${new Date(cn.lastTestedAt).toLocaleString("zh-CN", { hour12: false })}${cn.status === "failed" ? "（上次测试失败）" : ""}`
+                ? `最近验证：${formatDateTime(cn.lastTestedAt)}${cn.status === "failed" ? "（上次测试失败）" : ""}`
                 : "尚未验证（点「测试」验证连通性）"}>
                 <Badge status={cn.status}>{cn.status === "verified" ? "已验证" : cn.status === "failed" ? "测试失败" : "未验证"}</Badge>
               </td>

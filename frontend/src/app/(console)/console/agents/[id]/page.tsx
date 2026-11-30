@@ -3,6 +3,7 @@
 // 概览（kv + Pod 实时表 + 事件时间线）/ 调试（ChatPane 复用，agentBase 直连业务运行时）/
 // 会话（threads 前端直取，按 userId 隔离）/ 技能（包级只读 + L4）/ 版本（copy-on-write 链 + 升级）/
 // 调用凭证（API Key 作用域过滤 + curl 示例）。tab 经 URL query 同步（刷新保位）。
+import { formatDate, formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -161,7 +162,7 @@ function OverviewTab({ detail, model }: { detail: ServiceDetail; model: string }
             <li key={e.id} className="relative border-l border-gray-200 pb-3.5 pl-5">
               <span className={`absolute -left-[3.5px] top-1.5 size-1.5 rounded-full ${["running", "deploying", "created"].includes(e.toStatus) ? "bg-emerald-500" : e.toStatus === "stopped" ? "bg-gray-300" : "bg-red-500"}`} />
               <span className="text-[13px]">{e.reason || `${e.fromStatus} → ${e.toStatus}`}</span>
-              <small className="block text-[11px] text-gray-400">{new Date(e.createdAt).toLocaleString("zh-CN", { hour12: false })}</small>
+              <small className="block text-[11px] text-gray-400">{formatDateTime(e.createdAt)}</small>
             </li>
           ))}
           {detail.events.length === 0 && <p className="text-sm text-gray-400">暂无事件</p>}
@@ -263,7 +264,7 @@ function ThreadsTab({ shortName, uid }: { shortName: string; uid: string }) {
               <td className="p-2.5 font-mono text-xs">{t.user_id || uid}</td>
               <td className="p-2.5 text-xs">{t.model || "system"}</td>
               <td className="p-2.5">{t.message_count ?? "—"}</td>
-              <td className="p-2.5 text-xs text-gray-500">{(t.updated_at ?? "").replace("T", " ").slice(0, 19)}</td>
+              <td className="p-2.5 text-xs text-gray-500">{formatDateTime(t.updated_at)}</td>
               <td className="p-2.5 text-right">
                 <span className="inline-flex gap-1">
                   <Btn sm data-testid={`thread-replay-${t.session_id}`} onClick={() => setReplayTo(t.session_id)}>回放</Btn>
@@ -450,7 +451,7 @@ function CredentialsTab({ ws, sid, detail, writable }: { ws: number; sid: number
               <td className="p-2.5 font-medium">{k.name}</td>
               <td className="p-2.5 font-mono text-xs">{k.keyPrefix}****（仅创建时可见明文）</td>
               <td className="p-2.5"><Badge status={k.status === "active" ? "running" : "stopped"}>{k.status === "active" ? "启用" : k.status === "revoked" ? "已吊销" : "已过期"}</Badge></td>
-              <td className="p-2.5 text-xs">{k.expiresAt ? new Date(k.expiresAt).toLocaleDateString() : "永不过期"}</td>
+              <td className="p-2.5 text-xs">{k.expiresAt ? formatDate(k.expiresAt) : "永不过期"}</td>
               <td className="p-2.5 text-right">{k.status === "active" && <Btn sm kind="danger" onClick={() => revoke(k.id)}>吊销</Btn>}</td>
             </tr>
           ))}

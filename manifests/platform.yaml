@@ -272,7 +272,7 @@ spec:
           ports: [{ containerPort: 8080 }]
           env:
             - name: MYSQL_DSN
-              value: "oaf:OafPlatform2026@tcp(oaf-mysql.agent-platform.svc.cluster.local:3306)/oaf_platform?charset=utf8mb4&parseTime=True&loc=Local"
+              value: "oaf:OafPlatform2026@tcp(oaf-mysql.agent-platform.svc.cluster.local:3306)/oaf_platform?charset=utf8mb4&parseTime=True&loc=UTC&time_zone=%27%2B00%3A00%27"
             - { name: NAMESPACE, value: agent-platform }
             - { name: DATA_ROOT, value: /data }
             # AVAILABLE_IMAGES 必须与本地 registry（172.20.0.1:5001）实际存在的标签同步：

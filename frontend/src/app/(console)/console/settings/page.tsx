@@ -1,5 +1,6 @@
 "use client";
 // 用户侧 · 成员管理（M8 §6，demo c/members）：成员表 + 邀请弹窗（invitable-users）+ 角色变更/移除。
+import { formatDate } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import { api, type MemberView, type UserView } from "@/lib/api";
 import { useConsoleWs, useConsoleWsRole, useMe } from "@/lib/useMe";
@@ -64,7 +65,7 @@ export default function MembersPage() {
               </td>
               <td className="p-2.5"><Badge status={m.role === "member" ? "stopped" : "running"}>{m.role}</Badge></td>
               <td className="p-2.5 text-xs">{m.user?.role === "admin" ? "管理员" : "开发者"}</td>
-              <td className="p-2.5 text-xs text-gray-500">{new Date(m.createdAt).toLocaleDateString()}</td>
+              <td className="p-2.5 text-xs text-gray-500">{formatDate(m.createdAt)}</td>
               <td className="p-2.5 text-right">
                 {writable && m.role !== "owner" ? (
                   <span className="inline-flex gap-1">
