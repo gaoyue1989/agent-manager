@@ -1,0 +1,308 @@
+package io.agentmanager.framework.controller;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpHeaders;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import io.agentmanager.framework.config.AgentManagerProperties;
+import io.agentmanager.framework.config.AguiProperties;
+import io.agentmanager.framework.service.AgentRuntimeService;
+import io.agentmanager.framework.service.FileAssetStore;
+import io.agentmanager.framework.service.McpToolRegistrar;
+import io.agentmanager.framework.service.ModelCatalog;
+import io.agentmanager.framework.service.SandboxRuntime;
+import io.agentmanager.framework.service.SessionEventBus;
+import io.agentmanager.framework.service.SessionEventStore;
+import io.agentmanager.framework.service.SessionEventTailer;
+import io.agentmanager.framework.service.SessionTitleService;
+import io.agentmanager.framework.service.SessionUserStore;
+import io.agentmanager.framework.service.SkillFilterMiddleware;
+import io.agentmanager.framework.service.SkillInjectionService;
+import io.agentmanager.framework.service.ToolFilterMiddleware;
+import io.agentmanager.framework.service.TurnLeaseStore;
+import io.agentmanager.framework.service.TurnStopWatcher;
+import io.agentmanager.framework.service.UploadWorkspaceInjector;
+import io.agentscope.core.event.AgentEndEvent;
+import io.agentscope.core.event.AgentEvent;
+import io.agentscope.core.event.ToolCallStartEvent;
+import io.agentscope.core.event.ToolResultEndEvent;
+import io.agentscope.core.event.ToolResultTextDeltaEvent;
+import io.agentscope.core.message.TextBlock;
+import io.agentscope.harness.agent.HarnessAgent;
+import io.agentscope.harness.agent.gateway.channel.InboundMessage;
+import io.agentscope.harness.agent.gateway.channel.chatui.ChatUiChannel;
+import reactor.core.publisher.Flux;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class AguiRunControllerParityTest {
+
+    private AguiRunController controller;
+    private AgentRuntimeService runtimeService;
+    private TurnLeaseStore turnLeaseStore;
+    private SessionEventStore eventStore;
+    private SessionUserStore sessionUserStore;
+    private SkillInjectionService skillInjectionService;
+    private ModelCatalog modelCatalog;
+    private SessionTitleService sessionTitleService;
+    private UploadWorkspaceInjector workspaceInjector;
+    private SandboxRuntime sandboxRuntime;
+    private FileAssetStore fileAssetStore;
+    private TurnStopWatcher turnStopWatcher;
+    private HarnessAgent agent;
+    private ChatUiChannel chatChannel;
+    private McpToolRegistrar mcpToolRegistrar;
+    private io.agentmanager.framework.service.RemoteConfirmBridge remoteConfirmBridge;
+
+    @BeforeEach
+    void setUp() {
+        runtimeService = mock(AgentRuntimeService.class);
+        turnLeaseStore = mock(TurnLeaseStore.class);
+        eventStore = mock(SessionEventStore.class);
+        sessionUserStore = mock(SessionUserStore.class);
+        skillInjectionService = mock(SkillInjectionService.class);
+        modelCatalog = mock(ModelCatalog.class);
+        sessionTitleService = mock(SessionTitleService.class);
+        workspaceInjector = mock(UploadWorkspaceInjector.class);
+        sandboxRuntime = mock(SandboxRuntime.class);
+        fileAssetStore = mock(FileAssetStore.class);
+        turnStopWatcher = mock(TurnStopWatcher.class);
+        agent = mock(HarnessAgent.class);
+        chatChannel = mock(ChatUiChannel.class);
+
+        lenient().when(chatChannel.channelId()).thenReturn("chatui");
+        lenient().when(turnLeaseStore.renewInterval()).thenReturn(Duration.ofSeconds(20));
+        lenient().when(turnLeaseStore.ttl()).thenReturn(Duration.ofSeconds(60));
+        when(runtimeService.findPendingConfirm(anyString())).thenReturn(null);
+        when(eventStore.append(anyString(), anyString(), anyString(), anyString(), any())).thenReturn(1);
+        when(eventStore.findMaxSeq(anyString())).thenReturn(0);
+        when(eventStore.findLatest(anyString())).thenReturn(null);
+        when(eventStore.queryAfter(anyString(), anyString(), anyInt())).thenReturn(Flux.empty());
+        when(skillInjectionService.injectSkillReferences(any(), any())).thenAnswer(inv -> inv.getArgument(0));
+        when(skillInjectionService.injectSkillReferences(any(), any(), any())).thenAnswer(inv -> inv.getArgument(0));
+
+        var eventBus = new SessionEventBus(eventStore, Duration.ofMillis(100), Duration.ofMinutes(5), 64);
+        var props = new AgentManagerProperties(
+            mock(AgentManagerProperties.LLMConfig.class),
+            mock(AgentManagerProperties.ServerConfig.class),
+            mock(AgentManagerProperties.CheckpointConfig.class),
+            "/test", "",
+            mock(AgentManagerProperties.CleanupConfig.class),
+            mock(AgentManagerProperties.FileConfig.class),
+            new AgentManagerProperties.SseConfig(20, 5, 256, 300),
+            AgentManagerProperties.HarnessConfig.defaults());
+        var codec = new AguiEventCodec(new AguiProperties(true, true, true, true, false));
+
+        mcpToolRegistrar = mock(McpToolRegistrar.class);
+        remoteConfirmBridge = mock(io.agentmanager.framework.service.RemoteConfirmBridge.class);
+        controller = new AguiRunController(runtimeService, turnLeaseStore, eventBus,
+            mock(SessionEventTailer.class), sessionUserStore, skillInjectionService,
+            mcpToolRegistrar, codec, props);
+        ReflectionTestUtils.setField(controller, "remoteConfirmBridge", remoteConfirmBridge);
+
+        ReflectionTestUtils.setField(controller, "modelCatalog", modelCatalog);
+        ReflectionTestUtils.setField(controller, "sessionTitleService", sessionTitleService);
+        ReflectionTestUtils.setField(controller, "workspaceInjector", workspaceInjector);
+        ReflectionTestUtils.setField(controller, "sandboxRuntime", sandboxRuntime);
+        ReflectionTestUtils.setField(controller, "fileAssetStore", fileAssetStore);
+        ReflectionTestUtils.setField(controller, "turnStopWatcher", turnStopWatcher);
+    }
+
+    @Test
+    void runsShouldRejectInvalidModelViaForwardedProps() {
+        when(modelCatalog.validateSelectable("bad-model")).thenReturn("model_not_found");
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest("t-model-1", "r-1",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "hi")),
+                    null, Map.of("model", "bad-model"), null, null, null, null),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(5));
+
+        assertNotNull(frames);
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null && f.data().contains("model_not_found")));
+    }
+
+    @Test
+    void runsShouldBindModelInjectFilesAndPassSkillsAndToolsMetadata() {
+        var threadId = "t-parity-1";
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-1");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) new AgentEndEvent("r-1")));
+        when(modelCatalog.validateSelectable("m-fast")).thenReturn(null);
+        when(sandboxRuntime.enabled()).thenReturn(false);
+        when(workspaceInjector.assignWorkspacePaths(eq(List.of("f-1")), eq("u-1"), eq(threadId)))
+            .thenReturn(List.of("f-1"));
+        when(workspaceInjector.buildContentBlocks(eq(List.of("f-1")), eq("analyze"), eq("u-1")))
+            .thenReturn(List.of(TextBlock.builder().text("analyze").build()));
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-1",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "analyze")),
+                    null,
+                    Map.of(
+                        "model", "m-fast",
+                        "fileIds", List.of("f-1"),
+                        "skills", List.of("refund"),
+                        "tools", List.of("echo")),
+                    null, null, null, null),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        verify(sessionUserStore).upsertModel(threadId, "m-fast");
+        verify(sessionTitleService).generateAsync(threadId, "analyze", "u-1");
+        verify(workspaceInjector).injectToWorkspace("f-1", threadId);
+
+        var captor = ArgumentCaptor.forClass(InboundMessage.class);
+        verify(chatChannel).dispatchStream(captor.capture());
+        var msg = captor.getValue().messages().get(0);
+        assertEquals(List.of("refund"), msg.getMetadata().get(SkillFilterMiddleware.METADATA_SKILLS_KEY));
+        assertEquals(List.of("echo"), msg.getMetadata().get(ToolFilterMiddleware.METADATA_TOOLS_KEY));
+        assertEquals(List.of("f-1"), msg.getMetadata().get(UploadWorkspaceInjector.METADATA_FILE_IDS));
+    }
+
+    @Test
+    void runsShouldHonorForwardedPrefixAndLinkFileAssetOnFileReady() {
+        var threadId = "t-file-1";
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-f");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just(
+                (AgentEvent) new ToolCallStartEvent("r-f", "tc-1", "present_file"),
+                (AgentEvent) new ToolResultTextDeltaEvent("r-f", "tc-1", "present_file",
+                    "{\"file_id\":\"file-123\",\"file_name\":\"report.txt\",\"mime_type\":\"text/plain\",\"size\":42}"),
+                (AgentEvent) new ToolResultEndEvent("r-f", "tc-1", "present_file", io.agentscope.core.message.ToolResultState.SUCCESS),
+                (AgentEvent) new AgentEndEvent("r-f")));
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-f",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "export")),
+                    null),
+                "u-1", "/agent/demo", new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null
+            && f.data().contains("file_ready")
+            && f.data().contains("/agent/demo/files/file-123")));
+        verify(fileAssetStore).updateReplyId("file-123", "r-f");
+        verify(fileAssetStore).updateSessionId("file-123", threadId);
+    }
+
+    @Test
+    void runsShouldEmitCancelledControlFrameWhenStopped() {
+        var threadId = "t-stop-1";
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-s");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+        when(turnStopWatcher.isStopRequested("r-stop")).thenReturn(true);
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) new AgentEndEvent("r-stop")));
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-stop",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "long task")),
+                    null),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null
+            && f.data().contains("platform.control")
+            && f.data().contains("cancelled")));
+        verify(turnStopWatcher).register(threadId, "r-stop");
+        verify(turnStopWatcher, org.mockito.Mockito.timeout(2000).atLeastOnce()).unregister(threadId, "r-stop");
+    }
+
+    @Test
+    void runsShouldEmitMcpAppUiCustomFrameWhenToolHasUiMeta() {
+        var threadId = "t-mcp-ui-1";
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-ui");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+        when(mcpToolRegistrar.resolveToolCallMeta("mcp__forms__show_card"))
+            .thenReturn(new McpToolRegistrar.ToolCallMeta("ui://forms/card.html", "forms", false));
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just(
+                (AgentEvent) new ToolCallStartEvent("r-ui", "tc-ui-1", "mcp__forms__show_card"),
+                (AgentEvent) new AgentEndEvent("r-ui")));
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-ui",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "show form")), null),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null
+            && f.data().contains("mcp_app_ui")
+            && f.data().contains("ui://forms/card.html")));
+    }
+
+    @Test
+    void runsShouldIsolateRemoteForwardedEventsIntoCustomRemoteAgentEvent() {
+        var threadId = "t-remote-1";
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-rem");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+        var remoteDelta = new io.agentscope.core.event.TextBlockDeltaEvent("r-sub", "b1", "remote output");
+        ReflectionTestUtils.setField(remoteDelta, "source", "billing-agent");
+        var remoteEnd = new AgentEndEvent("r-sub");
+        ReflectionTestUtils.setField(remoteEnd, "source", "billing-agent");
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just(remoteDelta, remoteEnd, new AgentEndEvent("r-lead")));
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-lead",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "call billing")), null),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null
+            && f.data().contains("remote_agent_event")
+            && f.data().contains("billing-agent")));
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null && f.data().contains("RUN_FINISHED")));
+    }
+
+    @Test
+    void resumeRunsShouldRouteRemoteConfirmKeyToRemoteConfirmBridge() {
+        var threadId = "t-remote-hitl-1";
+        when(remoteConfirmBridge.routeDecision(eq(threadId), eq("task:tk-99"), anyList()))
+            .thenReturn(Map.of("type", "confirm_routed", "task_id", "tk-99"));
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-rh", null,
+                    List.of(new AguiRunController.AguiResumeDTO(
+                        "task:tk-99:call-7", "resolved",
+                        Map.of("approved", true)))),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        verify(remoteConfirmBridge).routeDecision(eq(threadId), eq("task:tk-99"), anyList());
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null && f.data().contains("confirm_routed")));
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null && f.data().contains("RUN_FINISHED")));
+    }
+}

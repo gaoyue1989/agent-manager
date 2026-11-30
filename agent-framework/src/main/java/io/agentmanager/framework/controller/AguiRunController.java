@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -25,17 +26,27 @@ import org.springframework.web.bind.annotation.RestController;
 
 import io.agentmanager.framework.config.AgentManagerProperties;
 import io.agentmanager.framework.service.AgentRuntimeService;
+import io.agentmanager.framework.service.FileAssetStore;
 import io.agentmanager.framework.service.McpToolRegistrar;
+import io.agentmanager.framework.service.ModelCatalog;
+import io.agentmanager.framework.service.SandboxRuntime;
 import io.agentmanager.framework.service.SessionEventBus;
-import io.agentmanager.framework.service.SessionEventStore;
 import io.agentmanager.framework.service.SessionEventTailer;
+import io.agentmanager.framework.service.SessionTitleService;
 import io.agentmanager.framework.service.SessionUserStore;
+import io.agentmanager.framework.service.SkillFilterMiddleware;
 import io.agentmanager.framework.service.SkillInjectionService;
-import io.agentmanager.framework.service.ToolAuditStore;
+import io.agentmanager.framework.service.ToolFilterMiddleware;
+import io.agentmanager.framework.service.TurnIntentStore;
 import io.agentmanager.framework.service.TurnLeaseGuard;
 import io.agentmanager.framework.service.TurnLeaseStore;
+import io.agentmanager.framework.service.TurnStopService;
+import io.agentmanager.framework.service.TurnStopWatcher;
 import io.agentmanager.framework.service.TurnToolSummaryTracker;
 import io.agentmanager.framework.service.UiContextStore;
+import io.agentmanager.framework.service.UploadWorkspaceInjector;
+import io.agentmanager.framework.service.WorkspaceReader;
+import io.agentmanager.framework.util.ExternalUrlSupport;
 import io.agentmanager.framework.util.PathSafe;
 import io.agentscope.core.agui.adapter.strategy.AguiStreamContext;
 import io.agentscope.core.agui.encoder.AguiEventEncoder;
@@ -54,25 +65,6 @@ import io.agentscope.harness.agent.gateway.channel.chatui.ChatUiChannel;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
 
-/**
- * AG-UI 协议输出面（agui-native-parity-design §5）。
- *
- * <ul>
- *   <li>{@code POST /agui/runs} —— 标准 AG-UI run：RunAgentInput 投影（threadId + 最后一条
- *       user 消息；resume[] 走 HITL 恢复）→ SSE AguiEvent 流；</li>
- *   <li>{@code GET /agui/threads/{threadId}/events?afterSeq=&runId=} —— 平台扩展续传端点：
- *       复用 SessionEventTailer 回放/追赶/终态探测骨架 + {@link AguiTailRenderer} 渲染。</li>
- * </ul>
- *
- * <p><b>生产对等语义</b>（与 native 面 /threads/chat、/threads/{sid}/confirm-stream 逐项对齐）：
- * 会话经同一 ChatUiChannel 网关路径（运行时会话身份/ASKING 快照/恢复上下文完全同源）；
- * turn 仲裁同一 turn_lease；HITL 同源 confirm_context（双面互认）；事件同流双编码
- * （p=native 词表、pa=AG-UI 帧数组）——native 面的 /subscribe、/status、history 对 AG-UI
- * 轮全程可见。SSE 断连不杀 run（事件照常落库，客户端经续传端点补齐）。
- *
- * <p>身份只认请求头（X-User-Id，网关注入）；forwardedProps 不消费（官方同款约束：
- * 不可作可信身份来源）。工具链由服务端 Toolkit 承担，请求体 tools 列表暂不消费。
- */
 @RestController
 @RequestMapping("/agui")
 @ConditionalOnProperty(name = "agent.agui.enabled", havingValue = "true")
@@ -81,8 +73,10 @@ public class AguiRunController {
     private static final Logger log = LoggerFactory.getLogger(AguiRunController.class);
 
     static Duration ACQUIRE_TIMEOUT = Duration.ofSeconds(120);
-    /** 阻塞式租约等待窗（resume 路径用，与 ConfirmController 同口径） */
     static Duration ACQUIRE_WAIT = Duration.ofSeconds(15);
+    static Duration TURN_INTENT_TTL = ACQUIRE_TIMEOUT.plusSeconds(60);
+    static Duration TURN_INTENT_FAILED_TTL = Duration.ofMinutes(10);
+    static Duration WAITING_FRAME_INTERVAL = Duration.ofSeconds(15);
 
     private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
         new com.fasterxml.jackson.databind.ObjectMapper();
@@ -105,32 +99,59 @@ public class AguiRunController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private io.agentmanager.framework.config.TurnStopSettings turnStopSettings;
     private final AguiEventCodec codec;
+    private final AgentManagerProperties props;
     private final Duration heartbeatInterval;
 
-    /**
-     * 沙箱生命周期管理器（sandbox-pool-opensandbox-design §4.4 turn 挂钩；字段注入
-     * required=false 避免改动构造调用点，单测直接 new 时为 null）。null = lifecycle 旁路。
-     */
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Autowired(required = false)
     private io.agentmanager.framework.sandbox.opensandbox.SandboxLifecycleManager sandboxLifecycle;
 
-    /**
-     * 会话消息轨存储：入口侧用户提问前置归档用（字段注入，同 sandboxLifecycle：
-     * 避免改动构造调用点）。null = 归档关闭，跳过。
-     */
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Autowired(required = false)
     private io.agentmanager.framework.service.SessionMessageStore sessionMessageStore;
 
-    /** 历史归档配置：与 turn 末 write-through 同一开关；null = 按默认开启 */
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Autowired(required = false)
     private io.agentmanager.framework.config.HistoryConfig historyConfig;
 
-    /** toolCallId → 真实工具名（turn 内有效；ToolCallStartEvent 是唯一带真实名的事件） */
+    @Autowired(required = false)
+    private UploadWorkspaceInjector workspaceInjector;
+
+    @Autowired(required = false)
+    private SandboxRuntime sandboxRuntime;
+
+    @Autowired(required = false)
+    private ModelCatalog modelCatalog;
+
+    @Autowired(required = false)
+    private SessionTitleService sessionTitleService;
+
+    @Autowired(required = false)
+    private FileAssetStore fileAssetStore;
+
+    @Autowired(required = false)
+    private WorkspaceReader workspaceReader;
+
+    @Autowired(required = false)
+    private TurnIntentStore turnIntentStore;
+
+    @Autowired(required = false)
+    private TurnStopService turnStopService;
+
+    @Autowired(required = false)
+    private io.agentmanager.framework.service.RemoteConfirmBridge remoteConfirmBridge;
+
+    private final OrphanTurnWatchdog orphanTurnWatchdog = new OrphanTurnWatchdog();
+
+    @jakarta.annotation.PreDestroy
+    void shutdownWatchdog() {
+        orphanTurnWatchdog.shutdown();
+    }
+
     private final java.util.concurrent.ConcurrentHashMap<String, String> toolCallNames =
         new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** present_file/present_url 结果文本累积（toolCallId → 文本桶，64KB 上限） */
     private final java.util.concurrent.ConcurrentHashMap<String, StringBuilder> presentFileBuffers =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    private final java.util.concurrent.ConcurrentHashMap<String, StringBuilder> writeFileInputBuffers =
         new java.util.concurrent.ConcurrentHashMap<>();
 
     private static final int PRESENT_FILE_BUFFER_MAX = 64 * 1024;
@@ -152,67 +173,107 @@ public class AguiRunController {
         this.skillInjectionService = skillInjectionService;
         this.mcpToolRegistrar = mcpToolRegistrar;
         this.codec = codec;
+        this.props = managerProps;
         this.heartbeatInterval = Duration.ofSeconds(managerProps.sse().heartbeatSeconds());
     }
 
-    // ===== 请求模型（RunAgentInput 的平台侧投影：只取本面消费的字段） =====
-
-    /** AG-UI run 请求体（官方 RunAgentInput 子集；tools/state/context 暂不消费） */
     public record AguiRunRequest(String threadId, String runId, List<AguiMessageDTO> messages,
-                                 List<AguiResumeDTO> resume) {
+                                 List<AguiResumeDTO> resume, Map<String, Object> forwardedProps,
+                                 List<String> fileIds, String model, List<String> skills,
+                                 List<String> tools) {
+        public AguiRunRequest(String threadId, String runId, List<AguiMessageDTO> messages,
+                              List<AguiResumeDTO> resume) {
+            this(threadId, runId, messages, resume, null, null, null, null, null);
+        }
     }
 
-    /** AG-UI message（content 为 string 或 [{type:"text",text:…}] 数组，取 text 聚合） */
     public record AguiMessageDTO(String id, String role, Object content) {
     }
 
-    /** AG-UI resume 条目：interruptId（runId:toolCallId）、status=resolved|cancelled、payload */
     public record AguiResumeDTO(String interruptId, String status, Map<String, Object> payload) {
     }
 
-    // ===== POST /agui/runs =====
+    public Flux<ServerSentEvent<String>> runs(AguiRunRequest body,
+                                              String headerUserId,
+                                              HttpHeaders requestHeaders) {
+        return runs(body, headerUserId, null, requestHeaders);
+    }
 
     @PostMapping(value = "/runs", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<String>> runs(@RequestBody AguiRunRequest body,
                                               @RequestHeader(value = "X-User-Id", required = false) String headerUserId,
+                                              @RequestHeader(value = "X-Forwarded-Prefix", required = false) String forwardedPrefixHeader,
                                               @RequestHeader(required = false) HttpHeaders requestHeaders) {
-        var threadId = PathSafe.sanitize(body.threadId() == null || body.threadId().isBlank()
+        boolean isNewSession = body.threadId() == null || body.threadId().isBlank();
+        var threadId = PathSafe.sanitize(isNewSession
             ? UUID.randomUUID().toString() : body.threadId());
         var runId = PathSafe.sanitize(body.runId() == null || body.runId().isBlank()
             ? UUID.randomUUID().toString() : body.runId());
         var userId = io.agentmanager.framework.service.SessionAccessGuard.normalizeRequester(headerUserId);
+        var forwardedPrefix = ExternalUrlSupport.normalizePrefix(forwardedPrefixHeader);
 
         log.info("[agui] run start: threadId={}, runId={}, userId={}, hasResume={}",
             threadId, runId, userId, body.resume() != null && !body.resume().isEmpty());
 
-        // 归属校验（与 /chat、/subscribe 同口径）：已存在会话只允许归属用户操作
-        if (!io.agentmanager.framework.service.SessionAccessGuard.ownedBy(
+        if (!isNewSession && !io.agentmanager.framework.service.SessionAccessGuard.ownedBy(
                 sessionUserStore, threadId, userId)) {
             log.info("[agui] reject foreign session: threadId={}, userId={}", threadId, userId);
             return Flux.just(runErrorSSE(threadId, runId,
                 "thread_not_found: session '" + threadId + "' not found"));
         }
 
-        // MCP 请求级透传头（mcp-chat-header-forward-design §6.2）：配置驱动捕获，
-        // run 与 resume 两条链路共用同一份（新对话与恢复轮都属于本次 HTTP 请求）
         var forwardHeaders = io.agentmanager.framework.mcp.ChatRequestHeaders.capture(
             requestHeaders, mcpToolRegistrar != null ? mcpToolRegistrar.getForwardHeaderNames() : null);
 
-        // 恢复链路：resume[] 非空 → HITL 恢复 turn（镜像 ConfirmController.confirm-stream）
         if (body.resume() != null && !body.resume().isEmpty()) {
-            return resumeRun(threadId, runId, body.resume(), forwardHeaders);
+            return resumeRun(threadId, runId, userId, body.resume(), forwardedPrefix, forwardHeaders);
         }
 
-        // 新对话轮：提取最后一条 user 消息（官方 AguiRequestProcessor.extractLatestUserMessage
-        // 同语义——平台运行时自带服务端历史，AG-UI 客户端全量回传的 messages 只取增量）
+        List<String> fileIds = resolveStringList(body.forwardedProps(), "fileIds", body.fileIds());
+        String model = resolveString(body.forwardedProps(), "model", body.model());
+        List<String> skills = resolveStringList(body.forwardedProps(), "skills", body.skills());
+        List<String> tools = resolveStringList(body.forwardedProps(), "tools", body.tools());
+
         String text = extractLatestUserText(body.messages());
-        if (text == null || text.isBlank()) {
+        if ((text == null || text.isBlank()) && (fileIds == null || fileIds.isEmpty())) {
             return Flux.just(runErrorSSE(threadId, runId, "invalid_input_error: no user message"));
         }
-        return newRun(threadId, runId, userId, text, forwardHeaders);
+
+        boolean modelProvided = model != null;
+        String requestedModel = modelProvided ? model.trim() : "";
+        if (modelProvided && !ModelCatalog.isSystemSelection(requestedModel)) {
+            var reject = modelCatalog != null ? modelCatalog.validateSelectable(requestedModel) : null;
+            if (reject != null) {
+                log.info("[agui] reject model selection: threadId={}, model={}, reason={}",
+                    threadId, requestedModel, reject);
+                return Flux.just(runErrorSSE(threadId, runId, reject + ": " + requestedModel));
+            }
+        }
+
+        sessionUserStore.upsert(threadId, userId);
+
+        if (sandboxLifecycle != null) {
+            var quotaReject = sandboxLifecycle.precheck(userId, threadId);
+            if (quotaReject != null) {
+                log.info("[agui] quota exhausted precheck reject: threadId={}, user={}, bindings={}",
+                    threadId, userId, quotaReject.bindings().size());
+                return Flux.just(runErrorSSE(threadId, runId, quotaReject.sseFrameJson()));
+            }
+        }
+
+        if (modelProvided) {
+            sessionUserStore.upsertModel(threadId,
+                ModelCatalog.isSystemSelection(requestedModel) ? "" : requestedModel);
+        }
+
+        if (sessionTitleService != null && text != null && !text.isBlank()) {
+            sessionTitleService.generateAsync(threadId, text, userId);
+        }
+
+        return newRun(threadId, runId, userId, text == null ? "" : text,
+            fileIds, skills, tools, forwardedPrefix, forwardHeaders);
     }
 
-    /** 最后一条 user 消息的文本（content 为 string 或 [{type:"text",text:…}]） */
     static String extractLatestUserText(List<AguiMessageDTO> messages) {
         if (messages == null) {
             return null;
@@ -240,38 +301,109 @@ public class AguiRunController {
         return null;
     }
 
-    // ===== 新对话轮（镜像 ChatStreamController.chat） =====
+    private static String resolveString(Map<String, Object> forwardedProps, String key, String fallback) {
+        if (forwardedProps != null && forwardedProps.containsKey(key)) {
+            var val = forwardedProps.get(key);
+            return val == null ? null : String.valueOf(val);
+        }
+        return fallback;
+    }
+
+    private static List<String> resolveStringList(Map<String, Object> forwardedProps, String key,
+                                                  List<String> fallback) {
+        if (forwardedProps != null && forwardedProps.containsKey(key)) {
+            var val = forwardedProps.get(key);
+            if (val == null) {
+                return null;
+            }
+            if (val instanceof List<?> raw) {
+                var list = new ArrayList<String>(raw.size());
+                for (var item : raw) {
+                    if (item != null) {
+                        list.add(String.valueOf(item));
+                    }
+                }
+                return list;
+            }
+        }
+        return fallback;
+    }
 
     private Flux<ServerSentEvent<String>> newRun(String threadId, String runId, String userId,
-                                                 String text,
+                                                 String text, List<String> fileIds,
+                                                 List<String> skills, List<String> tools,
+                                                 String forwardedPrefix,
                                                  io.agentmanager.framework.mcp.ChatRequestHeaders forwardHeaders) {
-        sessionUserStore.upsert(threadId, userId);
         return Flux.<ServerSentEvent<String>>create(sink -> {
+            if (turnIntentStore != null) {
+                turnIntentStore.register(threadId, runId, TURN_INTENT_TTL);
+            }
+            if (turnStopWatcher != null
+                    && (turnStopSettings == null || turnStopSettings.enabled())) {
+                turnStopWatcher.registerQueued(threadId, runId);
+            }
             var token = turnLeaseStore.tryAcquire(threadId);
 
-            // ===== 1. 抢 Turn 租约（等待期发 SSE comment，协议安全且不产生游标） =====
             long deadline = System.currentTimeMillis() + ACQUIRE_TIMEOUT.toMillis();
+            long nextCommentAt = System.currentTimeMillis();
             while (token == null && System.currentTimeMillis() < deadline) {
-                sink.next(commentFrame());
+                long now = System.currentTimeMillis();
+                if (now >= nextCommentAt) {
+                    sink.next(commentFrame());
+                    nextCommentAt = now + WAITING_FRAME_INTERVAL.toMillis();
+                }
+                boolean queuedStop = turnStopWatcher != null
+                    ? turnStopWatcher.isStopRequested(runId)
+                    : (turnStopService != null && turnStopService.matches(threadId, runId));
+                if (queuedStop) {
+                    if (turnStopWatcher != null) {
+                        turnStopWatcher.unregister(threadId, runId);
+                    } else {
+                        turnStopService.clear(threadId, runId);
+                    }
+                    clearTurnIntent(threadId, runId);
+                    log.info("[agui] queued run cancelled by user (sid={}, rid={})", threadId, runId);
+                    sink.next(cancelledControlSSE(threadId, runId, "user_stopped"));
+                    sink.complete();
+                    return;
+                }
                 try {
-                    Thread.sleep(15_000);
+                    Thread.sleep(stopPollIntervalMs());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
+                    if (turnStopWatcher != null) {
+                        turnStopWatcher.unregister(threadId, runId);
+                    }
+                    clearTurnIntent(threadId, runId);
                     sink.complete();
                     return;
                 }
                 token = turnLeaseStore.tryAcquire(threadId);
             }
             if (token == null) {
-                sink.next(runErrorSSE(threadId, runId,
-                    "turn_in_progress: session '" + threadId + "' has an active turn"));
+                String err = "turn_in_progress: session '" + threadId + "' has an active turn";
+                failTurnIntent(threadId, runId, err);
+                if (turnStopWatcher != null) {
+                    turnStopWatcher.unregister(threadId, runId);
+                }
+                sink.next(runErrorSSE(threadId, runId, err));
                 sink.complete();
                 return;
             }
 
-            // ===== 2. ASKING 预检（与 /chat 同源；挂起会话需经 resume[] 恢复） =====
+            if (turnStopWatcher != null && turnStopWatcher.unregisterRegistrationOnly(runId)) {
+                turnStopWatcher.unregister(threadId, runId);
+                turnLeaseStore.release(threadId, token);
+                clearTurnIntent(threadId, runId);
+                log.info("[agui] queued run cancelled at lease handoff (sid={}, rid={})", threadId, runId);
+                sink.next(cancelledControlSSE(threadId, runId, "user_stopped"));
+                sink.complete();
+                return;
+            }
+
             if (runtimeService.hasPendingConfirm(threadId)) {
                 turnLeaseStore.release(threadId, token);
+                clearTurnIntent(threadId, runId);
                 sink.next(runErrorSSE(threadId, runId,
                     "turn_pending_confirm: session '" + threadId
                         + "' is in ASKING state; send resume[] to resolve the pending interrupts"));
@@ -279,7 +411,6 @@ public class AguiRunController {
                 return;
             }
 
-            // ===== 3. 续租 guard =====
             TurnLeaseGuard lease;
             try {
                 lease = new TurnLeaseGuard(turnLeaseStore, threadId, token);
@@ -287,18 +418,26 @@ public class AguiRunController {
                 log.error("[agui] failed to start lease renewer, releasing lease (sid={}): {}",
                     threadId, e.getMessage());
                 turnLeaseStore.release(threadId, token);
-                sink.next(runErrorSSE(threadId, runId,
-                    "turn_setup_failed: " + (e.getMessage() != null
-                        ? e.getMessage() : e.getClass().getSimpleName())));
+                var err = "turn_setup_failed: " + (e.getMessage() != null
+                    ? e.getMessage() : e.getClass().getSimpleName());
+                failTurnIntent(threadId, runId, err);
+                sink.next(runErrorSSE(threadId, runId, err));
                 sink.complete();
                 return;
             }
 
-            // ===== 3.5 沙箱生命周期 turn 注册（§4.4 T3 双信号之一，AG-UI 链路）=====
+            if (turnStopWatcher != null
+                    && (turnStopSettings == null || turnStopSettings.enabled())) {
+                turnStopWatcher.register(threadId, runId);
+            }
+
             if (sandboxLifecycle != null) {
                 sandboxLifecycle.onTurnStart(threadId);
             }
 
+            long turnStartMs = System.currentTimeMillis();
+            var turnStartedAt = new java.util.concurrent.atomic.AtomicLong(turnStartMs);
+            var sandboxRebuildNotified = new AtomicBoolean(false);
             var turnEnded = new AtomicBoolean(false);
             var toolSummary = new TurnToolSummaryTracker(threadId, runId,
                 (type, payload) -> emitSyntheticAgui(threadId, runId, type, payload),
@@ -319,27 +458,50 @@ public class AguiRunController {
                     })
                 : null;
             var renderer = new AguiTailRenderer(threadId, runId);
-            // 本 turn 触及的桶 key（toolCallId），收尾统一清理（A4，与 /chat 同模式）
             var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
 
             try {
                 eventBus.beginTurn(threadId);
 
-                // ===== 4. 构造消息（/Skill 注入 + 会话元数据，与 /chat 同构） =====
-                var processedMessage = skillInjectionService.injectSkillReferences(text, userId);
+                var processedMessage = skills != null
+                    ? skillInjectionService.injectSkillReferences(text, userId, skills)
+                    : skillInjectionService.injectSkillReferences(text, userId);
+
+                List<String> injectableFileIds = null;
+                boolean sandboxOn = sandboxRuntime != null && sandboxRuntime.enabled();
+                if (fileIds != null && !fileIds.isEmpty() && workspaceInjector != null) {
+                    injectableFileIds = workspaceInjector.assignWorkspacePaths(fileIds, userId, threadId);
+                    if (!sandboxOn) {
+                        for (var fileId : injectableFileIds) {
+                            workspaceInjector.injectToWorkspace(fileId, threadId);
+                        }
+                    }
+                }
+
                 var msgMeta = new java.util.HashMap<String, Object>();
                 msgMeta.put(UiContextStore.METADATA_SESSION_KEY, threadId);
-                // 逐轮归属锚点（与 /threads/chat 同构）：runId 即本 turn 的 replyId
                 msgMeta.put(io.agentmanager.framework.service.StateDataParser.METADATA_TURN_REPLY_ID, runId);
+                if (skills != null) {
+                    msgMeta.put(SkillFilterMiddleware.METADATA_SKILLS_KEY, skills);
+                }
+                if (tools != null) {
+                    msgMeta.put(ToolFilterMiddleware.METADATA_TOOLS_KEY, tools);
+                }
+                if (injectableFileIds != null && !injectableFileIds.isEmpty()) {
+                    msgMeta.put(UploadWorkspaceInjector.METADATA_FILE_IDS, injectableFileIds);
+                }
                 if (stageProgress != null) {
                     msgMeta.put(io.agentmanager.framework.service.StageProgressMiddleware.METADATA_STAGE_PROGRESS_KEY, Boolean.TRUE);
                 }
-                var msg = Msg.builder().role(MsgRole.USER).name(userId)
-                    .metadata(msgMeta)
-                    .textContent(processedMessage).build();
 
-                // 用户提问前置归档（与 /threads/chat 同源）：沙箱 acquire 失败时中间件链
-                // 不执行，此处先落库保证 history 看得到提问；同 Msg id 幂等不重复
+                var msgBuilder = Msg.builder().role(MsgRole.USER).name(userId).metadata(msgMeta);
+                if (workspaceInjector != null && injectableFileIds != null && !injectableFileIds.isEmpty()) {
+                    msgBuilder.content(workspaceInjector.buildContentBlocks(injectableFileIds, processedMessage, userId));
+                } else {
+                    msgBuilder.textContent(processedMessage);
+                }
+                var msg = msgBuilder.build();
+
                 if (sessionMessageStore != null
                         && (historyConfig == null || historyConfig.archiveEnabled())) {
                     io.agentmanager.framework.service.SessionMessageArchiveStateStore
@@ -347,7 +509,6 @@ public class AguiRunController {
                             runtimeService.channelSlotKey(threadId), List.of(msg));
                 }
 
-                // ===== 5. 先订阅 EventBus（响应流 = 存储流的渲染，实时/回放零漂移） =====
                 var sub = eventBus.subscribeEnveloped(threadId, 0, runId);
                 sub.events()
                     .flatMapIterable(e -> renderer.render(e, threadId))
@@ -361,67 +522,58 @@ public class AguiRunController {
                         },
                         sink::complete);
 
-                // ===== 6. 启动 agent 执行（同 ChatUiChannel 网关路径，会话身份与 native 面同源） =====
                 var agent = runtimeService.getAgent(threadId);
                 if (agent == null) {
                     throw new IllegalStateException("no active agent");
                 }
                 var channel = agent.channel(ChatUiChannel.perPeer());
-                // 与 /chat 同款 in-band 上下文随行（mcp-chat-header-forward-design §6.2）：
-                // dispatchStream(InboundMessage.dm(...)) 与 sendStream(ChatUiRequest.withPeer)
-                // 同一条路由路径，仅多带 runtimeContext（透传头 typed attribute 随行）
                 var inbound = InboundMessage.dm(channel.channelId(), threadId, List.of(msg))
                     .withRuntimeContext(forwardHeaders.toRuntimeContext());
-                if (turnStopWatcher != null
-                        && (turnStopSettings == null || turnStopSettings.enabled())) {
-                    turnStopWatcher.register(threadId, runId);
-                }
                 channel.dispatchStream(inbound)
                     .subscribe(
-                        event -> handleEventAndEmit(event, threadId, runId, lease, sink,
-                            turnEnded, toolSummary, codecCtx, turnBucketKeys, null,
-                            directReturnSignal, directReturnJoiner, stageProgress),
+                        event -> handleEventAndEmit(event, threadId, runId, userId, lease, sink,
+                            turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, codecCtx,
+                            turnBucketKeys, skills, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
                         e -> {
                             log.warn("[agui] run stream error (sid={}): {}", threadId, e.getMessage());
-                            if (!lease.isLost()) {
-                                var errText = e.getMessage() != null
-                                    ? e.getMessage() : e.getClass().getSimpleName();
-                                emitSyntheticAgui(threadId, runId, "error",
-                                    "{\"type\":\"error\",\"error\":"
-                                        + AgentEventSseSerializer.jsonEsc(errText) + "}");
-                            }
+                            emitStreamError(threadId, runId, lease, e);
                             endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys);
                         },
                         () -> endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys));
             } catch (Exception e) {
                 log.warn("[agui] run setup failed, rolling back (sid={}): {}", threadId, e.getMessage());
+                var err = "turn_setup_failed: "
+                    + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+                failTurnIntent(threadId, runId, err);
                 if (turnStopWatcher != null) {
                     turnStopWatcher.unregister(threadId, runId);
                 }
-                // 沙箱生命周期 turn 注销：onTurnStart 已在本段注册（§4.4 T3），回滚同样必须
-                // 注销——防 activeTurns 条目泄漏持续续期（与 endTurnAndCleanup「终态必注销」对称）
                 if (sandboxLifecycle != null) {
                     sandboxLifecycle.onTurnEnd(threadId);
                 }
                 TurnFinalizer.abortSetup(eventBus, lease, sink, threadId,
-                    runErrorSSE(threadId, runId, "turn_setup_failed: "
-                        + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName())));
+                    runErrorSSE(threadId, runId, err));
                 return;
             }
 
-            // ===== 7. onCancel：断连不杀任务（事件照常落库，客户端经 /events 续传） =====
-            sink.onCancel(() -> log.info("[agui] SSE disconnected, run continues (sid={}, rid={})",
-                threadId, runId));
+            sink.onCancel(() -> {
+                log.info("[agui] SSE disconnected, run continues (sid={}, rid={})", threadId, runId);
+                orphanTurnWatchdog.schedule(() -> {
+                    if (!turnEnded.get()) {
+                        log.warn("[agui] orphan turn grace expired ({}ms), force-releasing lease (sid={}, rid={})",
+                            OrphanTurnWatchdog.GRACE_MS, threadId, runId);
+                        endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys);
+                    }
+                }, threadId, runId);
+            });
         }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
     }
 
-    // ===== HITL 恢复轮（镜像 ConfirmController.confirm-stream） =====
-
-    private Flux<ServerSentEvent<String>> resumeRun(String threadId, String runId,
+    private Flux<ServerSentEvent<String>> resumeRun(String threadId, String runId, String userId,
                                                     List<AguiResumeDTO> resumes,
+                                                    String forwardedPrefix,
                                                     io.agentmanager.framework.mcp.ChatRequestHeaders forwardHeaders) {
         return Flux.<ServerSentEvent<String>>create(sink -> {
-            // ===== 1. resume[] → native ConfirmRequest results（acceptRule 平台扩展透传） =====
             List<Map<String, Object>> results;
             try {
                 results = translateResumes(resumes);
@@ -431,7 +583,26 @@ public class AguiRunController {
                 return;
             }
 
-            // ===== 2. 预检确认上下文（not_found / already_consumed 语义 → RUN_ERROR，先于租约） =====
+            String remoteConfirmKey = extractRemoteConfirmKey(resumes);
+            if (remoteConfirmKey != null) {
+                if (remoteConfirmBridge == null) {
+                    sink.next(runErrorSSE(threadId, runId, "remote_confirm_bridge_unavailable"));
+                    sink.complete();
+                    return;
+                }
+                try {
+                    var routed = remoteConfirmBridge.routeDecision(threadId, remoteConfirmKey, results);
+                    sink.next(customControlSSE(threadId, runId, "confirm_routed", routed));
+                    sink.next(runFinishedSSE(threadId, runId));
+                } catch (Exception e) {
+                    log.warn("[agui] remote confirm route failed (sid={}): {}", threadId, e.getMessage());
+                    sink.next(runErrorSSE(threadId, runId, e.getMessage() != null
+                        ? e.getMessage() : e.getClass().getSimpleName()));
+                }
+                sink.complete();
+                return;
+            }
+
             try {
                 runtimeService.checkConfirmAvailable(threadId);
             } catch (Exception e) {
@@ -441,7 +612,6 @@ public class AguiRunController {
                 return;
             }
 
-            // ===== 3. 抢租约（带超时排队；超时 → RUN_ERROR） =====
             var token = turnLeaseStore.acquire(threadId, ACQUIRE_WAIT);
             if (token == null) {
                 sink.next(runErrorSSE(threadId, runId,
@@ -451,11 +621,18 @@ public class AguiRunController {
             }
             var lease = new TurnLeaseGuard(turnLeaseStore, threadId, token);
 
-            // 沙箱生命周期 turn 重注册（§4.4：AG-UI 恢复段同 confirm-stream，清 holdUntil）
+            if (turnStopWatcher != null
+                    && (turnStopSettings == null || turnStopSettings.enabled())) {
+                turnStopWatcher.register(threadId, runId);
+            }
+
             if (sandboxLifecycle != null) {
                 sandboxLifecycle.onTurnStart(threadId);
             }
 
+            long turnStartMs = System.currentTimeMillis();
+            var turnStartedAt = new java.util.concurrent.atomic.AtomicLong(turnStartMs);
+            var sandboxRebuildNotified = new AtomicBoolean(false);
             var turnEnded = new AtomicBoolean(false);
             var toolSummary = new TurnToolSummaryTracker(threadId, runId,
                 (type, payload) -> emitSyntheticAgui(threadId, runId, type, payload),
@@ -476,12 +653,8 @@ public class AguiRunController {
                     })
                 : null;
             var renderer = new AguiTailRenderer(threadId, runId);
+            var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
 
-            // 播种已确认的工具调用：SDK ToolResultEventConverter 有 hasStartedToolCall 守卫
-            //（TOOL_RESULT 事件要求同 run 上下文里有过 TOOL_CALL_START），而 HITL 恢复段
-            // 不重发 TOOL_CALL_START（与 native confirm-stream 同语义）。此处按 pending
-            // 确认上下文预登记后立即 drain 丢弃种子帧——客户端在原 run 已渲染过该调用，
-            // 恢复段只需 TOOL_CALL_RESULT 正常产出。
             var pending = runtimeService.findPendingConfirm(threadId);
             if (pending != null) {
                 @SuppressWarnings("unchecked")
@@ -499,19 +672,17 @@ public class AguiRunController {
                 }
             }
 
-            // 恢复段事件里的再次挂起继承原轮 skills 白名单（issue #264）
             var turnSkills = runtimeService.pendingTurnSkills(threadId);
 
             Flux<AgentEvent> resumeFlux;
             try {
                 eventBus.beginTurn(threadId);
-                // 冷流：CAS 消费确认上下文（confirm_already_consumed → RUN_ERROR）在此发生；
-                // 透传头随恢复上下文进 RuntimeContext（恢复轮同样按声明注入 MCP）
                 resumeFlux = runtimeService.resumeWithConfirmEvents(threadId, null, results, forwardHeaders);
             } catch (Exception e) {
                 log.warn("[agui] resume setup failed, rolling back (sid={}): {}", threadId, e.getMessage());
-                // 沙箱生命周期 turn 注销：onTurnStart（恢复段重注册）已在本段落位，回滚同样
-                // 必须注销，防 activeTurns 条目泄漏持续续期（§4.4 T2 终态必注销）
+                if (turnStopWatcher != null) {
+                    turnStopWatcher.unregister(threadId, runId);
+                }
                 if (sandboxLifecycle != null) {
                     sandboxLifecycle.onTurnEnd(threadId);
                 }
@@ -534,41 +705,29 @@ public class AguiRunController {
                     },
                     sink::complete);
 
-            var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
-            if (turnStopWatcher != null
-                    && (turnStopSettings == null || turnStopSettings.enabled())) {
-                turnStopWatcher.register(threadId, runId);
-            }
             resumeFlux.subscribe(
-                event -> handleEventAndEmit(event, threadId, runId, lease, sink,
-                    turnEnded, toolSummary, codecCtx,
-                    turnBucketKeys, turnSkills,
-                    directReturnSignal, directReturnJoiner, stageProgress),
+                event -> handleEventAndEmit(event, threadId, runId, userId, lease, sink,
+                    turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, codecCtx,
+                    turnBucketKeys, turnSkills, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
                 e -> {
                     log.warn("[agui] resume stream error (sid={}): {}", threadId, e.getMessage());
-                    if (!lease.isLost()) {
-                        var errText = e.getMessage() != null
-                            ? e.getMessage() : e.getClass().getSimpleName();
-                        emitSyntheticAgui(threadId, runId, "error",
-                            "{\"type\":\"error\",\"error\":"
-                                + AgentEventSseSerializer.jsonEsc(errText) + "}");
-                    }
+                    emitStreamError(threadId, runId, lease, e);
                     endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys);
                 },
                 () -> endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys));
 
-            sink.onCancel(() -> log.info(
-                "[agui] SSE disconnected on resume, agent continues (sid={}, rid={})",
-                threadId, runId));
+            sink.onCancel(() -> {
+                log.info("[agui] SSE disconnected on resume, agent continues (sid={}, rid={})",
+                    threadId, runId);
+                orphanTurnWatchdog.schedule(() -> {
+                    if (!turnEnded.get()) {
+                        endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys);
+                    }
+                }, threadId, runId);
+            });
         }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
     }
 
-    /**
-     * resume[] → native results[]：interruptId（runId:toolCallId）按最后一个 ':' 解析回
-     * toolCallId；status=resolved 且 payload.approved===true（严格布尔，官方语义）→
-     * confirmed=true，其余（approved=false / cancelled / 缺失）→ confirmed=false；
-     * payload.acceptRule=true（平台扩展，官方客户端不传）→ accept_rule 透传。
-     */
     static List<Map<String, Object>> translateResumes(List<AguiResumeDTO> resumes) {
         var results = new ArrayList<Map<String, Object>>();
         for (var r : resumes) {
@@ -597,8 +756,6 @@ public class AguiRunController {
         return results;
     }
 
-    // ===== GET /agui/threads/{threadId}/events（平台扩展续传端点） =====
-
     @GetMapping(value = "/threads/{threadId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<String>> events(
             @PathVariable String threadId,
@@ -608,7 +765,6 @@ public class AguiRunController {
         var sid = PathSafe.sanitize(threadId);
         if (!io.agentmanager.framework.service.SessionAccessGuard.ownedBy(
                 sessionUserStore, sid, headerUserId)) {
-            // 与 /subscribe 同口径：归属校验失败 404（同步抛，SSE 头未提交）
             throw new org.springframework.web.server.ResponseStatusException(
                 org.springframework.http.HttpStatus.NOT_FOUND, "Session '" + sid + "' not found");
         }
@@ -617,20 +773,24 @@ public class AguiRunController {
         return tailer.tail(sid, rid, afterSeq, renderer);
     }
 
-    // ===== 事件处理（镜像 ChatStreamController.handleEventAndEmit，含双编码） =====
-
     private void handleEventAndEmit(AgentEvent event, String sessionId, String replyId,
-                                    TurnLeaseGuard lease, FluxSink<ServerSentEvent<String>> sink,
-                                    AtomicBoolean turnEnded, TurnToolSummaryTracker toolSummary,
+                                    String userId, TurnLeaseGuard lease,
+                                    FluxSink<ServerSentEvent<String>> sink,
+                                    AtomicBoolean turnEnded,
+                                    java.util.concurrent.atomic.AtomicLong turnStartedAt,
+                                    AtomicBoolean sandboxRebuildNotified,
+                                    TurnToolSummaryTracker toolSummary,
                                     AguiStreamContext codecCtx,
                                     java.util.Set<String> turnBucketKeys,
                                     java.util.List<String> turnSkills,
+                                    String forwardedPrefix,
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
                                     io.agentmanager.framework.service.DirectReturnDeltaJoiner directReturnJoiner,
                                     io.agentmanager.framework.service.StageProgressTracker stageProgress) {
-        // 租约丢失：停写 + 本连接 RUN_ERROR（不走 TurnFinalizer——其终态帧是 native 词表，
-        // 本面客户端需要 AG-UI 语义的帧）
         if (stopIfLeaseLost(lease, sessionId, replyId, sink)) {
+            if (turnStopWatcher != null) {
+                turnStopWatcher.unregister(sessionId, replyId);
+            }
             return;
         }
         event = directReturnJoiner.apply(event);
@@ -645,13 +805,45 @@ public class AguiRunController {
         }
         directReturnSignal.onEvent(event);
 
+        if (!sandboxRebuildNotified.get() && sandboxLifecycle != null
+                && sandboxLifecycle.popSandboxRebuiltSince(sessionId, turnStartedAt.get())) {
+            sandboxRebuildNotified.set(true);
+            emitSyntheticAgui(sessionId, replyId, "sandbox_rebuilt",
+                "{\"type\":\"sandbox_rebuilt\",\"message\":\"沙箱已重建，未保存的工作区文件可能丢失\"}");
+        }
+
+        boolean stopRequested = turnStopWatcher != null
+            && turnStopWatcher.isStopRequested(replyId);
+        if (stopRequested
+                && event instanceof io.agentscope.core.event.AgentResultEvent resultEvent
+                && resultEvent.getResult() != null
+                && resultEvent.getResult().getGenerateReason()
+                    == io.agentscope.core.message.GenerateReason.INTERRUPTED) {
+            log.info("[agui] suppress SDK interrupt recovery message (sid={}, rid={})",
+                sessionId, replyId);
+            return;
+        }
+
         if (event instanceof ToolCallStartEvent start
                 && start.getToolCallId() != null && start.getToolCallName() != null) {
             turnBucketKeys.add(start.getToolCallId());
             toolCallNames.put(start.getToolCallId(), start.getToolCallName());
         }
 
-        // present_file/present_url 结果累积（file_ready 合成的数据源，与 /chat 同构）
+        boolean sandboxOn = sandboxRuntime != null && sandboxRuntime.enabled();
+        if (!sandboxOn && workspaceReader != null) {
+            if (event instanceof ToolCallDeltaEvent delta
+                    && isTool(delta.getToolCallId(), "write_file", null)) {
+                turnBucketKeys.add(delta.getToolCallId());
+                accumulateWriteFileInput(delta.getToolCallId(), String.valueOf(delta.getDelta()));
+            }
+            if (event instanceof ToolCallEndEvent end
+                    && isTool(end.getToolCallId(), "write_file", null)) {
+                syncWriteFileToKv(end.getToolCallId(), userId);
+                toolCallNames.remove(end.getToolCallId());
+            }
+        }
+
         if (event instanceof ToolResultTextDeltaEvent trd
                 && (isTool(trd.getToolCallId(), "present_file", trd.getToolCallName())
                     || isTool(trd.getToolCallId(), "present_url", trd.getToolCallName()))) {
@@ -659,7 +851,6 @@ public class AguiRunController {
             accumulatePresentFile(trd.getToolCallId(), String.valueOf(trd.getDelta()));
         }
 
-        // 工具摘要累积（tool_call_summary/tool_result_preview 合成帧）
         if (event instanceof ToolCallStartEvent start) {
             toolSummary.onToolCallStart(start);
         } else if (event instanceof ToolCallDeltaEvent delta) {
@@ -668,22 +859,59 @@ public class AguiRunController {
             toolSummary.onToolResultDelta(trd);
         }
 
-        // HITL：确认上下文同源落库（双面互认的根基）；interrupt 由 codec 的
-        // PermissionConfirmConverter 登记、RUN_FINISHED 随 AGENT_END 统一携带
         if (event instanceof RequireUserConfirmEvent) {
             log.info("[agui] HITL permission_ask: sessionId={}, tools={}", sessionId,
                 ((RequireUserConfirmEvent) event).getToolCalls().stream().map(tc -> tc.getName()).toList());
             runtimeService.storeConfirmContext(sessionId, event, turnSkills);
-            // T4 挂起保留窗（§4.4）：AG-UI 挂起同样保留沙箱续期，每次 ask 重新计窗
             if (sandboxLifecycle != null) {
                 sandboxLifecycle.onConfirmHold(sessionId);
             }
         }
 
-        // 双编码发射：p=native 词表；pa=AG-UI 帧（codec 失败降级 null → §6.3）
-        String pa = codec.encode(event, codecCtx);
+        if (stopRequested && event.getType() == AgentEventType.AGENT_END
+                && !AgentEventSseSerializer.isRemoteForwarded(event)) {
+            String paCancel = codec.encodeCustom(sessionId, replyId, "platform.control",
+                Map.of("kind", "cancelled", "reason", "user_stopped"));
+            eventBus.emitSyntheticAgui(sessionId, replyId, "cancelled",
+                "{\"type\":\"cancelled\",\"reason\":\"user_stopped\"}", paCancel);
+        }
+
         var payloadOverride = payloadForEvent(event);
+        String pa;
+        if (AgentEventSseSerializer.isRemoteForwarded(event)) {
+            String rawNative = payloadOverride != null ? payloadOverride : AgentEventSseSerializer.payload(event);
+            Object parsedNative = parseJsonOrString(rawNative);
+            pa = codec.encodeCustom(sessionId, replyId, "remote_agent_event",
+                Map.of("source", event.getSource(), "event", parsedNative));
+        } else {
+            pa = codec.encode(event, codecCtx);
+        }
         eventBus.emitAgui(sessionId, event, replyId, payloadOverride, pa);
+
+        if (!AgentEventSseSerializer.isRemoteForwarded(event) && event instanceof ToolCallStartEvent tcStart) {
+            var meta = mcpToolRegistrar.resolveToolCallMeta(tcStart.getToolCallName());
+            if (meta != null && meta.uiResourceUri() != null && !meta.uiResourceUri().isBlank()) {
+                var uiPayload = new LinkedHashMap<String, Object>();
+                uiPayload.put("type", "mcp_app_ui");
+                uiPayload.put("toolCallId", tcStart.getToolCallId());
+                uiPayload.put("toolName", tcStart.getToolCallName());
+                uiPayload.put("server", meta.uiServer());
+                uiPayload.put("resourceUri", meta.uiResourceUri());
+                emitSyntheticAgui(sessionId, replyId, "mcp_app_ui",
+                    AgentEventSseSerializer.payload(uiPayload));
+            }
+        }
+
+        if (event instanceof io.agentscope.core.event.SubagentExposedEvent sub) {
+            var subPayload = new LinkedHashMap<String, Object>();
+            subPayload.put("type", "subagent_exposed");
+            if (sub.getSubagentId() != null) subPayload.put("subagent_id", sub.getSubagentId());
+            if (sub.getAgentId() != null) subPayload.put("agent_id", sub.getAgentId());
+            if (sub.getSessionId() != null) subPayload.put("session_id", sub.getSessionId());
+            if (sub.getLabel() != null) subPayload.put("label", sub.getLabel());
+            emitSyntheticAgui(sessionId, replyId, "subagent_exposed",
+                AgentEventSseSerializer.payload(subPayload));
+        }
 
         if (event instanceof ToolCallEndEvent e) {
             toolSummary.onToolCallEnd(e);
@@ -691,15 +919,12 @@ public class AguiRunController {
             toolSummary.onToolResultEnd(e);
         }
 
-        // file_ready 合成（产出文件工具完成；CUSTOM 对等承载）
         if (event instanceof ToolResultEndEvent tre
                 && ("present_file".equals(tre.getToolCallName())
                     || "present_url".equals(tre.getToolCallName()))) {
-            emitFileReady(sessionId, replyId, tre.getToolCallId());
+            emitFileReady(sessionId, replyId, tre.getToolCallId(), forwardedPrefix);
         }
 
-        // AGENT_END（仅 lead 自身）：turn 终点 → RUN_FINISHED（codec 在 pa 已携带
-        // interrupts outcome）随本帧落库，endTurn 收尾（先刷缓冲再放锁，与 /chat 同序）
         if (event.getType() == AgentEventType.AGENT_END
                 && !AgentEventSseSerializer.isRemoteForwarded(event)) {
             log.info("[agui] run completed: sessionId={}", sessionId);
@@ -707,7 +932,33 @@ public class AguiRunController {
         }
     }
 
-    /** turn 收尾 + 本 turn 桶清理（A4：首胜才清桶；与 ChatStreamController 同模式） */
+    private void emitStreamError(String sessionId, String replyId, TurnLeaseGuard lease, Throwable e) {
+        if (lease.isLost()) {
+            return;
+        }
+        var quotaEx = findQuotaExhausted(e);
+        if (quotaEx != null) {
+            emitSyntheticAgui(sessionId, replyId, "error", quotaEx.sseFrameJson());
+            recordTurnError(sessionId, replyId, quotaEx.getMessage());
+            return;
+        }
+        if (isTrailingSandboxTeardownError(e)) {
+            log.info("[agui] ignore trailing sandbox teardown error (sid={})", sessionId);
+            return;
+        }
+        var sandboxFrame = io.agentmanager.framework.sandbox.opensandbox
+            .SandboxFailureClassifier.sseErrorFrame(e);
+        if (sandboxFrame != null) {
+            emitSyntheticAgui(sessionId, replyId, "error", sandboxFrame);
+            recordTurnError(sessionId, replyId, "sandbox_create_failed: " + e.getMessage());
+            return;
+        }
+        var errText = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+        emitSyntheticAgui(sessionId, replyId, "error",
+            "{\"type\":\"error\",\"error\":" + AgentEventSseSerializer.jsonEsc(errText) + "}");
+        recordTurnError(sessionId, replyId, errText);
+    }
+
     private void endTurnAndCleanup(TurnLeaseGuard lease, String sessionId, String replyId,
                                    AtomicBoolean turnEnded, java.util.Set<String> turnBucketKeys) {
         if (!TurnFinalizer.endTurn(eventBus, lease, sessionId, turnEnded)) {
@@ -716,21 +967,17 @@ public class AguiRunController {
         if (turnStopWatcher != null) {
             turnStopWatcher.unregister(sessionId, replyId);
         }
-        // 沙箱生命周期 turn 终态注销 + 终刷（§4.4 T2，AG-UI 链路）
+        clearTurnIntent(sessionId, replyId);
         if (sandboxLifecycle != null) {
             sandboxLifecycle.onTurnEnd(sessionId);
         }
         for (String toolCallId : turnBucketKeys) {
             toolCallNames.remove(toolCallId);
             presentFileBuffers.remove(toolCallId);
+            writeFileInputBuffers.remove(toolCallId);
         }
     }
 
-    /**
-     * 租约丢失处置（AG-UI 语义版 TurnFinalizer.stopIfLeaseLost）：终态帧改发 RUN_ERROR
-     * （native 版发 {"type":"interrupted"} 帧，与本面词表不符）；其余副作用一致——
-     * 不落库、abandonSession 丢弃缓冲、release。
-     */
     private boolean stopIfLeaseLost(TurnLeaseGuard lease, String sessionId, String runId,
                                     FluxSink<ServerSentEvent<String>> sink) {
         if (!lease.isLost()) {
@@ -750,7 +997,6 @@ public class AguiRunController {
         return true;
     }
 
-    /** MCP Apps ui 元数据 / direct_return 直返标记（native payloadOverride，与 /chat 同源数据） */
     private String payloadForEvent(AgentEvent event) {
         if (event instanceof ToolCallStartEvent tc) {
             var meta = mcpToolRegistrar.resolveToolCallMeta(tc.getToolCallName());
@@ -761,19 +1007,18 @@ public class AguiRunController {
         return null;
     }
 
-    /** 合成帧双编码发射：p 帧原文 + pa=CUSTOM（name 同帧名，value=p 解析值） */
     private void emitSyntheticAgui(String sessionId, String replyId, String type, String payload) {
         Object value = null;
         try {
             value = JSON.readTree(payload);
         } catch (Exception ignored) {
-            // value 保持 null，pa 仍下发（name 可路由）
         }
         String pa = codec.encodeCustom(sessionId, replyId, type, value);
         eventBus.emitSyntheticAgui(sessionId, replyId, type, payload, pa);
     }
 
-    private void emitFileReady(String sessionId, String replyId, String toolCallId) {
+    private void emitFileReady(String sessionId, String replyId, String toolCallId,
+                               String forwardedPrefix) {
         var buf = presentFileBuffers.remove(toolCallId);
         if (buf == null) return;
         String json;
@@ -787,17 +1032,22 @@ public class AguiRunController {
                 log.warn("[agui] file tool result missing file_id, skip file_ready (sid={})", sessionId);
                 return;
             }
+            var fileId = node.get("file_id").asText();
             var payload = new LinkedHashMap<String, Object>();
             payload.put("type", "file_ready");
-            payload.put("file_id", node.get("file_id").asText());
+            payload.put("file_id", fileId);
             payload.put("file_name", node.has("file_name") && !node.get("file_name").isNull()
                 ? node.get("file_name").asText() : "file");
             payload.put("mime_type", node.has("mime_type") && !node.get("mime_type").isNull()
                 ? node.get("mime_type").asText() : null);
             payload.put("size", node.has("size") ? node.get("size").asLong() : 0);
-            payload.put("download_url", "/files/" + node.get("file_id").asText());
+            payload.put("download_url", (forwardedPrefix == null ? "" : forwardedPrefix) + "/files/" + fileId);
             emitSyntheticAgui(sessionId, replyId, "file_ready",
                 AgentEventSseSerializer.payload(payload));
+            if (fileAssetStore != null) {
+                fileAssetStore.updateReplyId(fileId, replyId);
+                fileAssetStore.updateSessionId(fileId, sessionId);
+            }
         } catch (Exception e) {
             log.warn("[agui] file_ready synthesis failed: {}", e.getMessage());
         }
@@ -815,6 +1065,92 @@ public class AguiRunController {
         }
     }
 
+    private void accumulateWriteFileInput(String toolCallId, String delta) {
+        if (toolCallId == null) return;
+        var buf = writeFileInputBuffers.computeIfAbsent(toolCallId, k -> new StringBuilder());
+        synchronized (buf) {
+            if (buf.length() + delta.length() > 2 * 1024 * 1024) {
+                return;
+            }
+            buf.append(delta);
+        }
+    }
+
+    private void syncWriteFileToKv(String toolCallId, String userKey) {
+        var buf = writeFileInputBuffers.remove(toolCallId);
+        if (buf == null || userKey == null || userKey.isBlank() || workspaceReader == null) return;
+        String json;
+        synchronized (buf) { json = buf.toString(); }
+        try {
+            var node = JSON.readTree(json);
+            if (node == null) return;
+            var pathNode = node.has("path") ? node.get("path")
+                : node.has("file_path") ? node.get("file_path") : null;
+            var contentNode = node.has("content") ? node.get("content") : null;
+            if (pathNode == null || contentNode == null) return;
+            var relPath = pathNode.asText().replace('\\', '/');
+            if (relPath.startsWith("/workspace/")) relPath = relPath.substring("/workspace/".length());
+            else if (relPath.startsWith("/")) relPath = relPath.substring(1);
+            if (relPath.contains("..")) return;
+            long maxKvBytes = props.file() != null ? props.file().presentMaxMb() * 1024L * 1024L : 50L * 1024L * 1024L;
+            var content = contentNode.asText();
+            if (content.length() > maxKvBytes) return;
+            workspaceReader.writeWorkspaceFile(userKey, relPath, content);
+        } catch (Exception e) {
+            log.debug("[agui] write_file KV sync failed (toolCallId={}): {}", toolCallId, e.getMessage());
+        }
+    }
+
+    private void clearTurnIntent(String sessionId, String replyId) {
+        if (turnIntentStore != null) {
+            turnIntentStore.clear(sessionId, replyId);
+        }
+    }
+
+    private void failTurnIntent(String sessionId, String replyId, String error) {
+        if (turnIntentStore != null) {
+            turnIntentStore.fail(sessionId, replyId, error, TURN_INTENT_FAILED_TTL);
+        }
+    }
+
+    private void recordTurnError(String sessionId, String replyId, String message) {
+        if (sessionMessageStore == null || message == null || message.isBlank()) {
+            return;
+        }
+        try {
+            var masked = io.agentmanager.framework.service.StateDataParser.maskSensitiveText(message);
+            var text = masked.length() > 500 ? masked.substring(0, 500) : masked;
+            sessionMessageStore.archiveTurnError(sessionId, replyId, "⚠️ 本次执行失败：" + text);
+        } catch (Exception ex) {
+            log.debug("[agui] recordTurnError failed (sid={}): {}", sessionId, ex.getMessage());
+        }
+    }
+
+    private static io.agentmanager.framework.sandbox.opensandbox.UserQuotaExhaustedException findQuotaExhausted(
+            Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof io.agentmanager.framework.sandbox.opensandbox.UserQuotaExhaustedException q) {
+                return q;
+            }
+            if (t.getCause() == t) {
+                break;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isTrailingSandboxTeardownError(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            String msg = t.getMessage();
+            if (msg != null && msg.contains("No active sandbox")) return true;
+        }
+        return false;
+    }
+
+    private long stopPollIntervalMs() {
+        return turnStopSettings != null ? turnStopSettings.pollIntervalMs() : 1_000L;
+    }
+
     private boolean isTool(String toolCallId, String expected, String eventToolName) {
         if (toolCallId == null) {
             return false;
@@ -822,9 +1158,6 @@ public class AguiRunController {
         String registered = toolCallNames.get(toolCallId);
         return expected.equals(registered != null ? registered : eventToolName);
     }
-
-
-    // ===== SSE 工厂 =====
 
     private static ServerSentEvent<String> commentFrame() {
         return ServerSentEvent.<String>builder().comment("hb").build();
@@ -835,7 +1168,72 @@ public class AguiRunController {
             .map(i -> commentFrame());
     }
 
-    /** RUN_ERROR 帧（编码失败时退化为最小 JSON，保证错误语义可达） */
+    static ServerSentEvent<String> cancelledControlSSE(String threadId, String runId, String reason) {
+        String data;
+        try {
+            data = ENCODER.encodeToJson(new io.agentscope.core.agui.event.AguiEvent.Custom(
+                threadId, runId, "platform.control", Map.of("kind", "cancelled", "reason", reason)));
+        } catch (Exception e) {
+            data = "{\"type\":\"CUSTOM\",\"threadId\":\"" + threadId + "\",\"runId\":\"" + runId
+                + "\",\"name\":\"platform.control\",\"value\":{\"kind\":\"cancelled\",\"reason\":\"" + reason + "\"}}";
+        }
+        return ServerSentEvent.<String>builder().data(data).build();
+    }
+
+    static String extractRemoteConfirmKey(List<AguiResumeDTO> resumes) {
+        if (resumes == null) {
+            return null;
+        }
+        for (var r : resumes) {
+            if (r == null) continue;
+            if (r.payload() != null && r.payload().get("confirmKey") instanceof String ck
+                    && !ck.isBlank()
+                    && !io.agentmanager.framework.service.ConfirmContextStore.LOCAL_KEY.equals(ck.trim())) {
+                return ck.trim();
+            }
+            if (r.interruptId() != null && r.interruptId().startsWith(
+                    io.agentmanager.framework.service.RemoteConfirmBridge.CONFIRM_KEY_PREFIX)) {
+                int last = r.interruptId().lastIndexOf(':');
+                if (last > io.agentmanager.framework.service.RemoteConfirmBridge.CONFIRM_KEY_PREFIX.length()) {
+                    return r.interruptId().substring(0, last);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Object parseJsonOrString(String raw) {
+        if (raw == null) return Map.of();
+        try {
+            return JSON.readTree(raw);
+        } catch (Exception e) {
+            return raw;
+        }
+    }
+
+    static ServerSentEvent<String> customControlSSE(String threadId, String runId, String name, Object value) {
+        String data;
+        try {
+            data = ENCODER.encodeToJson(new io.agentscope.core.agui.event.AguiEvent.Custom(
+                threadId, runId, name, value));
+        } catch (Exception e) {
+            data = "{\"type\":\"CUSTOM\",\"threadId\":\"" + threadId + "\",\"runId\":\"" + runId
+                + "\",\"name\":\"" + name + "\",\"value\":null}";
+        }
+        return ServerSentEvent.<String>builder().data(data).build();
+    }
+
+    static ServerSentEvent<String> runFinishedSSE(String threadId, String runId) {
+        String data;
+        try {
+            data = ENCODER.encodeToJson(new io.agentscope.core.agui.event.AguiEvent.RunFinished(
+                threadId, runId));
+        } catch (Exception e) {
+            data = "{\"type\":\"RUN_FINISHED\",\"threadId\":\"" + threadId + "\",\"runId\":\"" + runId + "\"}";
+        }
+        return ServerSentEvent.<String>builder().data(data).build();
+    }
+
     static ServerSentEvent<String> runErrorSSE(String threadId, String runId, String message) {
         String data;
         try {
@@ -850,10 +1248,7 @@ public class AguiRunController {
         return ServerSentEvent.<String>builder().data(data).build();
     }
 
-    // ===== 私有可测性观察点 =====
-
-    /** 两个工具桶条目数之和（测试断言「turn 收尾清桶」用） */
     int bucketEntryCount() {
-        return toolCallNames.size() + presentFileBuffers.size();
+        return toolCallNames.size() + presentFileBuffers.size() + writeFileInputBuffers.size();
     }
 }
