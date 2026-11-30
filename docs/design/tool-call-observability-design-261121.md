@@ -42,7 +42,8 @@
   - `GET /api/v1/admin/observability/tool-calls?range=...`（全平台）
   - range 校验先行（400 确定性）；观测栈不可达 503（前端展示明确错误态，而非静默 0）
 - 前端共享组件 `ToolCallStatsPanel`：4 张 StatCard + 工具排行水位条 + 趋势 div 柱状（零新依赖）+ Agent 维度表格 + 最近明细；10s 静默门控轮询（失败保留旧数据）。落点：用户侧 `/console/observability`（占位页替换，导航已预留）、运维侧 `/admin/observability`
-- Debug/Monitor 轻量统计：`/debug/monitor/tools`（每工具聚合 + 最近明细）+ overview 的 `tool_calls` + Monitor 页第三视图「工具调用」（点工具行筛选明细，15s 自动刷新沿用）。`/debug/monitor/overview` 与 `/debug/monitor/tools` 均接受 `userId`/`from`/`to` 范围过滤（未填 = 全部），Monitor 页顶部指标卡与工具统计跟随下方查询范围（2026-11-30 起不再展示全量存量/「今日」增量）
+- Debug/Monitor 轻量统计：`/debug/monitor/tools`（每工具聚合 + 最近明细）+ overview 的 `tool_calls` + Monitor 页第三视图「工具调用」（点工具行筛选明细，15s 自动刷新沿用）。`/debug/monitor/overview` 与 `/debug/monitor/tools` 均接受 `userId`/`from`/`to` 范围过滤（未填 = 全部），Monitor 页顶部指标卡与工具统计跟随下方查询范围（2026-11-30 起不再展示全量存量/「今日」增量）；slot 归属用 EXISTS 子查询且两侧显式 `COLLATE utf8mb4_unicode_ci`（`tool_audit_log` 等基线表为 `0900_ai_ci`，直接比较会报 Illegal mix of collations）
+- 问答导出（供用户分析）：`GET /debug/monitor/qa-export` 以归档轨 USER 消息切轮、合并该轮全部 ASSISTANT 正文为回答，输出 UTF-8 BOM + RFC4180 CSV；筛选沿用用户/时间范围（对话日志视图另加内容关键词，词为空则不加过滤）；时间口径以提问时间为准（回答晚于 `to` 仍导出）；单次 5000 轮 + 扫描行 20 万上限，触顶经 `X-Export-Truncated` 回传前端提示缩小范围（契约见 agent-framework/docs/api.md）
 
 ## 6. 观测栈自举（manifests）
 

@@ -201,7 +201,7 @@ async function exportQa() {
     const { blob, truncated, turns } = await ctx.api.exportMonitorQa(params);
     downloadBlob(blob, 'monitor-qa-' + exportStamp() + '.csv');
     if (truncated) {
-      ctx.utils.toast('已达 ' + turns + ' 轮导出上限，请缩小时间范围后重试', 'warn');
+      ctx.utils.toast('导出已达上限（' + turns + ' 轮），结果可能不完整，请缩小时间范围后重试', 'warn');
     } else {
       ctx.utils.toast('已导出 ' + turns + ' 轮问答', 'success');
     }

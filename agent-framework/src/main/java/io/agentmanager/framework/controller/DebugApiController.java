@@ -97,6 +97,8 @@ public class DebugApiController {
     private static final int MONITOR_QA_EXPORT_MAX_TURNS = 5000;
     /** 问答导出：扫描行数硬上限（防无时间范围时全表扫描拖垮 DB） */
     private static final int MONITOR_QA_EXPORT_SCAN_ROWS = 200_000;
+    /** 跨表 slot 比较的显式排序规则（基线表 0900_ai_ci vs 新表 unicode_ci，见 V1 基线注释） */
+    private static final String MONITOR_SLOT_COLLATE = " COLLATE utf8mb4_unicode_ci";
     /** 问答导出文件名时间戳 */
     private static final DateTimeFormatter QA_EXPORT_STAMP =
         DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
@@ -836,7 +838,7 @@ public class DebugApiController {
                         var content = rawContent == null ? "" : rawContent.strip();
                         var time = TimeDisplay.format(createdAt);
                         var trace = rs.getString("trace_id");
-                        if ("USER".equals(role)) {
+                        if ("USER".equalsIgnoreCase(role)) {
                             if (!flushQaTurn(turns, kw, groupUser, groupSid, groupTitle,
                                     qText, qTime, answer, aTime, qTrace, aTrace)) {
                                 truncated = true;
@@ -857,7 +859,7 @@ public class DebugApiController {
                             qText = content;
                             qTime = time;
                             qTrace = trace;
-                        } else if ("ASSISTANT".equals(role) && qText != null
+                        } else if ("ASSISTANT".equalsIgnoreCase(role) && qText != null
                                 && !content.isEmpty()) {
                             if (!answer.isEmpty()) {
                                 answer.append("\n\n");
@@ -1132,15 +1134,23 @@ public class DebugApiController {
      * 追加「会话归属用户」条件：{@code session_id} 是 slot 复合键，按前缀（Channel 形态 =
      * 业务会话）/ 后缀（规范形态 = 业务会话）双形态匹配已登记会话，与
      * {@link #resolveBusinessSid} 同口径。用 EXISTS 避免 JOIN 双命中导致重复计数。
+     *
+     * <p>两侧显式 {@code COLLATE utf8mb4_unicode_ci}：基线表（如 {@code tool_audit_log}）落成
+     * server 默认的 {@code 0900_ai_ci}，与 {@code session_user}（unicode_ci）直接比较会报
+     * Illegal mix of collations（见 V1 基线注释）。
      */
     private static void appendUserSlotScope(StringBuilder sql, List<String> params,
             MonitorScope scope, String sessionIdExpr) {
         if (!scope.hasUser()) {
             return;
         }
+        var prefix = "SUBSTRING_INDEX(" + sessionIdExpr + ", ':', 1)" + MONITOR_SLOT_COLLATE;
+        var suffix = "SUBSTRING_INDEX(" + sessionIdExpr + ", ':', -1)" + MONITOR_SLOT_COLLATE;
         sql.append("AND EXISTS (SELECT 1 FROM session_user su WHERE su.user_id = ? AND (")
-            .append("SUBSTRING_INDEX(").append(sessionIdExpr).append(", ':', 1) = su.session_id OR ")
-            .append("SUBSTRING_INDEX(").append(sessionIdExpr).append(", ':', -1) = su.session_id)) ");
+            .append(prefix).append(" = su.session_id").append(MONITOR_SLOT_COLLATE)
+            .append(" OR ")
+            .append(suffix).append(" = su.session_id").append(MONITOR_SLOT_COLLATE)
+            .append(")) ");
         params.add(scope.userId().trim());
     }
 

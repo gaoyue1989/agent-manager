@@ -427,9 +427,18 @@ class DebugApiControllerTest {
         assertTrue(joined.contains("su.updated_at >= ?"), "会话数应按范围内活跃时间统计");
         assertTrue(joined.contains("su.created_at >= ?"), "新增会话应按范围内创建时间统计");
         assertTrue(joined.contains("sm.created_at >= ?"), "消息指标应按范围内消息时间统计");
-        assertTrue(joined.contains("SUBSTRING_INDEX(sm.session_id, ':', 1) = su.session_id"),
+        assertTrue(joined.contains("SUBSTRING_INDEX(sm.session_id, ':', 1)"
+            + " COLLATE utf8mb4_unicode_ci = su.session_id COLLATE utf8mb4_unicode_ci"),
             "按用户过滤消息需按 slot 双形态归属");
         assertTrue(joined.contains("EXISTS (SELECT 1 FROM session_user su"), "工具指标应带用户归属条件");
+        var toolSql = sql.getAllValues().stream()
+            .filter(s -> s.contains("FROM tool_audit_log t"))
+            .map(s -> s.replaceAll("\\s+", " "))
+            .findFirst().orElseThrow();
+        assertTrue(toolSql.contains("AND EXISTS (SELECT 1 FROM session_user su"),
+            "工具计数应按已登记会话归属用户");
+        assertTrue(toolSql.contains("COLLATE utf8mb4_unicode_ci"),
+            "跨表 slot 比较必须显式排序规则：tool_audit_log 为基线 0900_ai_ci，直接比较会报 Illegal mix of collations");
 
         var bound = org.mockito.ArgumentCaptor.forClass(String.class);
         verify(ps, org.mockito.Mockito.atLeastOnce()).setString(anyInt(), bound.capture());
