@@ -224,8 +224,8 @@ class SessionContextControllerTest {
             .andExpect(jsonPath("$.entries[0].key").value("headline"))
             .andExpect(jsonPath("$.entries[0].title").value("今日头条"))
             .andExpect(jsonPath("$.entries[0].contentChars").value(4))
-            .andExpect(jsonPath("$.entries[0].createdAt").value("2026-11-25T09:00"))
-            .andExpect(jsonPath("$.entries[0].updatedAt").value("2026-11-25T11:00"))
+            .andExpect(jsonPath("$.entries[0].createdAt").value("2026-11-25T17:00:00+08:00"))
+            .andExpect(jsonPath("$.entries[0].updatedAt").value("2026-11-25T19:00:00+08:00"))
             .andExpect(jsonPath("$.entries[0].content").doesNotExist());
     }
 

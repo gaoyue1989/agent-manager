@@ -69,8 +69,8 @@ class ThreadControllerSessionContextTest {
         assertEquals("今日头条", item.get("title"));
         assertEquals("头条正文", item.get("content"));
         assertEquals(4, item.get("content_chars"));
-        assertEquals("2026-11-25T09:00", item.get("created_at"));
-        assertEquals("2026-11-25T11:00", item.get("updated_at"));
+        assertEquals("2026-11-25T17:00:00+08:00", item.get("created_at"));
+        assertEquals("2026-11-25T19:00:00+08:00", item.get("updated_at"));
         assertTrue(body.get("messages") instanceof List);
         assertEquals(false, ((List<?>) body.get("messages")).contains(item));
     }
