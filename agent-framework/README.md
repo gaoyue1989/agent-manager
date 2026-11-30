@@ -142,6 +142,7 @@ config/                                  # AGENT_CONFIG_DIR（默认 /config）
 | GET | `/mcp` | MCP 服务器列表 |
 | GET | `/tools` | 工具列表 |
 | GET | `/debug` | 调试页面（302 → `/debug/`） |
+| GET | `/debug-agui` | AG-UI 调试页面（302 → `/debug-agui/`；页面无条件装配，功能依赖 `AGENT_AGUI_ENABLED=true`） |
 | GET | `/debug/user-skills` | 全量用户技能索引（运维/调试；触顶截断带 `truncated=true`） |
 | GET | `/debug/monitor/overview`、`/sessions`、`/messages`、`/tools`、`/qa-export` | 运营监控数据（Monitor 页：跨用户范围汇总 / 会话列表 / 消息检索 / 工具调用明细 / 问答 CSV 导出） |
 | GET/PUT/POST/DELETE | `/skills/manage`、`/skills/{name}/toggle`、`/skills/upload`、`/skills/{name}/content` | 包内技能管理（只读挂载下返回 `X-Skills-Read-Only` / `X-Skills-Toggle-Writable`，启停经共享库 `skill_state` 持久化） |

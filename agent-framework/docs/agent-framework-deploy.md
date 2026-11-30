@@ -445,6 +445,7 @@ K8s Pod 内连接容器外 MySQL 需使用 Docker 网关 IP `172.20.0.1` 代替 
 | `AGENT_BROWSER_VIEW_PATH` | string | `/websockify` | 沙箱内 VNC WebSocket 上游路径 |
 | `AGENT_BROWSER_VNC_TICKET_TTL_SECONDS` | int | `60` | 一次性 VNC WS ticket 有效期（秒，消费即销毁） |
 | `AGENT_BROWSER_ALLOWED_ORIGIN_PATTERNS` | string (csv) | 空 | VNC WS 握手 Origin 白名单（逗号分隔）；空 = 同源放行，禁止无主机约束通配符（如 `*`） |
+| `AGENT_BROWSER_TRUSTED_PROXY_CIDRS` | string (csv) | 空 | 可信代理网段；仅 TCP 对端命中时 `X-Forwarded-Proto/Host/Port` 才参与 VNC WS 同源判定（#879），为空按原始请求比对；不替代白名单 |
 
 #### 4.1.18 会话上下文、MCP 探活与 Actuator 管理端口
 

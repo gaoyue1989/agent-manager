@@ -297,7 +297,7 @@ export function resolveFileDownloadUrl(agentBase: string, downloadUrl: string): 
 ### 8.3 MCP Apps 卡片与浏览器人工接管
 
 - **MCP Apps**：收到 `TOOL_CALL_START.ui` 后，通过 `GET /mcp/{server}/resources/ui?uri=...` 拉取 HTML，挂载到独立的 `<iframe sandbox="allow-scripts" srcdoc="...">`（**务必挂载在独立容器节点，避免被文本流 `innerHTML` 重绘冲掉**）；通过 `postMessage` 处理 `ui/initialize`、`tools/call`（代理到 `POST /mcp/{server}/tools/{tool}`）及 `ui/update-model-context`（提交至 `POST /mcp/ui-context`）。
-- **浏览器人工接管**：轮询或按事件查询 `GET /threads/{sid}/browser`；点击接管调 `POST /threads/{sid}/browser/takeover`，随后调 `POST /threads/{sid}/browser/vnc-ticket` 换取一次性 ticket，使用 noVNC 连接 `wss://{host}{agentBasePath}/threads/{sid}/browser/vnc?ticket={ticket}`；操作完毕后调用 `POST /threads/{sid}/browser/release` 消费 SSE 续跑流。
+- **浏览器人工接管**：轮询或按事件查询 `GET /threads/{sid}/browser`；点击接管调 `POST /threads/{sid}/browser/takeover`，随后调 `POST /threads/{sid}/browser/vnc-ticket` 换取一次性 ticket，使用 noVNC 连接 `wss://{host}{agentBasePath}/threads/{sid}/browser/vnc?ticket={ticket}`（握手带 Origin 校验：页面 Origin（`window.location.origin`）与服务端所见请求不同源（TLS 在入口终止、前端经改写 Host 的代理）时，须在 Agent 环境变量配置 `AGENT_BROWSER_ALLOWED_ORIGIN_PATTERNS=<页面 Origin>`（如 `https://console.example.com`；禁止 `*`），否则握手 403）；操作完毕后调用 `POST /threads/{sid}/browser/release` 消费 SSE 续跑流。
 
 ---
 
@@ -306,10 +306,14 @@ export function resolveFileDownloadUrl(agentBase: string, downloadUrl: string): 
 若前端采用 CopilotKit 或标准 AG-UI SDK，在 Agent 环境变量中开启 `AGENT_AGUI_ENABLED=true` 后可直接接入：
 
 - **运行端点**：`POST {AGENT_BASE}/agui/runs`（SSE）
-  - 请求体为标准 `RunAgentInput`：`{ threadId, runId?, messages[], resume[]? }`（`threadId` 即平台 `sessionId`，服务端自动维护历史，仅提取最后一条 user 消息文本）。
+  - 请求体为标准 `RunAgentInput`：`{ threadId, runId?, messages[], resume[]?, forwardedProps?: { model?, fileIds?, skills?, tools? } }`（`threadId` 即平台 `sessionId`，服务端自动维护历史，仅提取最后一条 user 消息文本；`threadId` 留空 = 服务端新建会话，`RUN_STARTED` 回传 threadId）。`forwardedProps` 四键语义同原生面 §3.1：`model` 为托管模型 id、`fileIds` 为 `POST /files/upload` 返回值、`skills`/`tools` 为本轮白名单（缺省 = 全部、`[]` = 禁用）；顶层同名字段亦接受，同名时 `forwardedProps` 优先。服务端按首条 user 文本自动生成会话标题。
   - 产出标准 AG-UI 事件：`RUN_STARTED`、`TEXT_MESSAGE_*`、`REASONING_MESSAGE_*`、`TOOL_CALL_*`、`TOOL_CALL_RESULT`、`RUN_FINISHED`、`RUN_ERROR`；平台增强事件（`token_usage`、`tool_call_summary`、`tool_result_preview`、`file_ready`、`stage_progress`、`turn_progress_summary`、`subagent.*`）均通过 `CUSTOM` 事件对等透出。
+  - 增强事件还包括：`mcp_app_ui`（MCP Apps 卡片元数据 `toolCallId`/`toolName`/`server`/`resourceUri`，渲染方式见 §8.3）、`remote_agent_event`（远程子 Agent 事件，载荷 `{source, event}`，须按 `source` 路由到子面板、**不可据此结束主 run**）、`platform.control`（`kind=cancelled`，本轮被停止时发出）、`subagent_exposed`（本地子 Agent 收口帧）；远程 HITL 恢复时另可能收到 `confirm_routed`。以上均为 `CUSTOM` 事件（`name` = 事件名，`value` = 载荷）。
 - **HITL 恢复（与原生面双面互认）**：收到 `RUN_FINISHED(outcome="interrupt")` 后，再次请求 `POST /agui/runs` 并传 `resume: [{ interruptId, status: "resolved", payload: { approved: true } }]`。
 - **断连续传**：`GET {AGENT_BASE}/agui/threads/{threadId}/events?afterSeq={seq}&runId={runId}`。
+- **单轮停止**：AG-UI run 同样调 `POST {AGENT_BASE}/threads/{threadId}/stop`（运行中与排队中均生效，返回码语义同 §6.2）。终态判定分两种：**运行中**停止收到 `CUSTOM(platform.control){kind:"cancelled"}` 后紧跟 `RUN_FINISHED`，此时关流；**排队中**停止只收到 `CUSTOM(platform.control){kind:"cancelled"}` 即关流，**不再有 `RUN_FINISHED`**。
+- **对接自测**：运行时自带 AG-UI 调试页 `{AGENT_BASE}/debug-agui/`（CopilotKit v2 真实客户端，含事件流 / 一键对等验证 P1–P8 / 多 Agent / 跨面检查页签），同样依赖 `AGENT_AGUI_ENABLED=true`，可在对接前验证 AG-UI 面与原生面（`/threads/chat`）的对等性。
+- **可运行示例**：`demo/copilotkit-agui-minimal`（`src/App.tsx` 约 30 行，CopilotKit HttpAgent 最小接入）与 `demo/copilotkit-agui-full`（forwardedProps 透传、HITL、MCP Apps、子 Agent/远程 Agent 隔离、续传、停止的全特性示例，含分模块讲解 README）。
 
 ---
 

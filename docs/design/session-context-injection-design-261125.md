@@ -100,8 +100,9 @@
 | 状态 | 场景 |
 |---|---|
 | 400 | `bad_request`：`key` / `title` / `content` 不合法（`key` 须匹配 `[A-Za-z0-9._-]{1,64}`；`title` ≤ 255 字符且必须单行；`content` 非空白） |
-| 404 | `thread_not_found`：会话归属他人，或 `sessionId` 落在保留命名空间（`u-*`、`debug-user`、`gw-*`，大小写不敏感，与 chat 同规则） |
-| 413 | `context_budget_exceeded`：会话合计超过 `AGENT_SESSION_CONTEXT_MAX_TOTAL_CHARS`，body 附 `contentChars` / `totalChars` / `maxTotalChars` |
+| 404 | `thread_not_found`：会话归属他人；`sessionId` 落在保留命名空间（`u-*`、`debug-user`、`gw-*`，大小写不敏感，与 chat 同规则）；或 `sessionId` 与 `session_user.user_id` 既有值重名且 ≠ 请求者（`existsAsUserId` 碰撞拦截，三个端点均适用；判定先于认领，不建 `session_user` 行；`user_id` 比较为 `utf8mb4_unicode_ci`，大小写不敏感） |
+| 413 | `context_budget_exceeded`：会话合计超过 `AGENT_SESSION_CONTEXT_MAX_TOTAL_CHARS`，body 附 `contentChars` / `totalChars` / `maxTotalChars`；自 #634 起渲染字符合计（每条 key+title+content+8）同样受 `maxTotalChars` 约束，该分支 body 的 `totalChars` 为渲染合计（判定顺序：原始字符预算 → 条目数 → 渲染字符预算） |
+| 413 | `context_entry_limit_exceeded`：新增 `key`（覆盖同名不计）后会话条目数超过 50（`SessionContextStore.DEFAULT_MAX_ENTRIES`，常量、无配置项），body 附 `count`（写入后的条目数）/ `maxEntries` |
 | 503 | `storage_unavailable`：存储不可用（可重试）。归属查询失败时同样返回 503，不放行 |
 
 ## 5. 数据模型
@@ -126,7 +127,7 @@ CREATE TABLE IF NOT EXISTS session_context (
 
 - `session_id` = 规范会话 id（`session_user.session_id`），Channel 与 A2A 会话同键。
 - **排序规则是两个只会在真库上暴露的坑**：孤儿清理要与 `session_user` JOIN，表级排序规则必须跟随 `session_user` 的 `utf8mb4_unicode_ci`（F15），V10 之后新表的 `0900_ai_ci` 会让 JOIN 报错；`context_key` 单独用 `utf8mb4_bin`，使唯一键的大小写敏感语义与 Java 侧 `equals` 一致。
-- `content_chars` 落库即算，预算裁决只对这一列求和，不读 `content`。
+- `content_chars` 落库即算，预算裁决对这一列求和、不读 `content`（#634 起另对渲染字符合计——每条 key+title+content+8——做第二道预算裁决，判定顺序：原始字符预算 → 条目数 → 渲染字符预算）。
 - 覆盖写不改变 `id`，条目顺序与在系统提示词中的位置稳定。
 - 列类型用 `MEDIUMTEXT`：合计上限 30k 字符按 utf8mb4 最坏 4 字节计可达 120KB，超出 `TEXT` 的 64KB。
 
@@ -153,7 +154,7 @@ CREATE TABLE IF NOT EXISTS session_context (
 1. 认领：会话无 `session_user` 行时以请求者建行；已有行**只刷新 `updated_at`**（不改 `user_id`）。注入视为会话活跃：推进保留时钟，但不改归属。
 2. 锁定并裁决归属：`SELECT user_id … FOR UPDATE`。归属他人 → 回滚并返回 `NotOwned`；归属为占位 `unknown` → 改写为请求者。
 3. 锁定既有条目：`SELECT context_key, content_chars … FOR UPDATE`。
-4. 预算裁决：`其他条目合计 + 新条目 ≤ maxTotalChars`。
+4. 预算裁决：`其他条目合计 + 新条目 ≤ maxTotalChars`；随后校验条目数 ≤ 50（新增 key 时），再做渲染字符预算（每条 key+title+content+8 合计 ≤ `maxTotalChars`，#634）。
 5. `INSERT … ON DUPLICATE KEY UPDATE`。
 
 行锁把同会话的并发注入串行化，归属裁决与预算合计因此是原子结论，不依赖任何进程内状态。两个同会话的 `upsert` 在第一条语句上即被 `session_user` 行锁串行化，所以合计预算不依赖隔离级别。
@@ -291,9 +292,3 @@ CREATE TABLE IF NOT EXISTS session_context (
 ## 顺带发现（不在本设计范围）
 
 `POST /mcp/ui-context` 只校验 sessionId 格式，未做会话归属裁决（未调用 `SessionAccessGuard`），而写入内容会进入目标会话每轮的系统提示词。属于既有的越权写入面，建议另立 issue 处理。
-
-
-### 近期加固补充（#686 / #729）
-
-- 条目数超限时返回独立 `413 context_entry_limit_exceeded`（含 `count`、`maxEntries`），与总字符预算超限 `413 context_budget_exceeded` 区分。
-- 归属校验新增 `existsAsUserId` 碰撞拦截：若 `sessionId` 与 `session_user` 表中其他用户的 `user_id` 重名且不等于当前请求者，返回 `404 thread_not_found`。
