@@ -1,9 +1,12 @@
 package io.agentmanager.framework.controller;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -16,7 +19,9 @@ import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -87,6 +92,13 @@ public class DebugApiController {
     private static final int MONITOR_MESSAGE_PREVIEW_CHARS = 300;
     /** 关键词命中的上下文窗口（前后各 N 字） */
     private static final int MONITOR_MESSAGE_SNIPPET_RADIUS = 60;
+    /** 问答导出：单次最多轮次（防超大文件与内存占用） */
+    private static final int MONITOR_QA_EXPORT_MAX_TURNS = 5000;
+    /** 问答导出：扫描行数硬上限（防无时间范围时全表扫描拖垮 DB） */
+    private static final int MONITOR_QA_EXPORT_SCAN_ROWS = 200_000;
+    /** 问答导出文件名时间戳 */
+    private static final DateTimeFormatter QA_EXPORT_STAMP =
+        DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
     /**
      * 会话 ↔ agent_state 关联条件（与 {@code ThreadController.AGENT_STATE_JOIN} 同口径）：
@@ -715,6 +727,242 @@ public class DebugApiController {
             log.warn("monitor messages failed: {}", e.getMessage());
             return Map.of("messages", rows, "count", rows.size(), "hasMore", false, "error", e.getMessage());
         }
+    }
+
+    /**
+     * 运营监控：把查询范围内的用户提问与对应回答导出为 CSV（UTF-8 BOM + RFC4180，Excel 可直接打开）。
+     *
+     * <p>取数与 {@link #monitorMessages} 同源（{@code session_message} JOIN {@code session_user}，
+     * slot 双形态归属用户）。以归档轨 USER 消息为轮次边界：提问之后的 ASSISTANT 消息（可能多条，
+     * 含工具调用后的最终回答）合并为该轮回答。时间窗口只约束提问时间——提问落在 [from,to]
+     * 才导出该轮，回答即使晚于 to 也一并带上；{@code keyword} 在轮级按「提问或回答包含」过滤。
+     *
+     * <p>上限 {@value #MONITOR_QA_EXPORT_MAX_TURNS} 轮，触顶时响应头
+     * {@code X-Export-Truncated=true}，前端提示缩小范围。
+     */
+    @GetMapping("/monitor/qa-export")
+    public ResponseEntity<byte[]> monitorQaExport(
+            @RequestParam(value = "userId", required = false) String userId,
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to,
+            @RequestParam(value = "keyword", required = false) String keyword) {
+        var kw = keyword != null && !keyword.isBlank() ? keyword.trim() : null;
+        Long toMillis = null;
+        if (to != null && !to.isBlank()) {
+            try {
+                toMillis = java.sql.Timestamp.valueOf(to.trim()).getTime();
+            } catch (Exception e) {
+                log.warn("monitor qa export: invalid to={} — 忽略时间上界", to);
+            }
+        }
+        var turns = new ArrayList<QaTurn>();
+        boolean truncated = false;
+        try (var conn = dataSource.getConnection()) {
+            var sql = new StringBuilder(
+                "SELECT sm.id, sm.session_id, sm.role, sm.msg_data, sm.created_at, sm.trace_id, "
+                    + "su.session_id AS business_sid, su.user_id, su.remark "
+                    + "FROM session_message sm JOIN session_user su "
+                    + "ON SUBSTRING_INDEX(sm.session_id, ':', 1) = su.session_id "
+                    + "OR SUBSTRING_INDEX(sm.session_id, ':', -1) = su.session_id "
+                    + "WHERE sm.kind = ? AND sm.role IN ('USER', 'ASSISTANT') ");
+            var params = new ArrayList<String>();
+            params.add(SessionMessageStore.KIND_MESSAGE);
+            if (userId != null && !userId.isBlank()) {
+                sql.append("AND su.user_id = ? ");
+                params.add(userId.trim());
+            }
+            if (from != null && !from.isBlank()) {
+                sql.append("AND sm.created_at >= ? ");
+                params.add(from.trim());
+            }
+            sql.append("ORDER BY su.session_id, sm.id LIMIT ?");
+            try (var ps = conn.prepareStatement(sql.toString())) {
+                int idx = 1;
+                for (var p : params) {
+                    ps.setString(idx++, p);
+                }
+                ps.setInt(idx, MONITOR_QA_EXPORT_SCAN_ROWS + 1);
+                boolean stageEnabled = stageProgressConfig == null || stageProgressConfig.enabled();
+                try (var rs = ps.executeQuery()) {
+                    var seen = new HashSet<Long>();
+                    int scanned = 0;
+                    String groupSid = null;
+                    String groupUser = "";
+                    String groupTitle = "";
+                    boolean sessionDone = false;
+                    String qText = null;
+                    String qTime = "";
+                    String qTrace = "";
+                    var answer = new StringBuilder();
+                    String aTime = "";
+                    String aTrace = "";
+                    while (rs.next()) {
+                        if (++scanned > MONITOR_QA_EXPORT_SCAN_ROWS) {
+                            truncated = true;
+                            break;
+                        }
+                        if (!seen.add(rs.getLong("id"))) {
+                            continue;
+                        }
+                        var sid = rs.getString("business_sid");
+                        if (groupSid == null || !groupSid.equals(sid)) {
+                            if (!flushQaTurn(turns, kw, groupUser, groupSid, groupTitle,
+                                    qText, qTime, answer, aTime, qTrace, aTrace)) {
+                                truncated = true;
+                                break;
+                            }
+                            groupSid = sid;
+                            groupUser = rs.getString("user_id");
+                            groupTitle = rs.getString("remark");
+                            sessionDone = false;
+                            qText = null;
+                            qTime = "";
+                            qTrace = "";
+                            answer.setLength(0);
+                            aTime = "";
+                            aTrace = "";
+                        }
+                        if (sessionDone) {
+                            continue;
+                        }
+                        var role = rs.getString("role");
+                        var createdAt = rs.getTimestamp("created_at");
+                        var node = parseMonitorMessage(rs.getString("msg_data"));
+                        if (node == null || StateDataParser.isSyntheticReminder(node)
+                                || SessionMessageStore.SUMMARY_MESSAGE_NAME
+                                    .equals(node.path("name").asText(""))) {
+                            continue;
+                        }
+                        var rawContent = StateDataParser.extractContentText(node);
+                        if ("assistant".equalsIgnoreCase(role) && stageEnabled) {
+                            rawContent = io.agentmanager.framework.service.StageProgressParser
+                                .parse(rawContent).cleanText();
+                        }
+                        var content = rawContent == null ? "" : rawContent.strip();
+                        var time = createdAt != null ? createdAt.toString() : "";
+                        var trace = rs.getString("trace_id");
+                        if ("USER".equals(role)) {
+                            if (!flushQaTurn(turns, kw, groupUser, groupSid, groupTitle,
+                                    qText, qTime, answer, aTime, qTrace, aTrace)) {
+                                truncated = true;
+                                break;
+                            }
+                            qText = null;
+                            answer.setLength(0);
+                            aTime = "";
+                            aTrace = "";
+                            if (toMillis != null && createdAt != null
+                                    && createdAt.getTime() > toMillis) {
+                                sessionDone = true;
+                                continue;
+                            }
+                            if (content.isEmpty()) {
+                                continue;
+                            }
+                            qText = content;
+                            qTime = time;
+                            qTrace = trace;
+                        } else if ("ASSISTANT".equals(role) && qText != null
+                                && !content.isEmpty()) {
+                            if (!answer.isEmpty()) {
+                                answer.append("\n\n");
+                            }
+                            answer.append(content);
+                            aTime = time;
+                            if (aTrace.isBlank() && trace != null) {
+                                aTrace = trace;
+                            }
+                        }
+                    }
+                    if (!truncated) {
+                        truncated = !flushQaTurn(turns, kw, groupUser, groupSid, groupTitle,
+                            qText, qTime, answer, aTime, qTrace, aTrace);
+                    }
+                }
+            }
+            var body = buildQaCsv(turns);
+            var stamp = LocalDateTime.now().format(QA_EXPORT_STAMP);
+            var headers = new HttpHeaders();
+            headers.setContentType(new MediaType("text", "csv", StandardCharsets.UTF_8));
+            headers.set(HttpHeaders.CONTENT_DISPOSITION,
+                "attachment; filename=\"monitor-qa-" + stamp + ".csv\"");
+            headers.set(HttpHeaders.CACHE_CONTROL, "no-store");
+            headers.set("X-Export-Truncated", truncated ? "true" : "false");
+            headers.set("X-Export-Turns", String.valueOf(turns.size()));
+            return new ResponseEntity<>(
+                ("\uFEFF" + body).getBytes(StandardCharsets.UTF_8), headers, HttpStatus.OK);
+        } catch (Exception e) {
+            log.warn("monitor qa export failed: {}", e.getMessage());
+            byte[] err;
+            try {
+                err = MAPPER.writeValueAsBytes(Map.of("error",
+                    e.getMessage() != null ? e.getMessage() : "export failed"));
+            } catch (Exception ignore) {
+                err = "{\"error\":\"export failed\"}".getBytes(StandardCharsets.UTF_8);
+            }
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(err);
+        }
+    }
+
+    /** 单轮问答导出记录 */
+    private record QaTurn(String userId, String sessionId, String title,
+                          String questionTime, String question,
+                          String answerTime, String answer, String traceId) {}
+
+    /**
+     * 落一轮问答（关键词轮级过滤 + 上限判定）。
+     *
+     * @return false 表示已达导出上限，调用方应停止扫描并置 {@code truncated}
+     */
+    private static boolean flushQaTurn(List<QaTurn> out, String keyword,
+                                       String userId, String sessionId, String title,
+                                       String qText, String qTime, StringBuilder answer,
+                                       String aTime, String qTrace, String aTrace) {
+        if (qText == null || qText.isEmpty()) {
+            return true;
+        }
+        var answerText = answer.toString();
+        if (keyword != null) {
+            var low = keyword.toLowerCase(Locale.ROOT);
+            var hit = qText.toLowerCase(Locale.ROOT).contains(low)
+                || answerText.toLowerCase(Locale.ROOT).contains(low);
+            if (!hit) {
+                return true;
+            }
+        }
+        if (out.size() >= MONITOR_QA_EXPORT_MAX_TURNS) {
+            return false;
+        }
+        var trace = qTrace != null && !qTrace.isBlank() ? qTrace : aTrace;
+        out.add(new QaTurn(userId, sessionId, title, qTime, qText, aTime, answerText,
+            trace != null ? trace : ""));
+        return true;
+    }
+
+    private static String buildQaCsv(List<QaTurn> turns) {
+        var sb = new StringBuilder();
+        sb.append(csvRow("用户", "会话ID", "会话标题", "提问时间", "用户提问",
+            "回答时间", "助手回答", "trace_id"));
+        for (var t : turns) {
+            sb.append(csvRow(t.userId(), t.sessionId(), t.title(), t.questionTime(),
+                t.question(), t.answerTime(), t.answer(), t.traceId()));
+        }
+        return sb.toString();
+    }
+
+    /** RFC4180 单元格：始终加引号，内部引号双写（含逗号/换行天然安全） */
+    private static String csvRow(String... cells) {
+        var sb = new StringBuilder();
+        for (int i = 0; i < cells.length; i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            var v = cells[i] != null ? cells[i] : "";
+            sb.append('"').append(v.replace("\"", "\"\"")).append('"');
+        }
+        return sb.append("\r\n").toString();
     }
 
     /** 单条归档消息 JSON → 消息节点；解析失败返回 null（跳过，fail-soft） */

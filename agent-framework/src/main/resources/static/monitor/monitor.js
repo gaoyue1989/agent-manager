@@ -5,6 +5,7 @@
  *     全部跟随下方查询范围（user + 时间窗）（GET /debug/monitor/overview）
  *   - 会话列表：跨全部用户，按 user / 标题关键词 / 时间范围过滤（GET /debug/monitor/sessions）
  *   - 对话日志：消息粒度浏览 + 正文关键词模糊检索（GET /debug/monitor/messages，issue #206）
+ *   - 问答导出：把当前用户/时间/正文关键词范围内的提问与回答导出为 CSV（GET /debug/monitor/qa-export）
  *   - 问答回放：选中会话后复用 GET /threads/{sid}/history 渲染完整问答
  *     （用户提问 + 助手回答 + 工具调用 + 每轮 OTel traceId，issue #205）
  *
@@ -79,6 +80,7 @@ function render() {
       </select>
       <button id="monSearch" class="btn small">查询</button>
       <button id="monReset" class="btn small">重置</button>
+      <button id="monExport" class="btn small" title="导出当前用户/时间范围（对话日志视图另含内容关键词）内的提问与回答">导出问答 CSV</button>
       <label class="mon-auto" id="monProblemLabel"><input type="checkbox" id="monProblem"> 只看异常</label>
       <label class="mon-auto"><input type="checkbox" id="monAuto" checked> 自动刷新</label>
     </div>
@@ -94,6 +96,7 @@ function bindEvents() {
   document.getElementById('monModeMessages').addEventListener('click', () => setMode('messages'));
   document.getElementById('monModeTools').addEventListener('click', () => setMode('tools'));
   document.getElementById('monSearch').addEventListener('click', loadActiveList);
+  document.getElementById('monExport').addEventListener('click', exportQa);
   document.getElementById('monReset').addEventListener('click', () => {
     document.getElementById('monUser').value = '';
     document.getElementById('monKeyword').value = '';
@@ -177,6 +180,54 @@ function currentMessageFilters() {
   const params = { ...currentScopeFilters(), limit: document.getElementById('monLimit').value };
   if (content) params.keyword = content;
   return params;
+}
+
+// ---------- 问答导出（CSV） ----------
+
+/**
+ * 导出当前范围（用户 + 时间；对话日志视图另含正文关键词）内的提问与回答。
+ * 关键词只在对话日志视图可见时生效，避免隐藏输入残留导致意外过滤。
+ */
+async function exportQa() {
+  const btn = document.getElementById('monExport');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const params = currentScopeFilters();
+    if (mode === 'messages') {
+      const content = document.getElementById('monContent').value.trim();
+      if (content) params.keyword = content;
+    }
+    const { blob, truncated, turns } = await ctx.api.exportMonitorQa(params);
+    downloadBlob(blob, 'monitor-qa-' + exportStamp() + '.csv');
+    if (truncated) {
+      ctx.utils.toast('已达 ' + turns + ' 轮导出上限，请缩小时间范围后重试', 'warn');
+    } else {
+      ctx.utils.toast('已导出 ' + turns + ' 轮问答', 'success');
+    }
+  } catch (e) {
+    if (ctx) ctx.utils.toast('导出失败：' + (e.message || e), 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function exportStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return '' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate())
+    + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // ---------- 顶部指标 ----------

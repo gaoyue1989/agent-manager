@@ -270,6 +270,16 @@ export const api = {
   getMonitorTools: (limit = 50, params = {}) => get('/debug/monitor/tools' + query({ limit, ...params })),
   getMonitorSessions: (params = {}) => get('/debug/monitor/sessions' + query(params)),
   getMonitorMessages: (params = {}) => get('/debug/monitor/messages' + query(params)),
+  exportMonitorQa: async (params = {}) => {
+    const path = '/debug/monitor/qa-export' + query(params);
+    const resp = await fetch(BASE + path);
+    if (!resp.ok) throw await httpError(resp, path);
+    return {
+      blob: await resp.blob(),
+      truncated: resp.headers.get('X-Export-Truncated') === 'true',
+      turns: Number(resp.headers.get('X-Export-Turns') || 0)
+    };
+  },
 
   sendChat: (sessionId, message, userId, fileIds, { model, onEvent, onWaiting, onError, onEnd } = {}) => {
     const body = { message, userId: userId || 'debug-user', sessionId };

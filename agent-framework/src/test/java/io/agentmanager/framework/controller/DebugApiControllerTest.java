@@ -872,6 +872,165 @@ class DebugApiControllerTest {
         verify(ps).setInt(anyInt(), org.mockito.ArgumentMatchers.eq(501));  // limit=9999 → cappedLimit=500 → scanLimit=0+500+1
     }
 
+    // ---------- monitor qa export（范围内提问/回答导出 CSV） ----------
+
+    @Test
+    void qaExportShouldPairTurnsAndScopeTimeToQuestions() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, true, true, true, true, false);
+        when(rs.getLong("id")).thenReturn(1L, 2L, 3L, 4L, 5L);
+        when(rs.getString("business_sid")).thenReturn("s1");
+        when(rs.getString("user_id")).thenReturn("u1");
+        when(rs.getString("remark")).thenReturn("退款咨询");
+        when(rs.getString("session_id")).thenReturn("u1:s1");
+        when(rs.getString("role")).thenReturn("USER", "ASSISTANT", "ASSISTANT", "USER", "ASSISTANT");
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"q1\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"退款怎么处理\"}]}",
+            "{\"id\":\"a1\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"先提交申请\"}]}",
+            "{\"id\":\"a2\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"然后等待审核\"}]}",
+            "{\"id\":\"q2\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"范围外的问题\"}]}",
+            "{\"id\":\"a3\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"范围外的回答\"}]}");
+        when(rs.getString("trace_id")).thenReturn("t-q", "t-a", null, "t-q2", "t-a2");
+        when(rs.getTimestamp("created_at")).thenReturn(
+            java.sql.Timestamp.valueOf("2026-11-01 10:00:00"),
+            java.sql.Timestamp.valueOf("2026-11-01 10:00:05"),
+            java.sql.Timestamp.valueOf("2026-11-01 10:00:10"),
+            java.sql.Timestamp.valueOf("2026-11-02 10:00:00"),
+            java.sql.Timestamp.valueOf("2026-11-02 10:00:05"));
+
+        var result = mockMvc.perform(get("/debug/monitor/qa-export")
+                .param("userId", "u1")
+                .param("from", "2026-11-01 00:00:00")
+                .param("to", "2026-11-01 23:59:59"))
+            .andExpect(status().isOk())
+            .andExpect(content().contentTypeCompatibleWith("text/csv"))
+            .andExpect(header().string("X-Export-Truncated", "false"))
+            .andExpect(header().string("X-Export-Turns", "1"))
+            .andReturn();
+        var csv = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(csv.startsWith("\uFEFF"), "CSV 必须带 UTF-8 BOM（Excel 中文兼容）");
+        assertTrue(csv.contains("\"u1\",\"s1\",\"退款咨询\""), "首列应含用户/会话/标题");
+        assertTrue(csv.contains("退款怎么处理"), "提问必须导出");
+        assertTrue(csv.contains("先提交申请"), "回答必须导出");
+        assertTrue(csv.contains("然后等待审核"), "同轮多条助手消息应合并");
+        assertTrue(csv.contains("\"t-q\""), "优先使用提问侧的 trace_id");
+        assertTrue(!csv.contains("范围外的问题"), "提问时间晚于 to 的轮次不得导出");
+
+        var sqlCap = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(conn).prepareStatement(sqlCap.capture());
+        var sql = sqlCap.getValue().replaceAll("\\s+", " ");
+        assertTrue(sql.contains("su.user_id = ?"), "用户过滤必须下推 SQL");
+        assertTrue(sql.contains("sm.created_at >= ?"), "时间下界必须下推 SQL");
+        assertTrue(sql.contains("ORDER BY su.session_id, sm.id"), "按会话 + 归档序扫描以配对轮次");
+        verify(ps).setString(1, "message");
+        verify(ps).setString(2, "u1");
+        verify(ps).setString(3, "2026-11-01 00:00:00");
+    }
+
+    /** 关键词在轮级匹配提问或回答：回答命中也要导出整轮，不破坏提问-回答配对 */
+    @Test
+    void qaExportShouldFilterTurnsByKeyword() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, true, true, true, false);
+        when(rs.getLong("id")).thenReturn(1L, 2L, 3L, 4L);
+        when(rs.getString("business_sid")).thenReturn("s1");
+        when(rs.getString("user_id")).thenReturn("u1");
+        when(rs.getString("remark")).thenReturn("天气");
+        when(rs.getString("role")).thenReturn("USER", "ASSISTANT", "USER", "ASSISTANT");
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"q1\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"今天天气\"}]}",
+            "{\"id\":\"a1\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"晴朗\"}]}",
+            "{\"id\":\"q2\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"明天安排\"}]}",
+            "{\"id\":\"a2\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"开会\"}]}");
+        when(rs.getTimestamp("created_at")).thenReturn(
+            java.sql.Timestamp.valueOf("2026-11-01 10:00:00"));
+
+        var result = mockMvc.perform(get("/debug/monitor/qa-export").param("keyword", "晴朗"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("X-Export-Turns", "1"))
+            .andReturn();
+        var csv = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(csv.contains("今天天气") && csv.contains("晴朗"), "回答命中的轮次必须整体导出");
+        assertTrue(!csv.contains("明天安排"), "未命中的轮次必须过滤");
+    }
+
+    /** CSV 转义：引号双写、含逗号/换行仍保持单元格完整（RFC4180） */
+    @Test
+    void qaExportShouldEscapeCsvCells() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, true, false);
+        when(rs.getLong("id")).thenReturn(1L, 2L);
+        when(rs.getString("business_sid")).thenReturn("s1");
+        when(rs.getString("user_id")).thenReturn("u1");
+        when(rs.getString("remark")).thenReturn("标题,带逗号");
+        when(rs.getString("role")).thenReturn("USER", "ASSISTANT");
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"q1\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"你好,\\\"世界\\\"\\n第二行\"}]}",
+            "{\"id\":\"a1\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"回答\"}]}");
+        when(rs.getTimestamp("created_at")).thenReturn(
+            java.sql.Timestamp.valueOf("2026-11-01 10:00:00"));
+
+        var result = mockMvc.perform(get("/debug/monitor/qa-export"))
+            .andExpect(status().isOk())
+            .andReturn();
+        var csv = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(csv.contains("\"标题,带逗号\""), "逗号必须在引号内");
+        assertTrue(csv.contains("\"\"世界\"\""), "内部引号必须双写");
+        assertTrue(csv.contains("第二行"), "单元格内换行必须保留");
+    }
+
+    /** 导出轮次上限：达到上限立即停止并置 truncated，前端据此提示缩小范围 */
+    @Test
+    void qaExportShouldCapTurnsAndReportTruncated() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        var nextCalls = new java.util.concurrent.atomic.AtomicInteger();
+        when(rs.next()).thenAnswer(inv -> nextCalls.incrementAndGet() <= 5001);
+        var idSeq = new java.util.concurrent.atomic.AtomicInteger();
+        when(rs.getLong("id")).thenAnswer(inv -> (long) idSeq.incrementAndGet());
+        when(rs.getString("business_sid")).thenReturn("s1");
+        when(rs.getString("user_id")).thenReturn("u1");
+        when(rs.getString("remark")).thenReturn("批量");
+        when(rs.getString("role")).thenReturn("USER");
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"q\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"问题\"}]}");
+        when(rs.getTimestamp("created_at")).thenReturn(
+            java.sql.Timestamp.valueOf("2026-11-01 10:00:00"));
+
+        mockMvc.perform(get("/debug/monitor/qa-export"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("X-Export-Truncated", "true"))
+            .andExpect(header().string("X-Export-Turns", "5000"));
+    }
+
+    @Test
+    void qaExportShouldReportErrorWhenDbFails() throws Exception {
+        when(dataSource.getConnection()).thenThrow(new RuntimeException("db down"));
+
+        mockMvc.perform(get("/debug/monitor/qa-export"))
+            .andExpect(status().isInternalServerError())
+            .andExpect(jsonPath("$.error").value("db down"));
+    }
+
     // ---------- user skills（L4 个人覆盖索引） ----------
     @Test
     void userSkillsShouldReturnUserIndex() throws Exception {
