@@ -2591,3 +2591,149 @@ test('DR10 多 text 块直返：SSE 块间换行分隔，与 /history 拼接逐�
   expectSequence(frames, ['TOOL_CALL_START', 'TOOL_RESULT_END', 'TEXT_BLOCK_START', 'TEXT_BLOCK_DELTA',
     'TEXT_BLOCK_END', 'TEXT_BLOCK_START', 'TEXT_BLOCK_DELTA', 'TEXT_BLOCK_END', 'AGENT_END']);
 });
+
+async function monitorSeededUser(label: string) {
+  const uid = `mo-${uniq()}`;
+  const sid = sessionIdFor(`${label}-${uniq()}`);
+  const mark = `mo-${uniq()}`;
+  const first = chat({ message: '[E2E:plain]', userId: uid, sessionId: sid });
+  await waitTerminal(first);
+  expect(first.terminal?.type, JSON.stringify(first.terminal)).toBe('done');
+  const second = chat({ message: `[E2E:tool:echo](${mark})`, userId: uid, sessionId: sid });
+  await waitTerminal(second);
+  expect(second.terminal?.type, JSON.stringify(second.terminal)).toBe('done');
+  expect(toolNames(second.frames)).toContain('echo');
+  const scope = new URLSearchParams({ userId: uid, from: '2000-01-01T00:00:00Z', to: '2099-12-31T23:59:59Z' });
+  return { uid, sid, mark, scope };
+}
+
+test('MO1 monitor 四端点真库冒烟：带 userId 范围的 EXISTS + COLLATE 槽位匹配不得 fail-soft', async ({ request }) => {
+  const { sid, mark, scope } = await monitorSeededUser('mo1');
+
+  const overview = await pollUntil(async () => {
+    const res = await request.get(`/debug/monitor/overview?${scope}`);
+    const body = await res.json() as Record<string, unknown>;
+    if (res.status() !== 200 || body.connected !== true) {
+      throw new Error(`overview fail-soft：HTTP ${res.status()} ${JSON.stringify(body)}`);
+    }
+    return body;
+  }, v => v.tool_calls === 1, 15_000);
+  expect(overview, 'SQL 异常时控制器回 connected:false + error，不得出现在正常路径').not.toHaveProperty('error');
+  expect(overview.total_sessions).toBe(1);
+  expect(overview.new_sessions).toBe(1);
+  expect(overview.total_users).toBe(1);
+
+  const allRes = await request.get('/debug/monitor/overview');
+  expect(allRes.status()).toBe(200);
+  const all = await allRes.json() as Record<string, unknown>;
+  expect(all.connected, JSON.stringify(all)).toBe(true);
+  expect(all).not.toHaveProperty('error');
+  expect(Number(all.total_sessions)).toBeGreaterThanOrEqual(1);
+  expect(Number(all.tool_calls)).toBeGreaterThanOrEqual(1);
+
+  const tools = await pollUntil(async () => {
+    const res = await request.get(`/debug/monitor/tools?${scope}`);
+    const body = await res.json() as Record<string, unknown>;
+    if (res.status() !== 200 || body.connected !== true) {
+      throw new Error(`tools fail-soft：HTTP ${res.status()} ${JSON.stringify(body)}`);
+    }
+    return body;
+  }, v => (v.recent as Array<Record<string, unknown>>).some(r => r.tool_name === 'echo' && r.result_state === 'success'), 15_000);
+  expect(tools, 'SQL 异常时控制器回 connected:false + error，不得出现在正常路径').not.toHaveProperty('error');
+  const echoRow = (tools.tools as Array<Record<string, unknown>>).find(t => t.tool_name === 'echo');
+  expect(echoRow, JSON.stringify(tools.tools)).toBeTruthy();
+  expect(echoRow!.calls).toBe(1);
+  expect(echoRow!.errors, '结果行落库后失败数才可信，故等 recent 带回终态再断言').toBe(0);
+
+  const sessionsRes = await request.get(`/debug/monitor/sessions?${scope}`);
+  expect(sessionsRes.status()).toBe(200);
+  const sessions = await sessionsRes.json() as Record<string, unknown>;
+  expect(sessions, 'SQL 异常时响应带 error 键（无 connected）').not.toHaveProperty('error');
+  expect(sessions.total).toBe(1);
+  const sessionRows = sessions.sessions as Array<Record<string, unknown>>;
+  expect(sessionRows).toHaveLength(1);
+  expect(sessionRows[0].session_id).toBe(sid);
+  expect(sessionRows[0].turn_count).toBe(2);
+
+  const messagesRes = await request.get(`/debug/monitor/messages?${scope}`);
+  expect(messagesRes.status()).toBe(200);
+  const messages = await messagesRes.json() as Record<string, unknown>;
+  expect(messages, 'SQL 异常时响应带 error 键（无 connected）').not.toHaveProperty('error');
+  const messageRows = messages.messages as Array<Record<string, unknown>>;
+  expect(Number(messages.total)).toBeGreaterThanOrEqual(2);
+  expect(messageRows.map(r => r.session_id)).toEqual(messageRows.map(() => sid));
+  const userRows = messageRows.filter(r => r.role === 'user');
+  expect(userRows.map(r => String(r.content)), '按 id 倒序：工具轮提问在前、首轮提问在后')
+    .toEqual([expect.stringContaining(mark), expect.stringContaining('[E2E:plain]')]);
+});
+
+test('MO2 qa-export CSV 契约：BOM + 固定表头 + 轮次响应头 + 归属用户首列', async ({ request }) => {
+  const { uid, sid, mark, scope } = await monitorSeededUser('mo2');
+
+  const res = await request.get(`/debug/monitor/qa-export?${scope}`);
+  expect(res.status()).toBe(200);
+  expect(res.headers()['content-type']).toContain('text/csv');
+  expect(res.headers()['content-disposition']).toContain('monitor-qa-');
+  expect(res.headers()['x-export-turns']).toBe('2');
+  expect(res.headers()['x-export-truncated']).toBe('false');
+
+  const body = await res.body();
+  expect([...body.subarray(0, 3)], 'CSV 须带 UTF-8 BOM（Excel 直接打开）').toEqual([0xEF, 0xBB, 0xBF]);
+  const parseRow = (row: string) => {
+    const cells: string[] = [];
+    const re = /"((?:""|[^"])*)"(?:,|$)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(row))) cells.push(m[1].replace(/""/g, '"'));
+    return cells;
+  };
+  const [header, ...data] = body.toString('utf8').replace(/^\uFEFF/, '').split('\r\n').filter(Boolean).map(parseRow);
+  expect(header).toEqual(['用户', '会话ID', '会话标题', '提问时间', '用户提问', '回答时间', '助手回答', 'trace_id']);
+  expect(data.map(r => r[0]), '首列为提问归属用户').toEqual([uid, uid]);
+  expect(data.map(r => r[1])).toEqual([sid, sid]);
+  expect(data[0][4]).toContain('[E2E:plain]');
+  expect(data[0][6]).toContain('端到端链路畅通');
+  expect(data[1][4]).toContain(mark);
+  expect(data[1][6], '工具轮的回答取收尾文本').toContain('echo');
+});
+
+test('SP1 阶段进度兜底帧序 + 回放 + 历史', async () => {
+  const sid = sessionIdFor(`sp1-${uniq()}`);
+  const stream = chat({ message: `[E2E:tool:echo](sp1-${uniq()})`, userId: U, sessionId: sid });
+  await waitTerminal(stream);
+  expect(stream.terminal?.type).toBe('done');
+  const types = stream.frames.map(f => f.type);
+  const stages = stream.frames.filter(f => f.type === 'stage_progress');
+  const summary = stream.frames.find(f => f.type === 'turn_progress_summary');
+  expect(stages, `帧序：${types.join(',')}`).toHaveLength(1);
+  expect(stages[0].stageIndex).toBe(1);
+  expect(stages[0].text).toBe('正在执行相关工具操作');
+  const stageIdx = stream.frames.indexOf(stages[0]);
+  expect(types.indexOf('MODEL_CALL_END')).toBeGreaterThanOrEqual(0);
+  expect(stageIdx).toBeLessThan(types.indexOf('MODEL_CALL_END'));
+  expect(summary, `帧序：${types.join(',')}`).toBeTruthy();
+  expect(summary!.stageCount).toBe(1);
+  expect(summary!.summary).toBe('已执行相关工具操作');
+  const summaryIdx = stream.frames.indexOf(summary!);
+  expect(summaryIdx).toBeGreaterThan(stageIdx);
+  expect(types.indexOf('AGENT_END')).toBeGreaterThanOrEqual(0);
+  expect(summaryIdx).toBeLessThan(types.indexOf('AGENT_END'));
+  expect(textOf(stream.frames), '兜底阶段文案不得以 <stage> 标签泄漏到正文').not.toContain('<stage>');
+  expect(stages[0].session_id, '合成帧顶层须带 session_id').toBe(sid);
+
+  const replay = subscribe(sid, 0, BASE, undefined, U);
+  await waitTerminal(replay);
+  const rStage = replay.frames.findIndex(f => f.type === 'stage_progress' && f.text === '正在执行相关工具操作');
+  const rSummary = replay.frames.findIndex(f => f.type === 'turn_progress_summary' && f.summary === '已执行相关工具操作');
+  const rEnd = replay.frames.findIndex(f => f.type === 'AGENT_END');
+  expect(rStage, `回放帧序：${replay.frames.map(f => f.type).join(',')}`).toBeGreaterThanOrEqual(0);
+  expect(rSummary).toBeGreaterThan(rStage);
+  expect(rEnd).toBeGreaterThan(rSummary);
+
+  const h = await history(sid, BASE, U);
+  expect(h._http === undefined || h._http === 200, JSON.stringify(h)).toBe(true);
+  const msgs = h.messages as Array<Record<string, unknown>>;
+  const toolMsg = msgs.find(m => ((m.tool_calls ?? []) as Array<Record<string, unknown>>).some(t => t.name === 'echo'));
+  expect(toolMsg, JSON.stringify(msgs)).toBeTruthy();
+  expect(toolMsg!.stages).toEqual(['正在执行相关工具操作']);
+  expect(toolMsg, '兜底场景模型未输出 <summary>，history 不得凭空造 turn_summary').not.toHaveProperty('turn_summary');
+});

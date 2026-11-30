@@ -17,4 +17,8 @@ export const SEL = {
   mcpAppContainer: '.mcp-apps-container',
   mcpAppIframe: '.mcp-apps-iframe',
   chatInner: '#chatInner',
+  stageTimeline: '[data-testid="stage-timeline"]',
+  stageStep: '[data-testid="stage-step"]',
+  stageTimelineToggle: '[data-testid="stage-timeline-toggle"]',
+  stageTimelineSteps: '[data-testid="stage-timeline-steps"]',
 };

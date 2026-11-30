@@ -2157,4 +2157,35 @@ class ChatStreamControllerTest {
 
         verify(store, never()).archiveBatch(anyString(), anyList());
     }
+
+    @Test
+    void stageProgressSwitchGatesTagStrippingAndSyntheticFrames() {
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just(
+                (AgentEvent) new TextBlockDeltaEvent("reply-x", "block-x", "<stage>x</stage>"),
+                (AgentEvent) new AgentEndEvent("reply-x")));
+
+        var enabledId = "test-stage-progress-on";
+        when(turnLeaseStore.tryAcquire(enabledId)).thenReturn("tok-sp-on");
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "stageProgressConfig",
+            new io.agentmanager.framework.config.StageProgressConfig(true));
+        var enabled = collect(enabledId, "hello", "alice");
+        assertTrue(enabled.stream().filter(f -> f != null).noneMatch(f -> f.contains("<stage>")),
+            "启用阶段进度时 <stage> 标签不得进入任何帧: " + enabled);
+        assertTrue(enabled.stream().anyMatch(f -> f != null && f.contains("\"type\":\"stage_progress\"")
+                && f.contains("\"text\":\"x\"")), "启用时应合成阶段帧: " + enabled);
+        assertTrue(enabled.stream().anyMatch(f -> f != null && f.contains("\"type\":\"turn_progress_summary\"")),
+            "启用时应合成总结帧: " + enabled);
+
+        var disabledId = "test-stage-progress-off";
+        when(turnLeaseStore.tryAcquire(disabledId)).thenReturn("tok-sp-off");
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "stageProgressConfig",
+            new io.agentmanager.framework.config.StageProgressConfig(false));
+        var disabled = collect(disabledId, "hello", "alice");
+        assertTrue(disabled.stream().anyMatch(f -> f != null && f.contains("\"delta\":\"<stage>x</stage>\"")),
+            "关闭阶段进度后 <stage> 标签必须原样下发: " + disabled);
+        assertTrue(disabled.stream().filter(f -> f != null)
+                .noneMatch(f -> f.contains("stage_progress") || f.contains("turn_progress_summary")),
+            "关闭阶段进度后不得合成阶段/总结帧: " + disabled);
+    }
 }

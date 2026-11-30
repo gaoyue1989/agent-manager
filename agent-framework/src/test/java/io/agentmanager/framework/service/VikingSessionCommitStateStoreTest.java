@@ -416,4 +416,22 @@ class VikingSessionCommitStateStoreTest {
         s.close();
         assertEquals(1, calls.get());
     }
+
+    @Test
+    void stageTagsArchivedRawWhenDisabledAndStrippedWhenEnabled() {
+        var disabled = new VikingSessionCommitStateStore(delegate, client, sessionUserStore, false);
+        disabled.save("u-1", "s-1", SessionMessageArchiveStateStore.AGENT_STATE_KEY,
+            stateWith(List.of(msg("m1", MsgRole.ASSISTANT, "<stage>部署阶段</stage>正文"))));
+        verify(client, timeout(2000)).appendSessionMessage("u-1", "u-1:s-1", "assistant",
+            "<stage>部署阶段</stage>正文");
+
+        var enabled = store();
+        enabled.save("u-1", "s-2", SessionMessageArchiveStateStore.AGENT_STATE_KEY,
+            stateWith(List.of(msg("m2", MsgRole.ASSISTANT, "<stage>部署阶段</stage>正文"))));
+        verify(client, timeout(2000)).appendSessionMessage("u-1", "u-1:s-2", "assistant", "正文");
+        verify(client, never()).appendSessionMessage("u-1", "u-1:s-2", "assistant",
+            "<stage>部署阶段</stage>正文");
+        disabled.close();
+        enabled.close();
+    }
 }
