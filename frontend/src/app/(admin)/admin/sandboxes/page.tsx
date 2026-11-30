@@ -7,6 +7,7 @@
 //     技能同步三键/容量四值；平台侧只记录模板参数，运行状态以 opensandbox 为真相）
 //   - 沙箱表格：id / state / 服务 / session / expiresAt 倒计时 / createdAt / 销毁（确认对话）
 //   - 5s 轮询 + 手动刷新；错误引导：未配置 503 → /settings、配置错误 502、429/5xx 透传
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api, type SandboxListPage, type SandboxPool, type SandboxPoolConfig, type SandboxPoolTemplateInput,
@@ -432,7 +433,7 @@ export default function AdminSandboxesPage() {
                 <td className="p-2.5">{sb.metadata?.service ?? "—"}</td>
                 <td className="p-2.5 font-mono text-[12px]">{sb.metadata?.session_id ?? "—"}</td>
                 <td className="p-2.5 text-[12px]" title={sb.expiresAt ?? ""}>{countdown(sb.expiresAt)}</td>
-                <td className="p-2.5 text-[12px] text-gray-500">{sb.createdAt?.replace("T", " ").slice(0, 19) ?? "—"}</td>
+                <td className="p-2.5 text-[12px] text-gray-500">{formatDateTime(sb.createdAt, "—")}</td>
                 <td className="p-2.5 text-right">
                   <button onClick={() => destroySandbox(sb)} data-testid={`sandbox-destroy-${sb.id}`} disabled={busy}
                     className="rounded border border-red-200 px-2 py-0.5 text-[12px] text-red-600 hover:bg-red-50 disabled:opacity-50">

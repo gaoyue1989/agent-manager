@@ -2,6 +2,7 @@
 // 用户侧 · 沙箱实例（sandbox-pool-opensandbox-design §6.2）：本工作空间各服务在
 // opensandbox 的沙箱实例只读视图（backend 按 metadata.service ∈ ws 服务集合过滤，§5.3）。
 // 不提供任何操作（用户侧只读，治理动作走运维侧 /admin/sandboxes 与资源自身生命周期）。
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import { api, type SandboxInstance } from "@/lib/api";
 import { countdown } from "@/lib/sandbox-quota";
@@ -61,7 +62,7 @@ export default function SandboxInstancesPage() {
                 <td className="p-2.5">{it.service ?? "—"}</td>
                 <td className="p-2.5 font-mono text-[12px]">{it.sessionId ?? "—"}</td>
                 <td className="p-2.5 text-[12px]" title={it.expiresAt ?? ""}>{countdown(it.expiresAt)}</td>
-                <td className="p-2.5 text-[12px] text-gray-500">{it.createdAt?.replace("T", " ").slice(0, 19) ?? "—"}</td>
+                <td className="p-2.5 text-[12px] text-gray-500">{formatDateTime(it.createdAt, "—")}</td>
               </tr>
             ))}
             {rows.length === 0 && (

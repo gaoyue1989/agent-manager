@@ -130,7 +130,7 @@ class ThreadControllerTest {
         assertEquals("chat1", result.get(0).get("title"));
         assertEquals("", result.get(0).get("model"));
         // Timestamp.toString() 按 JVM 默认时区格式化，期望值同步计算，避免 CI（UTC）与本地（+08）断言漂移
-        assertEquals(new Timestamp(2000).toString(), result.get(0).get("updated_at"));
+        assertEquals(io.agentmanager.framework.util.TimeDisplay.format(new Timestamp(2000)), result.get(0).get("updated_at"));
         // agent_state no record -> updated_at should be empty string
         assertEquals("", result.get(1).get("updated_at"));
     }
@@ -207,7 +207,7 @@ class ThreadControllerTest {
         var result = controller.getThread("acme__s1", "alice").getBody();
         assertEquals("acme__s1", result.get("session_id"));
         assertEquals("alice", result.get("user_id"));
-        assertEquals(new Timestamp(3000).toString(), result.get("updated_at"));
+        assertEquals(io.agentmanager.framework.util.TimeDisplay.format(new Timestamp(3000)), result.get("updated_at"));
         assertNotNull(result.get("messages"));
     }
 

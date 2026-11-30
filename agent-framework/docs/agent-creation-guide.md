@@ -132,7 +132,7 @@ docker run -d --name agent-framework -p 8100:8100 \
   -e LLM_BASE_URL=https://your-llm-endpoint/v1 \
   -e AGENT_CONFIG_DIR=/config \
   -e AGENT_REDIS_URL=redis://host.docker.internal:6379 \
-  -e CHECKPOINT_JDBC_URL='jdbc:mysql://host.docker.internal:3307/agent_manager_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC' \
+  -e CHECKPOINT_JDBC_URL='jdbc:mysql://host.docker.internal:3307/agent_manager_test?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true' \
   -e CHECKPOINT_USERNAME=agent_manager -e CHECKPOINT_PASSWORD='Agent@Manager2026' \
   -v /tmp/weather-agent:/config \
   agent-framework:latest
@@ -653,7 +653,7 @@ curl -X POST $BASE/services -H 'Content-Type: application/json' -d '{
     "LLM_MODEL_ID": "your-model-id",
     "LLM_BASE_URL": "https://your-endpoint/v1",
     "AGENT_REDIS_URL": "redis://oaf-redis.agent-platform.svc.cluster.local:6379",
-    "CHECKPOINT_JDBC_URL": "jdbc:mysql://oaf-mysql.agent-platform.svc.cluster.local:3306/oaf_checkpoint?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC",
+    "CHECKPOINT_JDBC_URL": "jdbc:mysql://oaf-mysql.agent-platform.svc.cluster.local:3306/oaf_checkpoint?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true",
     "CHECKPOINT_USERNAME": "oaf",
     "CHECKPOINT_PASSWORD": "OafPlatform2026"
   }}'

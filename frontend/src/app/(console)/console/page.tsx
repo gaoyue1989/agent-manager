@@ -1,5 +1,6 @@
 "use client";
 // 用户侧 · 概览（demo c/overview）：统计卡 + 最近发布时间线 + 快捷入口（数据来自 console summary）。
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { api, type ConsoleSummary } from "@/lib/api";
@@ -39,7 +40,7 @@ export default function ConsoleOverviewPage() {
                 <span className={`absolute -left-[3.5px] top-1.5 size-1.5 rounded-full ${["running", "deploying", "created"].includes(e.toStatus) ? "bg-emerald-500" : e.toStatus === "stopped" ? "bg-gray-300" : "bg-red-500"}`} />
                 <Link href={`/console/agents/${e.serviceId}`} className="text-[13px] font-medium text-blue-600 hover:underline">{e.displayName}</Link>
                 <span className="ml-2"><Badge status={e.toStatus} /></span>
-                <small className="block text-[11px] text-gray-400">{e.reason} · {new Date(e.createdAt).toLocaleString("zh-CN", { hour12: false })}</small>
+                <small className="block text-[11px] text-gray-400">{e.reason} · {formatDateTime(e.createdAt)}</small>
               </li>
             ))}
             {(sum?.recentEvents ?? []).length === 0 && <p className="text-sm text-gray-400">暂无发布记录</p>}

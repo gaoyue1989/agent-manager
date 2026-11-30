@@ -41,6 +41,7 @@ import io.agentmanager.framework.service.SessionMessageStore;
 import io.agentmanager.framework.service.SkillCatalogService;
 import io.agentmanager.framework.service.StateDataParser;
 import io.agentmanager.framework.service.UserSkillService;
+import io.agentmanager.framework.util.TimeDisplay;
 
 /**
  * 调试数据端点：为 /debug 调试页面提供配置、数据库、Thread、记忆、工作区、日志等信息。
@@ -403,8 +404,7 @@ public class DebugApiController {
                     m.put("tool_name", rs.getString("tool_name"));
                     m.put("calls", rs.getLong("calls"));
                     m.put("errors", errors.getOrDefault(rs.getString("tool_name"), 0L));
-                    m.put("last_call", rs.getTimestamp("last_call") != null
-                        ? rs.getTimestamp("last_call").toString() : null);
+                    m.put("last_call", TimeDisplay.formatOrNull(rs.getTimestamp("last_call")));
                     tools.add(m);
                 }
             }
@@ -435,8 +435,7 @@ public class DebugApiController {
                 try (var rs = ps.executeQuery()) {
                     while (rs.next()) {
                         var m = new LinkedHashMap<String, Object>();
-                        m.put("created_at", rs.getTimestamp("created_at") != null
-                            ? rs.getTimestamp("created_at").toString() : null);
+                        m.put("created_at", TimeDisplay.formatOrNull(rs.getTimestamp("created_at")));
                         m.put("tool_name", rs.getString("tool_name"));
                         m.put("session_id", rs.getString("session_id"));
                         m.put("tool_call_id", rs.getString("tool_call_id"));
@@ -510,11 +509,11 @@ public class DebugApiController {
             }
             if (from != null && !from.isBlank()) {
                 sql.append("AND su.updated_at >= ? ");
-                params.add(from.trim());
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(from, false));
             }
             if (to != null && !to.isBlank()) {
                 sql.append("AND su.updated_at <= ? ");
-                params.add(to.trim());
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(to, true));
             }
             sql.append("GROUP BY su.session_id, su.user_id, su.remark, su.model, su.created_at, su.updated_at ");
             sql.append("ORDER BY GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) DESC ");
@@ -543,9 +542,9 @@ public class DebugApiController {
                         m.put("title", remark != null ? remark : "");
                         var model = rs.getString("model");
                         m.put("model", model != null ? model : "");
-                        m.put("created_at", createdAt != null ? createdAt.toString() : "");
-                        m.put("updated_at", updatedAt != null ? updatedAt.toString()
-                            : (createdAt != null ? createdAt.toString() : ""));
+                        m.put("created_at", TimeDisplay.format(createdAt));
+                        m.put("updated_at", updatedAt != null ? TimeDisplay.format(updatedAt)
+                            : TimeDisplay.format(createdAt));
                         m.put("message_count", problems.messageCounts().getOrDefault(sid, 0L));
                         m.put("turn_count", problems.turnCounts().getOrDefault(sid, 0L));
                         m.put("error_count", errorCount);
@@ -627,11 +626,11 @@ public class DebugApiController {
             }
             if (from != null && !from.isBlank()) {
                 sql.append("AND sm.created_at >= ? ");
-                params.add(from.trim());
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(from, false));
             }
             if (to != null && !to.isBlank()) {
                 sql.append("AND sm.created_at <= ? ");
-                params.add(to.trim());
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(to, true));
             }
             if (kw != null) {
                 // 正文在 JSON 中可能被转义（引号/反斜杠）：原样与 JSON 转义两种形态都粗筛，
@@ -701,7 +700,7 @@ public class DebugApiController {
                         m.put("content_truncated", !snippet.equals(content));
                         m.put("content_length", content.length());
                         var createdAt = rs.getTimestamp("created_at");
-                        m.put("created_at", createdAt != null ? createdAt.toString() : "");
+                        m.put("created_at", TimeDisplay.format(createdAt));
                         m.put("msg_id", rs.getString("msg_id"));
                         var traceId = rs.getString("trace_id");
                         m.put("trace_id", traceId != null ? traceId : "");
@@ -747,13 +746,9 @@ public class DebugApiController {
             @RequestParam(value = "to", required = false) String to,
             @RequestParam(value = "keyword", required = false) String keyword) {
         var kw = keyword != null && !keyword.isBlank() ? keyword.trim() : null;
-        Long toMillis = null;
-        if (to != null && !to.isBlank()) {
-            try {
-                toMillis = java.sql.Timestamp.valueOf(to.trim()).getTime();
-            } catch (Exception e) {
-                log.warn("monitor qa export: invalid to={} — 忽略时间上界", to);
-            }
+        var toInstant = TimeDisplay.parseQueryBoundToInstant(to, true);
+        if (to != null && !to.isBlank() && toInstant == null) {
+            log.warn("monitor qa export: invalid to={} — 忽略时间上界", to);
         }
         var turns = new ArrayList<QaTurn>();
         boolean truncated = false;
@@ -773,7 +768,7 @@ public class DebugApiController {
             }
             if (from != null && !from.isBlank()) {
                 sql.append("AND sm.created_at >= ? ");
-                params.add(from.trim());
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(from, false));
             }
             sql.append("ORDER BY su.session_id, sm.id LIMIT ?");
             try (var ps = conn.prepareStatement(sql.toString())) {
@@ -839,7 +834,7 @@ public class DebugApiController {
                                 .parse(rawContent).cleanText();
                         }
                         var content = rawContent == null ? "" : rawContent.strip();
-                        var time = createdAt != null ? createdAt.toString() : "";
+                        var time = TimeDisplay.format(createdAt);
                         var trace = rs.getString("trace_id");
                         if ("USER".equals(role)) {
                             if (!flushQaTurn(turns, kw, groupUser, groupSid, groupTitle,
@@ -851,8 +846,8 @@ public class DebugApiController {
                             answer.setLength(0);
                             aTime = "";
                             aTrace = "";
-                            if (toMillis != null && createdAt != null
-                                    && createdAt.getTime() > toMillis) {
+                            if (toInstant != null && createdAt != null
+                                    && createdAt.toInstant().isAfter(toInstant)) {
                                 sessionDone = true;
                                 continue;
                             }
@@ -1120,16 +1115,16 @@ public class DebugApiController {
         }
     }
 
-    /** 追加时间窗条件（{@code column} 为完整列名，可带表别名） */
+    /** 追加时间窗条件（{@code column} 为完整列名，可带表别名）；时间界为展示时区本地时间，绑定前转 UTC */
     private static void appendTimeScope(StringBuilder sql, List<String> params,
             MonitorScope scope, String column) {
         if (scope.hasFrom()) {
             sql.append("AND ").append(column).append(" >= ? ");
-            params.add(scope.from().trim());
+            params.add(TimeDisplay.parseQueryBoundToUtcSql(scope.from(), false));
         }
         if (scope.hasTo()) {
             sql.append("AND ").append(column).append(" <= ? ");
-            params.add(scope.to().trim());
+            params.add(TimeDisplay.parseQueryBoundToUtcSql(scope.to(), true));
         }
     }
 

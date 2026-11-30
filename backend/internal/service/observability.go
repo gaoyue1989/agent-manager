@@ -522,8 +522,9 @@ func buildTrendBuckets(start time.Time, points int, step time.Duration,
 	callsAt := bucketValues(calls, start, step, points)
 	errsAt := bucketValues(errs, start, step, points)
 	out := make([]ToolCallTrendPoint, points)
+	dispZone := displayLocation()
 	for i := 0; i < points; i++ {
-		t := start.Add(time.Duration(i) * step).UTC()
+		t := start.Add(time.Duration(i) * step).In(dispZone)
 		out[i] = ToolCallTrendPoint{
 			Bucket:    t.Format("01-02 15:04"),
 			Timestamp: t.Format(time.RFC3339),
@@ -558,12 +559,20 @@ func emptyToolCallStats(rangeKey string, r toolCallRange) *ToolCallStatsView {
 	// 桶位对齐主路径（end=当下不 Truncate），标签口径一致
 	start := time.Now().UTC().Add(-time.Duration(r.Points-1) * r.Step)
 	v.Trend = make([]ToolCallTrendPoint, r.Points)
+	dispZone := displayLocation()
 	for i := range v.Trend {
-		t := start.Add(time.Duration(i) * r.Step).UTC()
+		t := start.Add(time.Duration(i) * r.Step).In(dispZone)
 		v.Trend[i] = ToolCallTrendPoint{Bucket: t.Format("01-02 15:04"), Timestamp: t.Format(time.RFC3339)}
 	}
 	v.ByTool = []ToolCallToolRow{}
 	v.ByService = []ToolCallServiceRow{}
 	v.Recent = []ToolCallRecent{}
 	return v
+}
+
+func displayLocation() *time.Location {
+	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
+		return loc
+	}
+	return time.FixedZone("CST", 8*3600)
 }

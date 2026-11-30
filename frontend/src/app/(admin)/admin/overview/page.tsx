@@ -1,5 +1,6 @@
 "use client";
 // 运维侧 · 平台概览（demo a/overview）：前端聚合 services/users/packages 三列表（M1 §3.1 采用前端聚合，不加端点）。
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { api, type PackageRec, type ServiceRec, type UserView } from "@/lib/api";
@@ -46,7 +47,7 @@ export default function AdminOverviewPage() {
                 <span className={`absolute -left-[3.5px] top-1.5 size-1.5 rounded-full ${s.status === "running" ? "bg-emerald-500" : s.status === "stopped" ? "bg-gray-300" : "bg-red-500"}`} />
                 <Link href={`/admin/services/${s.id}`} className="font-medium text-blue-600 hover:underline">{s.displayName}</Link>
                 <span className="ml-2"><Badge status={s.status} /></span>
-                <small className="block text-[11px] text-gray-400">{s.k8sName} · {new Date(s.createdAt).toLocaleString("zh-CN", { hour12: false })}</small>
+                <small className="block text-[11px] text-gray-400">{s.k8sName} · {formatDateTime(s.createdAt)}</small>
               </li>
             ))}
             {services.length === 0 && <p className="text-sm text-gray-400">暂无服务</p>}

@@ -1,5 +1,6 @@
 "use client";
 // 用户侧 · Agent 列表（demo c/agents）：统计卡 + 状态/关键字筛选 + 卡片网格。
+import { formatMonthDay } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { api, type AgentListItem } from "@/lib/api";
@@ -87,7 +88,7 @@ export default function AgentsPage() {
               </div>
               <div className="mt-auto flex items-center gap-1.5 border-t border-gray-100 pt-2">
                 <time className="mr-auto text-[11px] text-gray-400">
-                  {new Date(a.updatedAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}
+                  {formatMonthDay(a.updatedAt)}
                 </time>
                 {(a.status === "running" || a.status === "register_failed") && (
                   <Link href={`/console/agents/${a.id}?tab=debug`} data-testid={`agent-debug-${a.id}`}

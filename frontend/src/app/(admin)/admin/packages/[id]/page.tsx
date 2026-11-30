@@ -1,5 +1,6 @@
 "use client";
 // 配置包详情：文件树 + 内容预览（md 渲染/代码高亮/二进制下载）+ 版本历史 + 引用服务
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -163,7 +164,7 @@ export default function PackageDetailPage() {
                   <Link href={`/packages/${v.id}`} className="text-blue-600 hover:underline">v{v.version}</Link>
                 )}
                 <span className="text-xs text-gray-400">{v.refCount > 0 ? `被 ${v.refCount} 个服务引用` : "未被引用"}</span>
-                <span className="text-xs text-gray-400">{new Date(v.createdAt).toLocaleString()}</span>
+                <span className="text-xs text-gray-400">{formatDateTime(v.createdAt)}</span>
               </li>
             ))}
           </ul>
