@@ -26,6 +26,7 @@ import io.agentmanager.framework.service.SessionContextStore.RemoveOutcome;
 import io.agentmanager.framework.service.SessionContextStore.UpsertOutcome;
 import io.agentmanager.framework.service.SessionUserStore;
 import io.agentmanager.framework.util.PathSafe;
+import io.agentmanager.framework.util.TimeDisplay;
 
 @RestController
 @RequestMapping("/threads")
@@ -109,8 +110,8 @@ public class SessionContextController {
             item.put("key", entry.key());
             item.put("title", entry.title());
             item.put("contentChars", entry.contentChars());
-            item.put("createdAt", entry.createdAt().toString());
-            item.put("updatedAt", entry.updatedAt().toString());
+            item.put("createdAt", TimeDisplay.formatUtcLocalDateTime(entry.createdAt()));
+            item.put("updatedAt", TimeDisplay.formatUtcLocalDateTime(entry.updatedAt()));
             if (includeContent) {
                 item.put("content", entry.content());
             }

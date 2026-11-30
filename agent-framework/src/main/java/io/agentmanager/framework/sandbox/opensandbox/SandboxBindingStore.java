@@ -305,7 +305,7 @@ public class SandboxBindingStore {
                 }
                 try (PreparedStatement ps = conn.prepareStatement(
                         "UPDATE sandbox_user SET binding_count = "
-                            + "(SELECT COUNT(*) FROM sandbox_binding WHERE user_key = ?) "
+                            + "(SELECT COUNT(*) FROM sandbox_binding WHERE user_key = ? AND expires_at >= NOW(3)) "
                             + "WHERE user_key = ?")) {
                     ps.setString(1, userKey);
                     ps.setString(2, userKey);

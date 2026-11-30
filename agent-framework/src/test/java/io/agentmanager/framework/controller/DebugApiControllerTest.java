@@ -304,9 +304,9 @@ class DebugApiControllerTest {
     void monitorOverviewShouldAggregateStats() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var stmt1 = mock(Statement.class);
+        var stmt1 = mock(PreparedStatement.class);
         var rs1 = mock(ResultSet.class);
-        var stmt2 = mock(Statement.class);
+        var stmt2 = mock(PreparedStatement.class);
         var rs2 = mock(ResultSet.class);
         var knownStmt = mock(Statement.class);
         var knownRs = mock(ResultSet.class);
@@ -317,12 +317,12 @@ class DebugApiControllerTest {
         var psToday = mock(PreparedStatement.class);
         var todayRs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(stmt1, stmt2, knownStmt, aggStmt);
-        when(stmt1.executeQuery(anyString())).thenReturn(rs1);
-        when(stmt2.executeQuery(anyString())).thenReturn(rs2);
+        when(conn.createStatement()).thenReturn(knownStmt, aggStmt);
+        when(stmt1.executeQuery()).thenReturn(rs1);
+        when(stmt2.executeQuery()).thenReturn(rs2);
         when(knownStmt.executeQuery(anyString())).thenReturn(knownRs);
         when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psToday, psPending);
+        when(conn.prepareStatement(anyString())).thenReturn(stmt1, stmt2, psToday, psPending);
         when(psToday.executeQuery()).thenReturn(todayRs);
         when(todayRs.next()).thenReturn(true, false);
         when(todayRs.getLong(1)).thenReturn(5L);
@@ -368,9 +368,9 @@ class DebugApiControllerTest {
     void monitorOverviewShouldIgnoreUnknownSlot() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var statsStmt = mock(Statement.class);
+        var statsStmt = mock(PreparedStatement.class);
         var statsRs = mock(ResultSet.class);
-        var roleStmt = mock(Statement.class);
+        var roleStmt = mock(PreparedStatement.class);
         var roleRs = mock(ResultSet.class);
         var knownStmt = mock(Statement.class);
         var knownRs = mock(ResultSet.class);
@@ -381,12 +381,12 @@ class DebugApiControllerTest {
         var psToday = mock(PreparedStatement.class);
         var todayRs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(statsStmt, roleStmt, knownStmt, aggStmt);
-        when(statsStmt.executeQuery(anyString())).thenReturn(statsRs);
-        when(roleStmt.executeQuery(anyString())).thenReturn(roleRs);
+        when(conn.createStatement()).thenReturn(knownStmt, aggStmt);
+        when(statsStmt.executeQuery()).thenReturn(statsRs);
+        when(roleStmt.executeQuery()).thenReturn(roleRs);
         when(knownStmt.executeQuery(anyString())).thenReturn(knownRs);
         when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psToday, psPending);
+        when(conn.prepareStatement(anyString())).thenReturn(statsStmt, roleStmt, psToday, psPending);
         when(psToday.executeQuery()).thenReturn(todayRs);
         when(todayRs.next()).thenReturn(false);
         when(psPending.executeQuery()).thenReturn(pendingRs);
@@ -411,15 +411,15 @@ class DebugApiControllerTest {
         var conn = mock(Connection.class);
         var errStmt = mock(Statement.class);
         var errRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var aggStmt = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psRecent = mock(PreparedStatement.class);
         var recentRs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(errStmt, aggStmt);
+        when(conn.createStatement()).thenReturn(errStmt);
         when(errStmt.executeQuery(anyString())).thenReturn(errRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psRecent);
+        when(aggStmt.executeQuery()).thenReturn(aggRs);
+        when(conn.prepareStatement(anyString())).thenReturn(aggStmt, psRecent, aggStmt, psRecent);
         when(psRecent.executeQuery()).thenReturn(recentRs);
 
         // 失败聚合：get_weather 1 次失败；聚合：get_weather 12 次（今日 3，最近 10:00）
@@ -468,15 +468,15 @@ class DebugApiControllerTest {
         var conn = mock(Connection.class);
         var errStmt = mock(Statement.class);
         var errRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var aggStmt = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psRecent = mock(PreparedStatement.class);
         var recentRs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(errStmt, aggStmt);
+        when(conn.createStatement()).thenReturn(errStmt);
         when(errStmt.executeQuery(anyString())).thenReturn(errRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psRecent);
+        when(aggStmt.executeQuery()).thenReturn(aggRs);
+        when(conn.prepareStatement(anyString())).thenReturn(aggStmt, psRecent);
         when(psRecent.executeQuery()).thenReturn(recentRs);
         when(errRs.next()).thenReturn(false);
         when(aggRs.next()).thenReturn(false);
@@ -487,11 +487,12 @@ class DebugApiControllerTest {
 
         org.mockito.ArgumentCaptor<String> sql =
             org.mockito.ArgumentCaptor.forClass(String.class);
-        verify(conn).prepareStatement(sql.capture());
-        assertTrue(sql.getValue().contains("e2.session_id = s.session_id"),
-            "END 行匹配必须限定同会话: " + sql.getValue());
-        assertTrue(sql.getValue().contains("e2.created_at >= s.created_at"),
-            "END 行匹配必须限定 START 之后（同会话短 id 跨轮复用取最早 END）: " + sql.getValue());
+        verify(conn, org.mockito.Mockito.times(2)).prepareStatement(sql.capture());
+        String recentSql = sql.getAllValues().get(1);
+        assertTrue(recentSql.contains("e2.session_id = s.session_id"),
+            "END 行匹配必须限定同会话: " + recentSql);
+        assertTrue(recentSql.contains("e2.created_at >= s.created_at"),
+            "END 行匹配必须限定 START 之后（同会话短 id 跨轮复用取最早 END）: " + recentSql);
     }
 
     @Test
