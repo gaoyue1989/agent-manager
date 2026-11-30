@@ -36,6 +36,7 @@ import io.agentmanager.framework.service.SessionMessageStore;
 import io.agentmanager.framework.service.SkillCatalogService;
 import io.agentmanager.framework.service.StateDataParser;
 import io.agentmanager.framework.service.UserSkillService;
+import io.agentmanager.framework.util.TimeDisplay;
 
 /**
  * 调试数据端点：为 /debug 调试页面提供配置、数据库、Thread、记忆、工作区、日志等信息。
@@ -229,28 +230,33 @@ public class DebugApiController {
     @GetMapping("/monitor/overview")
     public Map<String, Object> monitorOverview() {
         var result = new LinkedHashMap<String, Object>();
+        var todayStartUtc = TimeDisplay.startOfDisplayTodayUtcSql();
         try (var conn = dataSource.getConnection()) {
-            try (var stmt = conn.createStatement();
-                 var rs = stmt.executeQuery(
+            try (var stmt = conn.prepareStatement(
                      "SELECT COUNT(*) AS total_sessions, COUNT(DISTINCT user_id) AS total_users, "
-                         + "SUM(created_at >= CURDATE()) AS sessions_today, "
-                         + "SUM(updated_at >= CURDATE()) AS active_sessions_today "
+                         + "SUM(created_at >= ?) AS sessions_today, "
+                         + "SUM(updated_at >= ?) AS active_sessions_today "
                          + "FROM session_user")) {
-                if (rs.next()) {
-                    result.put("total_sessions", rs.getLong("total_sessions"));
-                    result.put("total_users", rs.getLong("total_users"));
-                    result.put("sessions_today", rs.getLong("sessions_today"));
-                    result.put("active_sessions_today", rs.getLong("active_sessions_today"));
+                stmt.setString(1, todayStartUtc);
+                stmt.setString(2, todayStartUtc);
+                try (var rs = stmt.executeQuery()) {
+                    if (rs.next()) {
+                        result.put("total_sessions", rs.getLong("total_sessions"));
+                        result.put("total_users", rs.getLong("total_users"));
+                        result.put("sessions_today", rs.getLong("sessions_today"));
+                        result.put("active_sessions_today", rs.getLong("active_sessions_today"));
+                    }
                 }
             }
             long turns = 0;
             long answers = 0;
             long totalMessages = 0;
             long messagesToday = 0;
-            try (var stmt = conn.createStatement();
-                 var rs = stmt.executeQuery(
-                     "SELECT role, COUNT(*) AS c, SUM(created_at >= CURDATE()) AS today "
+            try (var stmt = conn.prepareStatement(
+                     "SELECT role, COUNT(*) AS c, SUM(created_at >= ?) AS today "
                          + "FROM session_message GROUP BY role")) {
+                stmt.setString(1, todayStartUtc);
+                try (var rs = stmt.executeQuery()) {
                 while (rs.next()) {
                     var role = rs.getString("role");
                     var c = rs.getLong("c");
@@ -262,6 +268,7 @@ public class DebugApiController {
                     } else if ("ASSISTANT".equalsIgnoreCase(role)) {
                         answers += c;
                     }
+                }
                 }
             }
             result.put("total_messages", totalMessages);
@@ -286,7 +293,8 @@ public class DebugApiController {
     private long toolCallsToday(Connection conn) {
         try (var stmt = conn.prepareStatement(
                  "SELECT COUNT(*) FROM tool_audit_log "
-                     + "WHERE state = 'TOOL_CALL_START' AND created_at >= CURDATE()")) {
+                     + "WHERE state = 'TOOL_CALL_START' AND created_at >= ?")) {
+            stmt.setString(1, TimeDisplay.startOfDisplayTodayUtcSql());
             try (var rs = stmt.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0;
             }
@@ -329,20 +337,21 @@ public class DebugApiController {
                 }
             }
             var tools = new ArrayList<Map<String, Object>>();
-            try (var stmt = conn.createStatement();
-                 var rs = stmt.executeQuery(
-                     "SELECT tool_name, COUNT(*) AS calls, SUM(created_at >= CURDATE()) AS today, "
+            try (var stmt = conn.prepareStatement(
+                     "SELECT tool_name, COUNT(*) AS calls, SUM(created_at >= ?) AS today, "
                          + "MAX(created_at) AS last_call FROM tool_audit_log "
                          + "WHERE state = 'TOOL_CALL_START' GROUP BY tool_name ORDER BY calls DESC")) {
-                while (rs.next()) {
-                    var m = new LinkedHashMap<String, Object>();
-                    m.put("tool_name", rs.getString("tool_name"));
-                    m.put("calls", rs.getLong("calls"));
-                    m.put("errors", errors.getOrDefault(rs.getString("tool_name"), 0L));
-                    m.put("today", rs.getLong("today"));
-                    m.put("last_call", rs.getTimestamp("last_call") != null
-                        ? rs.getTimestamp("last_call").toString() : null);
-                    tools.add(m);
+                stmt.setString(1, TimeDisplay.startOfDisplayTodayUtcSql());
+                try (var rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        var m = new LinkedHashMap<String, Object>();
+                        m.put("tool_name", rs.getString("tool_name"));
+                        m.put("calls", rs.getLong("calls"));
+                        m.put("errors", errors.getOrDefault(rs.getString("tool_name"), 0L));
+                        m.put("today", rs.getLong("today"));
+                        m.put("last_call", TimeDisplay.formatOrNull(rs.getTimestamp("last_call")));
+                        tools.add(m);
+                    }
                 }
             }
             var recent = new ArrayList<Map<String, Object>>();
@@ -364,8 +373,7 @@ public class DebugApiController {
                 try (var rs = stmt.executeQuery()) {
                     while (rs.next()) {
                         var m = new LinkedHashMap<String, Object>();
-                        m.put("created_at", rs.getTimestamp("created_at") != null
-                            ? rs.getTimestamp("created_at").toString() : null);
+                        m.put("created_at", TimeDisplay.formatOrNull(rs.getTimestamp("created_at")));
                         m.put("tool_name", rs.getString("tool_name"));
                         m.put("session_id", rs.getString("session_id"));
                         m.put("tool_call_id", rs.getString("tool_call_id"));
@@ -439,11 +447,11 @@ public class DebugApiController {
             }
             if (from != null && !from.isBlank()) {
                 sql.append("AND su.updated_at >= ? ");
-                params.add(from.trim());
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(from, false));
             }
             if (to != null && !to.isBlank()) {
                 sql.append("AND su.updated_at <= ? ");
-                params.add(to.trim());
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(to, true));
             }
             sql.append("GROUP BY su.session_id, su.user_id, su.remark, su.model, su.created_at, su.updated_at ");
             sql.append("ORDER BY GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) DESC ");
@@ -472,9 +480,9 @@ public class DebugApiController {
                         m.put("title", remark != null ? remark : "");
                         var model = rs.getString("model");
                         m.put("model", model != null ? model : "");
-                        m.put("created_at", createdAt != null ? createdAt.toString() : "");
-                        m.put("updated_at", updatedAt != null ? updatedAt.toString()
-                            : (createdAt != null ? createdAt.toString() : ""));
+                        m.put("created_at", TimeDisplay.format(createdAt));
+                        m.put("updated_at", updatedAt != null ? TimeDisplay.format(updatedAt)
+                            : TimeDisplay.format(createdAt));
                         m.put("message_count", problems.messageCounts().getOrDefault(sid, 0L));
                         m.put("turn_count", problems.turnCounts().getOrDefault(sid, 0L));
                         m.put("error_count", errorCount);
@@ -556,11 +564,11 @@ public class DebugApiController {
             }
             if (from != null && !from.isBlank()) {
                 sql.append("AND sm.created_at >= ? ");
-                params.add(from.trim());
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(from, false));
             }
             if (to != null && !to.isBlank()) {
                 sql.append("AND sm.created_at <= ? ");
-                params.add(to.trim());
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(to, true));
             }
             if (kw != null) {
                 // 正文在 JSON 中可能被转义（引号/反斜杠）：原样与 JSON 转义两种形态都粗筛，
@@ -630,7 +638,7 @@ public class DebugApiController {
                         m.put("content_truncated", !snippet.equals(content));
                         m.put("content_length", content.length());
                         var createdAt = rs.getTimestamp("created_at");
-                        m.put("created_at", createdAt != null ? createdAt.toString() : "");
+                        m.put("created_at", TimeDisplay.format(createdAt));
                         m.put("msg_id", rs.getString("msg_id"));
                         var traceId = rs.getString("trace_id");
                         m.put("trace_id", traceId != null ? traceId : "");

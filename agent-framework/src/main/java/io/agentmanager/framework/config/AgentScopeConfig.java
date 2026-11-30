@@ -400,7 +400,11 @@ public class AgentScopeConfig {
         var cp = props.checkpoint();
         var pool = props.harness() != null ? props.harness() : AgentManagerProperties.HarnessConfig.defaults();
         var ds = new HikariDataSource();
-        ds.setJdbcUrl(cp.jdbcUrl());
+        var normalizedUrl = ensureUtcJdbcUrl(cp.jdbcUrl());
+        ds.setJdbcUrl(normalizedUrl);
+        if (normalizedUrl != null && normalizedUrl.startsWith("jdbc:mysql:")) {
+            ds.setConnectionInitSql("SET time_zone = '+00:00'");
+        }
         ds.setUsername(cp.username());
         ds.setPassword(cp.password());
         ds.setMaximumPoolSize(pool.dbPoolMaxSize());
@@ -409,6 +413,47 @@ public class AgentScopeConfig {
         ds.setIdleTimeout(pool.dbPoolIdleTimeoutMs());
         ds.setMaxLifetime(pool.dbPoolMaxLifetimeMs());
         return ds;
+    }
+
+    static String ensureUtcJdbcUrl(String jdbcUrl) {
+        if (jdbcUrl == null || !jdbcUrl.startsWith("jdbc:mysql:")) {
+            return jdbcUrl;
+        }
+        int q = jdbcUrl.indexOf('?');
+        String base = q >= 0 ? jdbcUrl.substring(0, q) : jdbcUrl;
+        String query = q >= 0 ? jdbcUrl.substring(q + 1) : "";
+        var params = new java.util.LinkedHashMap<String, String>();
+        if (!query.isBlank()) {
+            for (var part : query.split("&")) {
+                if (part.isBlank()) {
+                    continue;
+                }
+                int eq = part.indexOf('=');
+                String k = eq >= 0 ? part.substring(0, eq) : part;
+                String v = eq >= 0 ? part.substring(eq + 1) : "";
+                if ("serverTimezone".equalsIgnoreCase(k)
+                        || "connectionTimeZone".equalsIgnoreCase(k)
+                        || "forceConnectionTimeZoneToSession".equalsIgnoreCase(k)) {
+                    continue;
+                }
+                params.put(k, v);
+            }
+        }
+        params.put("connectionTimeZone", "UTC");
+        params.put("forceConnectionTimeZoneToSession", "true");
+        var sb = new StringBuilder(base).append('?');
+        boolean first = true;
+        for (var entry : params.entrySet()) {
+            if (!first) {
+                sb.append('&');
+            }
+            first = false;
+            sb.append(entry.getKey());
+            if (!entry.getValue().isEmpty()) {
+                sb.append('=').append(entry.getValue());
+            }
+        }
+        return sb.toString();
     }
 
     /**

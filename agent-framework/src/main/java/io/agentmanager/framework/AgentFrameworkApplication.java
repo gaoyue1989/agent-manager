@@ -22,6 +22,7 @@ import io.agentmanager.framework.config.VikingConfig;
 public class AgentFrameworkApplication {
 
     public static void main(String[] args) {
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"));
         SpringApplication.run(AgentFrameworkApplication.class, args);
     }
 }

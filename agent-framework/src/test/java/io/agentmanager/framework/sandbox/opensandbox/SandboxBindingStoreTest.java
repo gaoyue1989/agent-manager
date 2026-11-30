@@ -238,6 +238,7 @@ class SandboxBindingStoreTest {
         assertEquals("SELECT binding_count FROM sandbox_user WHERE user_key = ? FOR UPDATE", sqls.get(0));
         var recompute = sqls.get(1);
         assertTrue(recompute.contains("binding_count = (SELECT COUNT(*) FROM sandbox_binding")
+            && recompute.contains("expires_at >= NOW(3)")
             && recompute.contains("UPDATE sandbox_user"), "绝对覆写重算: " + recompute);
         verify(conn).commit();
     }
