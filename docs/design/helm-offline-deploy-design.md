@@ -79,7 +79,7 @@ charts/oaf-platform/
 | 后端 | `backend.serverPort`（8080，联动 Service targetPort）、`backend.replicas`（固定 1，见原则一）、`backend.authToken`、`backend.jwtSecret`、`backend.adminInitUser/adminInitPassword`、`backend.resources`、`backend.packageDownloadBase`、`backend.register.{timeoutSeconds,retry}`、`backend.kubeconfig.{mode,server,existingSecret,content}` | `authToken` 为空则关闭 Bearer 校验（**生产必填**，经 Secret 注入）；`jwtSecret`（控制台登录签发密钥，**渲染期必填**——空且未用 `backend.existingSecret` 直接失败；后端缺失启动 fail-fast，更换即全员重新登录）；`adminInitUser/adminInitPassword` = 首个 admin 种子（仅 users 表为空时生效，密码经 Secret 注入，**生产必须覆盖**）；`kubeconfig` 两模式（§6.2，**默认 synthesized 部署期合成**） |
 | 前端 | `frontend.env.{backendInternalUrl,agentInternalUrl,agentInternalUrlTemplate,publicApiUrl}` | `agentInternalUrl` 按 `releaseAgent.enabled` 渲染；`agentInternalUrlTemplate` 空 = 按 namespace 渲染 `oaf-{short}-svc` 模板（console 调试/会话数据面 `/agent/{short}` 反代）；`publicApiUrl` 默认空=同源（形态 B 必填）；**EVAL_COLLECTOR_* 已决议不纳入**（评测环境手工设置） |
 | 数据卷 | `persistence.existingClaim`、`persistence.mountPath`（`/data`） | **不创建**，见 §5.5 |
-| 外部 MySQL | `external.mysql.{host,port,database,username,password,params}` 或 `dsn` 直给 | 平台元数据库（`oaf_platform`）与业务 checkpoint 库（`oaf_checkpoint`）见 §5.1/§5.2 |
+| 外部 MySQL | `external.mysql.{host,port,database,username,password,params}` 或 `dsn` 直给 | 平台元数据库（`oaf_platform`）与业务 checkpoint 库（`oaf_checkpoint`）见 §5.1/§5.2。后端启动时经 `store.NormalizeMySQLDSN`（`backend/internal/store/db.go`）强制把 DSN 的 `parseTime`/`loc`/`time_zone` 规范化为 `True`/`UTC`/`'+00:00'`（`external.mysql.dsn` 直给同样被规范化），覆写 `params` 的时区键不改变存储口径；chart 缺省值仅为与之对齐 |
 | 外部 Redis | `external.redis.{url}`（业务侧默认值） | 平台自身不使用 Redis；仅用于种子与文档提示 |
 | 外部 OTel | `otel.{enabled,exporter,endpoint,headers,serviceName}` | 经业务 Deployment overlay 注入，见 §5.3 |
 | 业务 overlay | `business.deploymentOverlay.{patch,raw,existingConfigMap}`（三选一：结构化 SMP / 原文粘贴 / 运维自管 ConfigMap；**OTel 自动段已决议移除**，如需 OTel 经此手工注入）、`business.ingressOverlay.*`（同三选一，**仅 host 模式**） | router 模式配置 `ingressOverlay` → chart 渲染期 fail（后端 fail-fast）；enabled 但三来源全空 → 渲染期 fail |
@@ -107,7 +107,7 @@ images:
 persistence: { existingClaim: platform-data, mountPath: /data }
 external:
   mysql: { host: oaf-mysql.agent-platform.svc.cluster.local, port: 3306, database: oaf_platform,
-           username: oaf, password: "", params: "charset=utf8mb4&parseTime=True&loc=Local" }
+           username: oaf, password: "", params: "charset=utf8mb4&parseTime=True&loc=UTC&time_zone=%27%2B00%3A00%27" }
   redis: { url: "redis://oaf-redis.agent-platform.svc.cluster.local:6379" }
 # otel 组已决议移除（暂不考虑；如需可经 deploymentOverlay.extra 手工注入 OTEL_* env）
 business: { deploymentOverlay: { enabled: false, extra: "" } }

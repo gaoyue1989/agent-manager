@@ -1,6 +1,6 @@
 # 沙箱技能同步守护设计（skills-syncd + 镜像 entrypoint）- 261112
 
-> 状态：**设计定稿并已实施（PR-1~PR-4b 合入，2026-11-14；三轮架构评审意见已吸收，决议 A-1~D-11 见 §13；验收清单见 §10，执行状态已按证据回填于 §10.3，部署与回滚见 docs/deployment.md §五之二→4）；2026-11-24 起 token 门整体撤销——OpenSandbox 是外部服务，平台只经其 API 交互、不向其命名空间写任何对象（§9.1 补记）**
+> 状态：**设计定稿并已实施（PR-1~PR-4b 合入，2026-11-14；三轮架构评审意见已吸收，决议 A-1~D-11 见 §13；验收清单见 §10，执行状态已按证据回填于 §10.3，部署与回滚见 docs/deployment.md §五之二→4）；2026-11-24 起 token 门整体撤销——OpenSandbox 是外部服务，平台只经其 API 交互、不向其命名空间写任何对象（§9.1 补记）；2026-11-27 起判定降级默认转 Push-to-Store 降级库，见 §6.4 补记（2026-11-27）与 sandbox-skills-sync-fallback-design-261127.md**
 > 前置调研：本设计经与维护者多轮收敛（备选方案对比：对象存储挂载 / CSI / ZeroFS-NFS / execd 文件 API 推送 / 守护自拉），最终选定「沙箱内定时同步守护 + 镜像 entrypoint」形态。备选方案淘汰理由见 §12。
 
 ## 1. 背景与问题机制
@@ -121,7 +121,7 @@ skills-syncd/
 | `SKILLSYNC_LOG` | `stderr` | 日志输出目标；launcher 将守护 stderr 统一重定向至 `/var/log/skills-syncd.log`（唯一日志落点，自带上限截断，防长寿命 warm pod 涨盘，见 §5.1）；显式指定其他文件路径则守护直写该文件 |
 
 `SKILLSYNC_BASE_URL` 缺失 → 守护启动即退出（exit 0，日志说明），
-沙箱按无同步库运行（acquire 链路判定降级 = 本会话无包技能投放，PR-4b 前为回退现行为 tar 物化、已退役，见 §6.4）。
+沙箱按无同步库运行（acquire 链路判定降级 = 本会话无包技能投放，PR-4b 前为回退现行为 tar 物化、已退役，见 §6.4；PR #732 起默认转 push 降级库，见 §6.4 补记（2026-11-27））。
 
 ### 4.3 版本协商协议
 
@@ -386,8 +386,8 @@ workload ns 的 per-service Secret（池模板 secretKeyRef 引用），迫使 b
 
 **会话级二值判定**：首个触及 `.skills-cache` 的命令触发时（沿用现有 CAS 每 call 触发点）执行一次——
 `CURRENT` 可解析且 §7.2 版本硬校验通过 → **本会话软链模式**；任一不满足（含端点不可达）→
-**本会话无包技能投放**（PR-4b 前为整体走原 tar 物化，已退役）。判定结果按会话键记忆（与 session_user 规范键同源）：
-降级会话不中途翻转，恢复以会话为粒度（新会话重新判定）。**无逐技能混排、无并行第二状态机**。
+**本会话无包技能投放**（PR-4b 前为整体走原 tar 物化，已退役；PR #732 起默认转 push 降级库，见 §6.4 补记（2026-11-27））。判定结果按会话键记忆（与 session_user 规范键同源）：
+降级会话不中途翻转（PUSH→FARM 例外见 §6.4 补记），恢复以会话为粒度（新会话重新判定）。**无逐技能混排、无并行第二状态机**。
 
 **workspace 前提（D-2，代码核实）**：绑定模型 session→sandbox 并发 1:1（`sandbox_binding` 的
 uk_session 唯一键），但**沙箱跨会话顺序复用**（池回收再认领 / LRU 改绑，可写层含 `.skills-cache`
@@ -503,7 +503,7 @@ uk_session 唯一键），但**沙箱跨会话顺序复用**（池回收再认�
 > 补记（2026-11-14）：PR-4b（PR #339，2026-11-14 合入）起 tar 物化路径已退役——本节及 §4.2/§6.2/§7.1/§10.2
 > 所述「降级/关闭走原 tar 物化（现行为）」同步退役：`SANDBOX_SKILLS_SHARED_STORE` 为总闸
 > （空 = 包技能不投放，非回退旧投影），判定降级（store 缺失 / `CURRENT` 解析失败 / 版本硬校验不一致 /
-> 端点不可达）= 本会话无包技能投放（无逐技能混排、会话粒度记忆不变），agent-framework 回滚 =
+> 端点不可达）= 本会话无包技能投放（PR #732 起默认转 push 降级库，见 §6.4 补记（2026-11-27）；无逐技能混排、会话粒度记忆不变），agent-framework 回滚 =
 > 回滚整个 release（SkillsFarm.java:26-27/82、OpenSandbox.java:1392-1394；运维口径 docs/deployment.md §五之二）。
 
 > 补记（2026-11-22，issue #392）：`SANDBOX_SKILLS_SHARED_STORE` 框架缺省由空改为 `/skills-store`
@@ -516,8 +516,20 @@ uk_session 唯一键），但**沙箱跨会话顺序复用**（池回收再认�
 > 的投影 entry 早退门控（projectionSourceRoot，全仓唯一调用点即该门控）：`SANDBOX_PROJECTION_ENABLED=false`
 > 只停 AGENTS.md/skills/subagents/knowledge 投影，不再连带关闭农场——该门控防的是 PR-4b 前 tar 投放
 > 语义，farm manifest 制下已死。存量影响（投放结果不变、可观测性增强）：未配 syncd 的沙箱服务重启后
-> 农场自动尝试开启，每会话新增一条 `degraded_store_missing` WARN + `skills.farm.decision` 打点；
+> 农场自动尝试开启，每会话新增一条 `degraded_store_missing` WARN + `skills.farm.decision` 打点（PR #732 起默认转 push 降级库，见 §6.4 补记（2026-11-27））；
 > 经池 extraEnv 覆盖 `SKILLSYNC_STORE_DIR` 必须同值改服务 env 该键（运维口径 docs/deployment.md §五之二）。
+
+> 补记（2026-11-27，PR #732/#745/#763）：本节及 §4.2/§6.2/§7.1/§7.2/§10.2/§10.4 所述「判定失败 = 本会话无包技能投放」
+> 自 `SANDBOX_SKILLS_FALLBACK_MODE` 缺省 `push` 起不再成立——store 目录缺失 / store 存在但无 `CURRENT` / 版本硬校验不一致
+> （`SANDBOX_SKILLS_FALLBACK_ON_VERSION_MISMATCH` 缺省 true）三类默认转 Push-to-Store 降级库 `/tmp/.skills-store`
+> （服务端经 execd 通道流式推 bundle + 原子切 CURRENT，软链农场与 D-10/D-11 稳态短路原样复用），结果标签
+> `fallback_push_synced`（WARN，含 origin/version/bytes/costMs）/ `fallback_push_hit`（INFO，0 传输），包技能可用；
+> 非稳态重收敛探到主库恢复时 PUSH→FARM 会话内翻回。仍为无包技能投放：总闸空/off；本端端点不可用或 ERR-*
+> （`degraded_endpoint_down`，无源可推）；主库探针传输失败（`degraded_probe_failed`）；`FALLBACK_MODE=off`；
+> 版本不一致且 ON_VERSION_MISMATCH=false（`degraded_version_mismatch` + ERROR）；降级库目录非法/与主库碰撞或推送失败
+> （`degraded_fallback_failed`）、超限（`degraded_fallback_too_large`）、限流（`degraded_fallback_throttled`）。
+> 判定由二值改三态 FARM/PUSH/NONE；判定矩阵、配置、`result` 标签全集分别见 sandbox-skills-sync-fallback-design-261127.md
+> §5.2/§5.1/§5.5；一键回退 = `SANDBOX_SKILLS_FALLBACK_MODE=off`。
 
 ## 7. 版本与一致性语义
 
@@ -529,12 +541,12 @@ uk_session 唯一键），但**沙箱跨会话顺序复用**（池回收再认�
 - 与现行为对比：现 per-call 指纹在下一 call 换新版——本设计同为「切换即生效」语义，
   且单文件粒度更平滑（同会话内未重开的文件不受扰动）
 - **首认领竞态（G4，记录）**：warm pod 创建后首拉完成前若被认领，该会话按 §6.4 全量降级
-  （PR-4b 后 = 无包技能投放，非 ≈现状体验；无回退）；poolMin 预热在先 + 内网拉取秒级，现实风险低。若观测到高命中率，
+  （PR-4b 后 = 无包技能投放，非 ≈现状体验；无回退；PR #732 起默认转 push 降级库，见 §6.4 补记（2026-11-27））；poolMin 预热在先 + 内网拉取秒级，现实风险低。若观测到高命中率，
   可加 initContainer 首拉加速（与守护共存不冲突）
 - **发布窗口语义（F1）**：agent-framework 滚动发布期间多副本新旧指纹交替（svc 轮询可能命中不同副本），
   守护会反复拉取切换、acquire 硬校验可能持续失败。守护侧容忍策略：对「最近已见版本集（当前 + 上一版）」
   在 2×INTERVAL 内不触发重拉；硬校验以会话级回退吸收（判定失败 → 本会话降级），发布窗口内新会话
-  短暂无包技能投放属可接受行为。发布链路应错峰滚动（现有 rollout 语义）
+  短暂无包技能投放属可接受行为（PR #732 起默认转 push 降级库，见 §6.4 补记（2026-11-27））。发布链路应错峰滚动（现有 rollout 语义）
   > 补记（2026-11-22，issue #390）：「最近已见」的时间戳语义原实现为「拉取时刻」——稳态
   > 长驻留版本的 recent 停在首次拉取，滚发时命中旧副本会因窗口过期主动降级回旧版，且随后
   > 新版窗口内被跳过，形成最长 2×INTERVAL 的降级-锁死序列（PR-4b 起版本硬校验无回落，
@@ -554,18 +566,17 @@ uk_session 唯一键），但**沙箱跨会话顺序复用**（池回收再认�
 
 **硬校验（G1 防串服务）**：acquire 创建软链前，取端点版本指纹（可带 ≤INTERVAL 的短 TTL 缓存——
 只造成假阴性窗口内的多余降级，不造成污染）与 store `CURRENT` 版本比对——**不一致视同 store 不可用，
-本会话降级 + ERROR 日志**。同时拦截两类错误：共享池误配导致 store 内容属于别的服务（池名唯一性约束见
+本会话降级 + ERROR 日志**（PR #732 起默认转 push 降级库，见 §6.4 补记（2026-11-27））。同时拦截两类错误：共享池误配导致 store 内容属于别的服务（池名唯一性约束见
 §5.2）、守护长期失联。
 
 **store 侧版本读取钉死（SSOT 边界）**：store 版本 = `readlink CURRENT` 得到的目录名，仅做**字符串相等**
 比较；**禁止**在 Java 侧重算 store 内容的 stat 指纹（跨语言 stat 规则——mtime 精度、tar 解包还原、
 排序——必然漂移，会导致永久误报降级）。版本字符串对守护是不透明 token，单向数据流无重复实现。
 
-对账观测由硬校验直接承担（issue #401 修正，原「纯观测面：偏差持续超 3×INTERVAL 打 WARN 不阻断」未实现）：每次农场判定都比对 store `CURRENT` 与端点版本，不一致即降级 `degraded_version_mismatch` + 结构化 ERROR 日志 + D-5 打点——持续偏差表现为该 Counter 持续增长，无独立观测通路。
+对账观测由硬校验直接承担（issue #401 修正，原「纯观测面：偏差持续超 3×INTERVAL 打 WARN 不阻断」未实现）：每次农场判定都比对 store `CURRENT` 与端点版本，不一致即降级 `degraded_version_mismatch` + 结构化 ERROR 日志 + D-5 打点——持续偏差表现为该 Counter 持续增长，无独立观测通路（PR #732 起默认转 push 降级库，见 §6.4 补记（2026-11-27））。
 
 **判定打点（D-5，本功能第一 SLO）**：会话级二值判定结果落 Micrometer Counter——
-`skills.farm.decision`，tag `result` ∈ {`farm`, `degraded_store_missing`, `degraded_version_mismatch`,
-`degraded_endpoint_down`}。农场命中率直接回答「池漏配 / 灰度进度 / F1 发布窗口影响面」三个运维
+`skills.farm.decision`，tag `result` ∈ {`farm`, `fallback_push_hit`, `fallback_push_synced`, `degraded_store_missing`, `degraded_endpoint_down`, `degraded_probe_failed`, `degraded_version_mismatch`, `degraded_fallback_too_large`, `degraded_fallback_throttled`, `degraded_fallback_failed`}（含义见 fallback 设计 §5.5）。农场命中率直接回答「池漏配 / 灰度进度 / F1 发布窗口影响面」三个运维
 问题，是 C-1 手动预建池漏配的唯一非日志信号；micrometer-core 随 actuator 已引入（零新增依赖），
 `management.endpoints.web.exposure` 增补 `metrics` 端点即可读。一期集群无 Prometheus 采集器，
 人工/脚本对账 + 每次降级判定同步落一行结构化 WARN（含 result）；接入采集器列为后续。
@@ -645,7 +656,7 @@ Secret 注入 + 轮换契约（D-8）」随 token 门撤销一并作废（曾引
   稳态短路（D-10）：同沙箱代同指纹跳过收敛 exec（0 exec）/ 宿主内容变化（包源变更、用户禁用经
   L4 revision bump）重收敛 / 收敛 exec 失败不记账、下次触发重试 /
   模式翻转（D-11）：记账值 = mode|指纹，PR-4b 起 tar 模式已退役——存量 tar|/无模式记账值经模式比对
-  不匹配自然淘汰（触发一次重收敛后被 farm 值覆盖，无需迁移）；farm→降级 = 本会话无包技能投放，
+  不匹配自然淘汰（触发一次重收敛后被 farm 值覆盖，无需迁移）；farm→降级 = 本会话无包技能投放（PR #732 起默认转 push 降级库，见 §6.4 补记（2026-11-27）），
   不再有 tar 重物化（记账模式分量使翻转永不满足对方稳态）
 - syncBack：符号链接条目不回写
 
@@ -671,9 +682,9 @@ Secret 注入 + 轮换契约（D-8）」随 token 门撤销一并作废（曾引
    若 type 被标成 file/directory → 按 §6.3 决策规则补 exec `test -L` 探测兜底
 8. L 组沙箱生命周期 e2e 全绿（回归门禁）
 9. **模板-镜像偏斜（D-1）**：旧镜像 pod + 开 `commandWrapper` 的新模板 → 守卫兜底，
-   task-executor 正常启动（无守护、会话降级），不出现 crashloop
+   task-executor 正常启动（无守护、会话降级；PR #732 起默认转 push 降级库，见 §6.4 补记（2026-11-27）），不出现 crashloop
 10. **守护自愈（D-6）**：`kill -9 skills-syncd` → watchdog ≤30s 重启，版本继续跟进，会话不受扰动
-11. **降级残留收敛（D-2/D-11）**：同沙箱先降级会话（无包技能投放，PR-4b 前为 tar 物化真实文件）→
+11. **降级残留收敛（D-2/D-11）**：同沙箱先降级会话（无包技能投放，PR-4b 前为 tar 物化真实文件；PR #732 起默认转 push 降级库，见 §6.4 补记（2026-11-27））→
     后农场会话（含 gate 丢失后同代重判定翻转：框架重启/漂副本/LRU 逐出），包技能路径收敛为软链
     （`ls -l` 断言，收敛对象为升级前存量残留）
 12. **判定打点（D-5）**：`/actuator/metrics/skills.farm.decision` 各 result 计数可读，
@@ -684,14 +695,14 @@ Secret 注入 + 轮换契约（D-8）」随 token 门撤销一并作废（曾引
 | 现象 | 查法 |
 |---|---|
 | 技能是旧版 | 沙箱内 `readlink /skills-store/CURRENT` + `cat /var/log/skills-syncd.log`（拉取失败/退避原因）；agent-framework 侧 `curl $BASE_URL/internal/skills/version` 对账 |
-| 技能缺失/降级 | agent-framework 日志查 §7.2 ERROR（版本硬校验失败）与降级 WARN；确认 store 目录与 `CURRENT` 是否存在 |
+| 技能缺失/降级 | agent-framework 日志按 `skills.farm.decision` result 区分：`fallback_push_synced` WARN / `fallback_push_hit` INFO = 已走 push 降级库、技能可用，查沙箱内 `readlink /tmp/.skills-store/CURRENT`，并查主库 `/skills-store`、`CURRENT` 缺失原因（镜像未装 skills-syncd / 池漏配模板 / egress 未放行，属基础设施缺陷）；`degraded_*` WARN（`skills farm decision degraded (result=…)`）= 本会话确无包技能，按 §6.4 补记（2026-11-27）对号入座；版本不一致仅在 `FALLBACK_MODE=off` 或 `ON_VERSION_MISMATCH=false` 时才有 §7.2 ERROR |
 | 农场软链丢失（会话中途容器重启后技能不可用） | 已接受盲点（§6.2-4/D-10）：同 sandboxId 容器重启可写层清空而记账未失效 → 不重收敛；宿主内容下次变化或新会话（新 sandboxId）自愈；紧急恢复 = 重开会话 |
 | 跨服务技能污染 | 查 §5.2 池名是否被两服务共用；`CURRENT` 版本指纹 vs 本服务端点指纹必然不一致（§7.2 已拦截并降级） |
 | 拉取风暴 | 拉取退避已铺满 INTERVAL（D-7）+ 服务端磁盘缓存（D-3）后理论风暴 = 文件读；仍异常先查缓存命中，再考虑调大 `SKILLSYNC_INTERVAL` |
 | 守护未运行 | 沙箱内 `ps` 查 `skills-syncd`；确认 `SKILLSYNC_BASE_URL` env 是否注入（preset/手动通道） |
 | 技能被改坏（写穿） | 包技能只读（§9.2）；污染生命周期 = Pod 生命周期，同版本不自愈——重启容器/回收池/发新版消除；勿手工修 store |
 | 守护崩溃 | launcher watchdog ≤30s 自动重启（D-6）；呈崩溃循环查 `/var/log/skills-syncd.log` 根因，必要时摘 env 停用（BASE_URL 缺失即不启动） |
-| 灰度混合池（部分 pod 旧镜像） | launcher 缺失的更早失效点由偏斜守卫兜底为无守护运行（D-1）；旧 pod store 缺失 → 会话级降级无包技能投放；灰度口径按 D-5 判定打点 result 维度区分 |
+| 灰度混合池（部分 pod 旧镜像） | launcher 缺失的更早失效点由偏斜守卫兜底为无守护运行（D-1）；旧 pod store 缺失 → 会话级降级，默认走 push 降级库（result=`fallback_push_*`，技能可用），`FALLBACK_MODE=off` 时无包技能投放；灰度口径按 D-5 判定打点 result 维度区分 |
 
 ## 11. 分阶段实施（PR 切分）
 

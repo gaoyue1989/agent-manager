@@ -186,7 +186,7 @@ Agent 支持 **两层动态技能仓库** + **请求级灵活调度**：
 - **用户主动接管 / 交还**：
   - `GET /threads/{sid}/browser`：查询控制权状态、沙箱就绪状态与 VNC 路径。
   - `POST /threads/{sid}/browser/takeover`：手动接管控制权并协作式停止当前轮。
-  - `POST /threads/{sid}/browser/vnc-ticket` + `GET /threads/{sid}/browser/vnc?ticket=`：签发一次性 60s ticket 建立 noVNC WebSocket 实时画面代理（跨源部署时需配置 `AGENT_BROWSER_ALLOWED_ORIGIN_PATTERNS` 白名单）。
+  - `POST /threads/{sid}/browser/vnc-ticket` + `GET /threads/{sid}/browser/vnc?ticket=`：签发一次性 60s ticket 建立 noVNC WebSocket 实时画面代理（WS 握手有 Origin 校验：页面 Origin 与服务端所见请求不同源时（TLS 在入口终止、前端经改写 Host 的代理接入）必须配置 `AGENT_BROWSER_ALLOWED_ORIGIN_PATTERNS`（页面 Origin，逗号分隔，禁止 `*`）。`AGENT_BROWSER_TRUSTED_PROXY_CIDRS`（逗号分隔 CIDR，默认空）是 #879 的防伪造加固：仅对端 IP 命中时才采信 X-Forwarded-Proto/Host/Port 参与同源判定，不能替代白名单）。
   - `POST /threads/{sid}/browser/release`（SSE）：人工操作完成后交还控制权给 Agent，自动发送续跑指令让 Agent 重新采样页面继续任务。
 
 ---
@@ -206,7 +206,7 @@ Agent 支持 **两层动态技能仓库** + **请求级灵活调度**：
 | 协议 / 模式 | 开启配置 | 入口端点 | 典型用途 |
 |-------------|----------|----------|----------|
 | **Durable SSE（默认）** | 默认开启 | `POST /threads/chat` 等 | 面向业务前端的主对话协议，支持全部平台高级特性 |
-| **AG-UI 协议面** | `AGENT_AGUI_ENABLED=true` | `POST /agui/runs`、`GET /agui/threads/{id}/events` | 对接 CopilotKit 等标准 AG-UI 前端框架，与原生面共享会话与 HITL 状态 |
+| **AG-UI 协议面** | `AGENT_AGUI_ENABLED=true` | `POST /agui/runs`、`GET /agui/threads/{id}/events`、`GET /debug-agui/`（AG-UI 调试页，页面常驻、功能依赖本开关） | 对接 CopilotKit 等标准 AG-UI 前端框架，与原生面共享会话与 HITL 状态 |
 | **A2A v1.0.0** | 默认开启 | `GET /.well-known/agent-card.json`、`POST /`（JSON-RPC） | 标准 Agent-to-Agent 互联；*注意：A2A 通道不支持 `ask` 类 HITL 工具* |
 | **A2A 幂等 Job** | `AGENT_A2A_JOB_ENABLED=true` + `AGENT_A2A_JOB_TOKEN` | `POST/GET /a2a/jobs` | 基于 Redis 原子状态机的幂等异步任务入口（认证头 `Agent-A2A-Job-Token`） |
 | **Agent Protocol（远程子 Agent）** | `AGENT_PROTOCOL_ENABLED=true` + `AGENT_PROTOCOL_AUTH_TOKEN` | `POST/GET /tasks*` | 作为 Member 接受 Lead Agent 的远程 `agent_spawn` 委派与事件回流（认证头 `X-Agent-Protocol-Token`）；Lead 侧通过 `AGENT_REMOTE_HEADERS_JSON` 注入下游认证头 |
@@ -222,4 +222,4 @@ Agent 支持 **两层动态技能仓库** + **请求级灵活调度**：
 3. **链路追踪与指标监控**：
    - **OpenTelemetry 链路追踪**：配置 `OTEL_EXPORTER_OTLP_ENDPOINT`（如 `http://jaeger-collector:4318`）即可自动上报全链路 Trace（含模型与工具输入输出 Span 属性）。
    - **Actuator / Prometheus**：独立管理端口 `MANAGEMENT_SERVER_PORT=9091` 暴露 `health`、`metrics`、`prometheus`。
-   - **运营监控独立页**：访问 `{Agent Endpoint}/monitor/` 查看跨用户会话数、轮次数、工具失败/待确认异常会话与全文正文检索。
+   - **运营监控独立页**：访问 `{Agent Endpoint}/monitor/` 按 user_id / 时间范围过滤，查看跨用户会话数、轮次数、工具调用统计与工具失败/待确认异常会话，支持全文正文检索与问答 CSV 导出。
