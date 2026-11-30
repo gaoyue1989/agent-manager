@@ -1,7 +1,8 @@
 /* ===== Monitor 模块：跨用户会话与问答运营监控 =====
  *
  * 面向运营/管理视角的只读面板：
- *   - 顶部指标卡：用户数 / 会话数 / 提问数 / 回答数 / 今日会话与消息（GET /debug/monitor/overview）
+ *   - 顶部指标卡：用户数 / 会话数 / 新增会话 / 轮次 / 回答 / 消息 / 工具调用 / 问题会话，
+ *     全部跟随下方查询范围（user + 时间窗）（GET /debug/monitor/overview）
  *   - 会话列表：跨全部用户，按 user / 标题关键词 / 时间范围过滤（GET /debug/monitor/sessions）
  *   - 对话日志：消息粒度浏览 + 正文关键词模糊检索（GET /debug/monitor/messages，issue #206）
  *   - 问答回放：选中会话后复用 GET /threads/{sid}/history 渲染完整问答
@@ -30,11 +31,9 @@ export default {
     ctx = c;
     container.innerHTML = render();
     bindEvents();
-    loadOverview();
     loadActiveList();
     refreshTimer = setInterval(() => {
       if (!autoRefresh) return;
-      loadOverview();
       loadActiveList();
     }, REFRESH_MS);
   },
@@ -107,7 +106,7 @@ function bindEvents() {
     if (mode !== 'sessions') {
       setMode('sessions');
     } else {
-      loadSessions();
+      loadActiveList();
     }
   });
   document.getElementById('monAuto').addEventListener('change', (e) => {
@@ -127,24 +126,21 @@ function bindEvents() {
   document.getElementById('monLimit').addEventListener('change', loadActiveList);
 }
 
-/** 切换视图：会话列表 / 对话日志（issue #206） */
+/** 切换视图：会话列表 / 对话日志 / 工具调用 */
 function setMode(next) {
   mode = ['messages', 'tools'].indexOf(next) >= 0 ? next : 'sessions';
   document.getElementById('monModeSessions').classList.toggle('active', mode === 'sessions');
   document.getElementById('monModeMessages').classList.toggle('active', mode === 'messages');
   document.getElementById('monModeTools').classList.toggle('active', mode === 'tools');
-  document.getElementById('monUser').style.display = mode === 'tools' ? 'none' : '';
   document.getElementById('monKeyword').style.display = mode === 'sessions' ? '' : 'none';
   document.getElementById('monContent').style.display = mode === 'messages' ? '' : 'none';
   document.getElementById('monProblemLabel').style.display = mode === 'sessions' ? '' : 'none';
-  document.querySelectorAll('.mon-time').forEach((el) => {
-    el.style.display = mode === 'tools' ? 'none' : '';
-  });
   loadActiveList();
 }
 
-/** 当前视图的数据加载入口（自动刷新 / 查询按钮共用） */
+/** 当前视图的数据加载入口（自动刷新 / 查询按钮共用）：统计卡始终跟随同一查询范围 */
 function loadActiveList() {
+  loadOverview();
   if (mode === 'messages') {
     loadMessages();
   } else if (mode === 'tools') {
@@ -154,33 +150,32 @@ function loadActiveList() {
   }
 }
 
-/** 读取过滤条件（空值省略，交由后端按缺省处理） */
-function currentFilters() {
+/** 统计范围：用户 + 时间窗（空值 = 全部，交由后端按缺省处理） */
+function currentScopeFilters() {
   const user = document.getElementById('monUser').value.trim();
-  const keyword = document.getElementById('monKeyword').value.trim();
   const from = document.getElementById('monFrom').value;
   const to = document.getElementById('monTo').value;
-  const limit = document.getElementById('monLimit').value;
-  const params = { limit };
+  const params = {};
   if (user) params.userId = user;
-  if (keyword) params.keyword = keyword;
   if (from) params.from = from.replace('T', ' ') + (from.length === 16 ? ':00' : '');
   if (to) params.to = to.replace('T', ' ') + (to.length === 16 ? ':59' : '');
+  return params;
+}
+
+/** 读取过滤条件（空值省略，交由后端按缺省处理） */
+function currentFilters() {
+  const keyword = document.getElementById('monKeyword').value.trim();
+  const params = { ...currentScopeFilters(), limit: document.getElementById('monLimit').value };
+  if (keyword) params.keyword = keyword;
   if (document.getElementById('monProblem').checked) params.onlyProblem = 'true';
   return params;
 }
 
 /** 对话日志过滤条件（正文关键词 + user / 时间 / 条数；不含标题关键词与只看异常） */
 function currentMessageFilters() {
-  const user = document.getElementById('monUser').value.trim();
   const content = document.getElementById('monContent').value.trim();
-  const from = document.getElementById('monFrom').value;
-  const to = document.getElementById('monTo').value;
-  const params = { limit: document.getElementById('monLimit').value };
-  if (user) params.userId = user;
+  const params = { ...currentScopeFilters(), limit: document.getElementById('monLimit').value };
   if (content) params.keyword = content;
-  if (from) params.from = from.replace('T', ' ') + (from.length === 16 ? ':00' : '');
-  if (to) params.to = to.replace('T', ' ') + (to.length === 16 ? ':59' : '');
   return params;
 }
 
@@ -190,21 +185,19 @@ async function loadOverview() {
   const box = document.getElementById('monitorStats');
   if (!box) return;
   try {
-    const data = await ctx.api.getMonitorOverview();
+    const data = await ctx.api.getMonitorOverview(currentScopeFilters());
     if (!ctx) return;
     if (data.connected === false) {
       box.innerHTML = '<div class="empty error-text">概览读取失败：' + ctx.utils.esc(data.error || '') + '</div>';
       return;
     }
-    box.innerHTML = statCard('用户总数', data.total_users)
-      + statCard('会话总数', data.total_sessions)
-      + statCard('轮次总数', data.total_turns)
-      + statCard('回答总数', data.total_answers)
-      + statCard('消息总数', data.total_messages)
-      + statCard('今日新增会话', data.sessions_today)
-      + statCard('今日活跃会话', data.active_sessions_today)
-      + statCard('今日消息', data.messages_today)
-      + statCard('今日工具调用', data.tool_calls_today)
+    box.innerHTML = statCard('用户数', data.total_users)
+      + statCard('会话数', data.total_sessions)
+      + statCard('新增会话', data.new_sessions)
+      + statCard('轮次', data.total_turns)
+      + statCard('回答', data.total_answers)
+      + statCard('消息', data.total_messages)
+      + statCard('工具调用', data.tool_calls)
       + statCard('异常会话', data.sessions_with_error, data.sessions_with_error > 0 ? 'err' : '')
       + statCard('待确认会话', data.sessions_pending_confirm, data.sessions_pending_confirm > 0 ? 'warn' : '')
       + statCard('问题会话', data.sessions_with_problem, data.sessions_with_problem > 0 ? 'err' : '');
@@ -389,7 +382,7 @@ async function loadTools() {
   const detailEl = document.getElementById('monitorDetail');
   if (!listEl || !detailEl) return;
   try {
-    const data = await ctx.api.getMonitorTools(document.getElementById('monLimit').value);
+    const data = await ctx.api.getMonitorTools(document.getElementById('monLimit').value, currentScopeFilters());
     if (!ctx) return;
     if (data.connected === false) {
       listEl.innerHTML = '<div class="empty error-text">工具统计读取失败：' + ctx.utils.esc(data.error || '') + '</div>';
@@ -419,7 +412,7 @@ async function loadTools() {
   }
 }
 
-/** 单个工具统计行：次数 / 失败徽标 / 今日 / 最近调用时间 */
+/** 单个工具统计行：范围内调用次数 / 失败徽标 / 最近调用时间 */
 function toolRow(t) {
   const name = t.tool_name || '';
   const active = selectedTool === name ? ' active' : '';
@@ -428,7 +421,6 @@ function toolRow(t) {
   if ((t.errors || 0) > 0) {
     badges += '<span class="ms-badge err" title="失败调用数">✗ ' + t.errors + '</span>';
   }
-  badges += '<span class="ms-badge">' + (t.today || 0) + ' 今日</span>';
   return '<div class="monitor-session' + active + flagged + '" data-tool="' + ctx.utils.esc(name) + '">'
     + '<div class="ms-title" title="' + ctx.utils.esc(name) + '">' + ctx.utils.esc(name) + '</div>'
     + '<div class="ms-meta"><span>' + (t.calls || 0) + ' 次调用</span>'

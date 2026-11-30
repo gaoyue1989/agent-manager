@@ -45,6 +45,29 @@ import io.agentmanager.framework.service.UserSkillService;
 public class DebugApiController {
     private static final Logger log = LoggerFactory.getLogger(DebugApiController.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /**
+     * 运营监控统计范围：空 userId / from / to = 不限（全部用户 / 全部时间）。
+     * 概览与工具统计统一用它拼条件，避免两个端点范围口径漂移。
+     */
+    private record MonitorScope(String userId, String from, String to) {
+        static MonitorScope all() {
+            return new MonitorScope(null, null, null);
+        }
+
+        boolean hasUser() {
+            return userId != null && !userId.isBlank();
+        }
+
+        boolean hasFrom() {
+            return from != null && !from.isBlank();
+        }
+
+        boolean hasTo() {
+            return to != null && !to.isBlank();
+        }
+    }
+
     /** 允许 tableStats 查询的表名白名单（防 SQL 注入） */
     private static final java.util.Set<String> STATS_TABLES = java.util.Set.of("agent_state", "agent_fs", "file_asset");
     /** 运营监控：跨用户会话列表返回上限（防大库拖垮调试页） */
@@ -225,37 +248,55 @@ public class DebugApiController {
      * 归档开关关闭（AGENT_HISTORY_ARCHIVE_ENABLED=false）时消息类指标为 0（不报错）。
      * 另含异常会话指标：{@code sessions_with_error}（工具失败）、{@code sessions_pending_confirm}
      * （HITL 待确认）与两者并集 {@code sessions_with_problem}（判据见 {@link #loadMonitorProblems}）。
+     *
+     * <p><b>范围口径</b>：{@code userId}/{@code from}/{@code to} 可选，未填 = 全部用户 / 全部时间。
+     * 会话类指标按 {@code session_user.updated_at} 落在时间窗（与 {@code /monitor/sessions} 同口径），
+     * {@code new_sessions} 按 {@code created_at}；消息/工具指标按各自 {@code created_at}。
+     * {@code sessions_pending_confirm} 是实时状态，不做时间截断，仅按 {@code userId} 限定。
      */
     @GetMapping("/monitor/overview")
-    public Map<String, Object> monitorOverview() {
+    public Map<String, Object> monitorOverview(
+            @RequestParam(value = "userId", required = false) String userId,
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to) {
+        var scope = new MonitorScope(userId, from, to);
         var result = new LinkedHashMap<String, Object>();
         try (var conn = dataSource.getConnection()) {
-            try (var stmt = conn.createStatement();
-                 var rs = stmt.executeQuery(
-                     "SELECT COUNT(*) AS total_sessions, COUNT(DISTINCT user_id) AS total_users, "
-                         + "SUM(created_at >= CURDATE()) AS sessions_today, "
-                         + "SUM(updated_at >= CURDATE()) AS active_sessions_today "
-                         + "FROM session_user")) {
+            var sessionParams = new ArrayList<String>();
+            var sessionSql = new StringBuilder(
+                "SELECT COUNT(*) AS total_sessions, COUNT(DISTINCT su.user_id) AS total_users "
+                    + "FROM session_user su WHERE 1=1 ");
+            appendUserScope(sessionSql, sessionParams, scope);
+            appendTimeScope(sessionSql, sessionParams, scope, "su.updated_at");
+            try (var ps = prepare(conn, sessionSql.toString(), sessionParams);
+                 var rs = ps.executeQuery()) {
                 if (rs.next()) {
                     result.put("total_sessions", rs.getLong("total_sessions"));
                     result.put("total_users", rs.getLong("total_users"));
-                    result.put("sessions_today", rs.getLong("sessions_today"));
-                    result.put("active_sessions_today", rs.getLong("active_sessions_today"));
                 }
             }
+
+            var newSessionParams = new ArrayList<String>();
+            var newSessionSql = new StringBuilder("SELECT COUNT(*) FROM session_user su WHERE 1=1 ");
+            appendUserScope(newSessionSql, newSessionParams, scope);
+            appendTimeScope(newSessionSql, newSessionParams, scope, "su.created_at");
+            result.put("new_sessions", scalar(conn, newSessionSql.toString(), newSessionParams));
+
             long turns = 0;
             long answers = 0;
             long totalMessages = 0;
-            long messagesToday = 0;
-            try (var stmt = conn.createStatement();
-                 var rs = stmt.executeQuery(
-                     "SELECT role, COUNT(*) AS c, SUM(created_at >= CURDATE()) AS today "
-                         + "FROM session_message GROUP BY role")) {
+            var messageParams = new ArrayList<String>();
+            var messageSql = new StringBuilder(
+                "SELECT sm.role, COUNT(*) AS c FROM session_message sm WHERE 1=1 ");
+            appendTimeScope(messageSql, messageParams, scope, "sm.created_at");
+            appendUserSlotScope(messageSql, messageParams, scope, "sm.session_id");
+            messageSql.append("GROUP BY sm.role");
+            try (var ps = prepare(conn, messageSql.toString(), messageParams);
+                 var rs = ps.executeQuery()) {
                 while (rs.next()) {
                     var role = rs.getString("role");
                     var c = rs.getLong("c");
                     totalMessages += c;
-                    messagesToday += rs.getLong("today");
                     // 归档 role 存 MsgRole 枚举名（大写 USER/ASSISTANT/TOOL/SYSTEM）
                     if ("USER".equalsIgnoreCase(role)) {
                         turns += c; // 一条 USER 消息 = 一轮
@@ -267,10 +308,9 @@ public class DebugApiController {
             result.put("total_messages", totalMessages);
             result.put("total_turns", turns);
             result.put("total_answers", answers);
-            result.put("messages_today", messagesToday);
-            result.put("tool_calls_today", toolCallsToday(conn));
+            result.put("tool_calls", toolCallsInScope(conn, scope));
             // 问题会话：工具失败（error/denied/interrupted）或 HITL 待确认
-            var problems = loadMonitorProblems(conn);
+            var problems = loadMonitorProblems(conn, scope);
             result.put("sessions_with_error", (long) problems.errorCounts().size());
             result.put("sessions_pending_confirm", (long) problems.pendingSessions().size());
             result.put("sessions_with_problem", (long) problems.problemSessionCount());
@@ -282,18 +322,14 @@ public class DebugApiController {
         }
     }
 
-    /** 今日工具调用数（计数口径 = TOOL_CALL_START 行，与 /monitor/tools 同源） */
-    private long toolCallsToday(Connection conn) {
-        try (var stmt = conn.prepareStatement(
-                 "SELECT COUNT(*) FROM tool_audit_log "
-                     + "WHERE state = 'TOOL_CALL_START' AND created_at >= CURDATE()")) {
-            try (var rs = stmt.executeQuery()) {
-                return rs.next() ? rs.getLong(1) : 0;
-            }
-        } catch (Exception e) {
-            log.warn("monitor tool_calls_today failed: {}", e.getMessage());
-            return 0;
-        }
+    /** 范围内工具调用数（计数口径 = TOOL_CALL_START 行，与 /monitor/tools 同源） */
+    private static long toolCallsInScope(Connection conn, MonitorScope scope) throws java.sql.SQLException {
+        var params = new ArrayList<String>();
+        var sql = new StringBuilder(
+            "SELECT COUNT(*) FROM tool_audit_log t WHERE t.state = 'TOOL_CALL_START' ");
+        appendTimeScope(sql, params, scope, "t.created_at");
+        appendUserSlotScope(sql, params, scope, "t.session_id");
+        return scalar(conn, sql.toString(), params);
     }
 
     /**
@@ -310,58 +346,81 @@ public class DebugApiController {
      * fan-out 数据源。
      *
      * @param limit 最近明细返回上限（默认 50，钳制在 [1, {@value #MONITOR_TOOL_RECENT_MAX_LIMIT}]）
+     * @param userId 会话归属用户（精确；未填 = 全部用户）
+     * @param from   起始时间（tool_audit_log.created_at；未填 = 不限）
+     * @param to     结束时间（同上）
      */
     @GetMapping("/monitor/tools")
     public Map<String, Object> monitorTools(
-            @RequestParam(value = "limit", required = false, defaultValue = "50") Integer limitParam) {
+            @RequestParam(value = "limit", required = false, defaultValue = "50") Integer limitParam,
+            @RequestParam(value = "userId", required = false) String userId,
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to) {
         int limit = limitParam == null ? 50
             : Math.max(1, Math.min(limitParam, MONITOR_TOOL_RECENT_MAX_LIMIT));
+        var scope = new MonitorScope(userId, from, to);
         var result = new LinkedHashMap<String, Object>();
         try (Connection conn = dataSource.getConnection()) {
             // 失败数按工具归并（END 行维度），再并入 START 行聚合
             var errors = new LinkedHashMap<String, Long>();
-            try (var stmt = conn.createStatement();
-                 var rs = stmt.executeQuery(
-                     "SELECT tool_name, SUM(result_state = 'error') AS errors FROM tool_audit_log "
-                         + "WHERE state = 'TOOL_RESULT_END' GROUP BY tool_name")) {
+            var errorParams = new ArrayList<String>();
+            var errorSql = new StringBuilder(
+                "SELECT t.tool_name, SUM(t.result_state = 'error') AS errors FROM tool_audit_log t "
+                    + "WHERE t.state = 'TOOL_RESULT_END' ");
+            appendTimeScope(errorSql, errorParams, scope, "t.created_at");
+            appendUserSlotScope(errorSql, errorParams, scope, "t.session_id");
+            errorSql.append("GROUP BY t.tool_name");
+            try (var ps = prepare(conn, errorSql.toString(), errorParams);
+                 var rs = ps.executeQuery()) {
                 while (rs.next()) {
                     errors.put(rs.getString("tool_name"), rs.getLong("errors"));
                 }
             }
             var tools = new ArrayList<Map<String, Object>>();
-            try (var stmt = conn.createStatement();
-                 var rs = stmt.executeQuery(
-                     "SELECT tool_name, COUNT(*) AS calls, SUM(created_at >= CURDATE()) AS today, "
-                         + "MAX(created_at) AS last_call FROM tool_audit_log "
-                         + "WHERE state = 'TOOL_CALL_START' GROUP BY tool_name ORDER BY calls DESC")) {
+            var toolParams = new ArrayList<String>();
+            var toolSql = new StringBuilder(
+                "SELECT t.tool_name, COUNT(*) AS calls, MAX(t.created_at) AS last_call "
+                    + "FROM tool_audit_log t WHERE t.state = 'TOOL_CALL_START' ");
+            appendTimeScope(toolSql, toolParams, scope, "t.created_at");
+            appendUserSlotScope(toolSql, toolParams, scope, "t.session_id");
+            toolSql.append("GROUP BY t.tool_name ORDER BY calls DESC");
+            try (var ps = prepare(conn, toolSql.toString(), toolParams);
+                 var rs = ps.executeQuery()) {
                 while (rs.next()) {
                     var m = new LinkedHashMap<String, Object>();
                     m.put("tool_name", rs.getString("tool_name"));
                     m.put("calls", rs.getLong("calls"));
                     m.put("errors", errors.getOrDefault(rs.getString("tool_name"), 0L));
-                    m.put("today", rs.getLong("today"));
                     m.put("last_call", rs.getTimestamp("last_call") != null
                         ? rs.getTimestamp("last_call").toString() : null);
                     tools.add(m);
                 }
             }
             var recent = new ArrayList<Map<String, Object>>();
-            try (var stmt = conn.prepareStatement(
-                     "SELECT s.created_at, s.tool_name, s.session_id, s.tool_call_id, e.result_state "
-                         + "FROM tool_audit_log s "
-                         + "LEFT JOIN tool_audit_log e ON e.id = ("
-                         + "SELECT e2.id FROM tool_audit_log e2 "
-                         + "WHERE e2.tool_call_id = s.tool_call_id AND e2.session_id = s.session_id "
-                         + "AND e2.state = 'TOOL_RESULT_END' AND e2.created_at >= s.created_at "
-                         + "AND e2.id > s.id "
-                         + "AND e2.id < COALESCE((SELECT MIN(s2.id) FROM tool_audit_log s2 "
-                         + "WHERE s2.tool_call_id = s.tool_call_id AND s2.session_id = s.session_id "
-                         + "AND s2.state = 'TOOL_CALL_START' AND s2.id > s.id), 9223372036854775807) "
-                         + "ORDER BY e2.created_at ASC, e2.id ASC LIMIT 1) "
-                         + "WHERE s.state = 'TOOL_CALL_START' "
-                         + "ORDER BY s.created_at DESC LIMIT ?")) {
-                stmt.setInt(1, limit);
-                try (var rs = stmt.executeQuery()) {
+            var recentParams = new ArrayList<String>();
+            var recentSql = new StringBuilder(
+                "SELECT s.created_at, s.tool_name, s.session_id, s.tool_call_id, e.result_state "
+                    + "FROM tool_audit_log s "
+                    + "LEFT JOIN tool_audit_log e ON e.id = ("
+                    + "SELECT e2.id FROM tool_audit_log e2 "
+                    + "WHERE e2.tool_call_id = s.tool_call_id AND e2.session_id = s.session_id "
+                    + "AND e2.state = 'TOOL_RESULT_END' AND e2.created_at >= s.created_at "
+                    + "AND e2.id > s.id "
+                    + "AND e2.id < COALESCE((SELECT MIN(s2.id) FROM tool_audit_log s2 "
+                    + "WHERE s2.tool_call_id = s.tool_call_id AND s2.session_id = s.session_id "
+                    + "AND s2.state = 'TOOL_CALL_START' AND s2.id > s.id), 9223372036854775807) "
+                    + "ORDER BY e2.created_at ASC, e2.id ASC LIMIT 1) "
+                    + "WHERE s.state = 'TOOL_CALL_START' ");
+            appendTimeScope(recentSql, recentParams, scope, "s.created_at");
+            appendUserSlotScope(recentSql, recentParams, scope, "s.session_id");
+            recentSql.append("ORDER BY s.created_at DESC LIMIT ?");
+            try (var ps = conn.prepareStatement(recentSql.toString())) {
+                int idx = 1;
+                for (var p : recentParams) {
+                    ps.setString(idx++, p);
+                }
+                ps.setInt(idx, limit);
+                try (var rs = ps.executeQuery()) {
                     while (rs.next()) {
                         var m = new LinkedHashMap<String, Object>();
                         m.put("created_at", rs.getTimestamp("created_at") != null
@@ -418,7 +477,7 @@ public class DebugApiController {
         var rows = new ArrayList<Map<String, Object>>();
         try (var conn = dataSource.getConnection()) {
             // 问题标记 + 每会话消息数（单次 GROUP BY 聚合，见 loadMonitorProblems）
-            var problems = loadMonitorProblems(conn);
+            var problems = loadMonitorProblems(conn, MonitorScope.all());
 
             var sql = new StringBuilder(
                 "SELECT su.session_id, su.user_id, su.remark, su.model, su.created_at, "
@@ -727,11 +786,15 @@ public class DebugApiController {
      * （{@code gw-<hash>}）。只取一段会把 Channel 会话全归到网关键（不在 session_user 中），
      * 产生「概览有、列表无」的幽灵计数。故按完整 slot 分组后用前缀/后缀双形态与已登记集合匹配。
      */
-    private MonitorProblems loadMonitorProblems(Connection conn) throws java.sql.SQLException {
-        // 已登记业务会话 id（session_user 为权威来源）
+    private MonitorProblems loadMonitorProblems(Connection conn, MonitorScope scope)
+            throws java.sql.SQLException {
+        // 已登记业务会话 id（session_user 为权威来源；按 userId 限定，时间窗只作用于消息聚合）
         var known = new java.util.HashSet<String>();
-        try (var stmt = conn.createStatement();
-             var rs = stmt.executeQuery("SELECT session_id FROM session_user")) {
+        var knownParams = new ArrayList<String>();
+        var knownSql = new StringBuilder("SELECT su.session_id FROM session_user su WHERE 1=1 ");
+        appendUserScope(knownSql, knownParams, scope);
+        try (var ps = prepare(conn, knownSql.toString(), knownParams);
+             var rs = ps.executeQuery()) {
             while (rs.next()) {
                 var sid = rs.getString("session_id");
                 if (sid != null && !sid.isBlank()) {
@@ -743,12 +806,16 @@ public class DebugApiController {
         var messageCounts = new java.util.HashMap<String, Long>();
         var turnCounts = new java.util.HashMap<String, Long>();
         var errorCounts = new java.util.HashMap<String, Long>();
-        try (var stmt = conn.createStatement();
-             var rs = stmt.executeQuery(
-                 "SELECT session_id, COUNT(*) AS total, "
-                     + "SUM(CASE WHEN role = 'USER' THEN 1 ELSE 0 END) AS turns, "
-                     + "SUM(CASE WHEN (" + TOOL_ERROR_PREDICATE + ") THEN 1 ELSE 0 END) AS errors "
-                     + "FROM session_message GROUP BY session_id")) {
+        var aggParams = new ArrayList<String>();
+        var aggSql = new StringBuilder(
+            "SELECT sm.session_id, COUNT(*) AS total, "
+                + "SUM(CASE WHEN sm.role = 'USER' THEN 1 ELSE 0 END) AS turns, "
+                + "SUM(CASE WHEN (" + TOOL_ERROR_PREDICATE + ") THEN 1 ELSE 0 END) AS errors "
+                + "FROM session_message sm WHERE 1=1 ");
+        appendTimeScope(aggSql, aggParams, scope, "sm.created_at");
+        aggSql.append("GROUP BY sm.session_id");
+        try (var ps = prepare(conn, aggSql.toString(), aggParams);
+             var rs = ps.executeQuery()) {
             while (rs.next()) {
                 var businessSid = resolveBusinessSid(rs.getString("session_id"), known);
                 if (businessSid == null) {
@@ -776,6 +843,62 @@ public class DebugApiController {
             }
         }
         return new MonitorProblems(messageCounts, turnCounts, errorCounts, pending);
+    }
+
+    /** 绑定字符串参数（仅运营监控的只读查询使用，参数一律来自请求过滤条件） */
+    private static java.sql.PreparedStatement prepare(Connection conn, String sql, List<String> params)
+            throws java.sql.SQLException {
+        var ps = conn.prepareStatement(sql);
+        for (int i = 0; i < params.size(); i++) {
+            ps.setString(i + 1, params.get(i));
+        }
+        return ps;
+    }
+
+    /** 单值计数查询（无结果返回 0） */
+    private static long scalar(Connection conn, String sql, List<String> params)
+            throws java.sql.SQLException {
+        try (var ps = prepare(conn, sql, params);
+             var rs = ps.executeQuery()) {
+            return rs.next() ? rs.getLong(1) : 0L;
+        }
+    }
+
+    /** 追加 session_user 用户条件（别名固定 su） */
+    private static void appendUserScope(StringBuilder sql, List<String> params, MonitorScope scope) {
+        if (scope.hasUser()) {
+            sql.append("AND su.user_id = ? ");
+            params.add(scope.userId().trim());
+        }
+    }
+
+    /** 追加时间窗条件（{@code column} 为完整列名，可带表别名） */
+    private static void appendTimeScope(StringBuilder sql, List<String> params,
+            MonitorScope scope, String column) {
+        if (scope.hasFrom()) {
+            sql.append("AND ").append(column).append(" >= ? ");
+            params.add(scope.from().trim());
+        }
+        if (scope.hasTo()) {
+            sql.append("AND ").append(column).append(" <= ? ");
+            params.add(scope.to().trim());
+        }
+    }
+
+    /**
+     * 追加「会话归属用户」条件：{@code session_id} 是 slot 复合键，按前缀（Channel 形态 =
+     * 业务会话）/ 后缀（规范形态 = 业务会话）双形态匹配已登记会话，与
+     * {@link #resolveBusinessSid} 同口径。用 EXISTS 避免 JOIN 双命中导致重复计数。
+     */
+    private static void appendUserSlotScope(StringBuilder sql, List<String> params,
+            MonitorScope scope, String sessionIdExpr) {
+        if (!scope.hasUser()) {
+            return;
+        }
+        sql.append("AND EXISTS (SELECT 1 FROM session_user su WHERE su.user_id = ? AND (")
+            .append("SUBSTRING_INDEX(").append(sessionIdExpr).append(", ':', 1) = su.session_id OR ")
+            .append("SUBSTRING_INDEX(").append(sessionIdExpr).append(", ':', -1) = su.session_id)) ");
+        params.add(scope.userId().trim());
     }
 
     /**

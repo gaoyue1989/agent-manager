@@ -7,6 +7,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -84,6 +85,22 @@ class DebugApiControllerTest {
     private void stubConfirmTtl() {
         when(confirmContextStore.ttl()).thenReturn(java.time.Duration.ofMinutes(30));
         when(confirmContextStore.remoteTtl()).thenReturn(java.time.Duration.ofHours(24));
+    }
+
+    /**
+     * 运营监控端点全部走 PreparedStatement：按 SQL 特征（LinkedHashMap 顺序，先具体后笼统）
+     * 把语句路由到对应 mock，避免断言与绑定语句的顺序/数量耦合。
+     */
+    private static void routeMonitorSql(Connection conn, Map<String, PreparedStatement> byMarker)
+            throws Exception {
+        when(conn.prepareStatement(anyString())).thenAnswer(inv -> {
+            var sql = ((String) inv.getArgument(0)).replaceAll("\\s+", " ");
+            return byMarker.entrySet().stream()
+                .filter(e -> sql.contains(e.getKey()))
+                .map(Map.Entry::getValue)
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("unexpected monitor SQL: " + sql));
+        });
     }
 
     private AgentManagerProperties.LLMConfig llmConfig(String key) {
@@ -304,46 +321,55 @@ class DebugApiControllerTest {
     void monitorOverviewShouldAggregateStats() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var stmt1 = mock(Statement.class);
-        var rs1 = mock(ResultSet.class);
-        var stmt2 = mock(Statement.class);
-        var rs2 = mock(ResultSet.class);
-        var knownStmt = mock(Statement.class);
+        var psSessions = mock(PreparedStatement.class);
+        var sessionsRs = mock(ResultSet.class);
+        var psNew = mock(PreparedStatement.class);
+        var newRs = mock(ResultSet.class);
+        var psRole = mock(PreparedStatement.class);
+        var roleRs = mock(ResultSet.class);
+        var psTools = mock(PreparedStatement.class);
+        var toolsRs = mock(ResultSet.class);
+        var psKnown = mock(PreparedStatement.class);
         var knownRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var psAgg = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psPending = mock(PreparedStatement.class);
         var pendingRs = mock(ResultSet.class);
-        var psToday = mock(PreparedStatement.class);
-        var todayRs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(stmt1, stmt2, knownStmt, aggStmt);
-        when(stmt1.executeQuery(anyString())).thenReturn(rs1);
-        when(stmt2.executeQuery(anyString())).thenReturn(rs2);
-        when(knownStmt.executeQuery(anyString())).thenReturn(knownRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psToday, psPending);
-        when(psToday.executeQuery()).thenReturn(todayRs);
-        when(todayRs.next()).thenReturn(true, false);
-        when(todayRs.getLong(1)).thenReturn(5L);
-        when(psPending.executeQuery()).thenReturn(pendingRs);
-        when(rs1.next()).thenReturn(true, false);
-        when(rs1.getLong("total_sessions")).thenReturn(12L);
-        when(rs1.getLong("total_users")).thenReturn(3L);
-        when(rs1.getLong("sessions_today")).thenReturn(2L);
-        when(rs1.getLong("active_sessions_today")).thenReturn(1L);
-        when(rs2.next()).thenReturn(true, true, false);
-        when(rs2.getString("role")).thenReturn("USER", "ASSISTANT");
-        when(rs2.getLong("c")).thenReturn(20L, 18L);
-        when(rs2.getLong("today")).thenReturn(4L, 4L);
+        var psBySql = new LinkedHashMap<String, PreparedStatement>();
+        psBySql.put("FROM confirm_context", psPending);
+        psBySql.put("SUM(CASE WHEN sm.role", psAgg);
+        psBySql.put("SELECT sm.role", psRole);
+        psBySql.put("FROM tool_audit_log", psTools);
+        psBySql.put("SELECT su.session_id FROM session_user", psKnown);
+        psBySql.put("COUNT(DISTINCT su.user_id)", psSessions);
+        psBySql.put("SELECT COUNT(*) FROM session_user", psNew);
+        routeMonitorSql(conn, psBySql);
+        when(psSessions.executeQuery()).thenReturn(sessionsRs);
+        when(sessionsRs.next()).thenReturn(true, false);
+        when(sessionsRs.getLong("total_sessions")).thenReturn(12L);
+        when(sessionsRs.getLong("total_users")).thenReturn(3L);
+        when(psNew.executeQuery()).thenReturn(newRs);
+        when(newRs.next()).thenReturn(true, false);
+        when(newRs.getLong(1)).thenReturn(7L);
+        when(psRole.executeQuery()).thenReturn(roleRs);
+        when(roleRs.next()).thenReturn(true, true, false);
+        when(roleRs.getString("role")).thenReturn("USER", "ASSISTANT");
+        when(roleRs.getLong("c")).thenReturn(20L, 18L);
+        when(psTools.executeQuery()).thenReturn(toolsRs);
+        when(toolsRs.next()).thenReturn(true, false);
+        when(toolsRs.getLong(1)).thenReturn(5L);
         // 已登记会话：s1、s2
+        when(psKnown.executeQuery()).thenReturn(knownRs);
         when(knownRs.next()).thenReturn(true, true, false);
         when(knownRs.getString("session_id")).thenReturn("s1", "s2");
         // slot 双形态：规范 "u1:s1"（取尾段）与 Channel "s2:gw-abc"（取前段）
+        when(psAgg.executeQuery()).thenReturn(aggRs);
         when(aggRs.next()).thenReturn(true, true, false);
         when(aggRs.getString("session_id")).thenReturn("u1:s1", "s2:gw-abc");
         when(aggRs.getLong("total")).thenReturn(10L, 5L);
         when(aggRs.getLong("errors")).thenReturn(3L, 1L);
+        when(psPending.executeQuery()).thenReturn(pendingRs);
         when(pendingRs.next()).thenReturn(true, false);
         when(pendingRs.getString("session_id")).thenReturn("s1");
 
@@ -352,15 +378,45 @@ class DebugApiControllerTest {
             .andExpect(jsonPath("$.connected").value(true))
             .andExpect(jsonPath("$.total_sessions").value(12))
             .andExpect(jsonPath("$.total_users").value(3))
+            .andExpect(jsonPath("$.new_sessions").value(7))
             .andExpect(jsonPath("$.total_turns").value(20))
             .andExpect(jsonPath("$.total_answers").value(18))
             .andExpect(jsonPath("$.total_messages").value(38))
-            .andExpect(jsonPath("$.messages_today").value(8))
-            .andExpect(jsonPath("$.tool_calls_today").value(5))
-            .andExpect(jsonPath("$.sessions_today").value(2))
+            .andExpect(jsonPath("$.tool_calls").value(5))
             .andExpect(jsonPath("$.sessions_with_error").value(2))
             .andExpect(jsonPath("$.sessions_pending_confirm").value(1))
             .andExpect(jsonPath("$.sessions_with_problem").value(2));
+    }
+
+    /** 概览统计必须跟随查询范围：user 限定会话/消息/工具三类数据源，时间窗按各自时间列截断 */
+    @Test
+    void monitorOverviewShouldScopeByUserAndTimeRange() throws Exception {
+        stubConfirmTtl();
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(false);
+
+        mockMvc.perform(get("/debug/monitor/overview")
+                .param("userId", "u1")
+                .param("from", "2026-11-01 00:00:00")
+                .param("to", "2026-11-30 23:59:59"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.connected").value(true));
+
+        var sql = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(conn, org.mockito.Mockito.atLeastOnce()).prepareStatement(sql.capture());
+        var joined = String.join("\n", sql.getAllValues());
+        assertTrue(joined.contains("su.user_id = ?"), "会话/新增/已登记查询必须按用户过滤");
+        assertTrue(joined.contains("su.updated_at >= ?"), "会话数应按范围内活跃时间统计");
+        assertTrue(joined.contains("su.created_at >= ?"), "新增会话应按范围内创建时间统计");
+        assertTrue(joined.contains("sm.created_at >= ?"), "消息指标应按范围内消息时间统计");
+        assertTrue(joined.contains("SUBSTRING_INDEX(sm.session_id, ':', 1) = su.session_id"),
+            "按用户过滤消息需按 slot 双形态归属");
+        assertTrue(joined.contains("EXISTS (SELECT 1 FROM session_user su"), "工具指标应带用户归属条件");
     }
 
     /** 幽灵 slot（前缀/后缀都不在 session_user 中，如已清理会话的网关键）必须被忽略，不得计数 */
@@ -368,35 +424,46 @@ class DebugApiControllerTest {
     void monitorOverviewShouldIgnoreUnknownSlot() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var statsStmt = mock(Statement.class);
-        var statsRs = mock(ResultSet.class);
-        var roleStmt = mock(Statement.class);
+        var psSessions = mock(PreparedStatement.class);
+        var sessionsRs = mock(ResultSet.class);
+        var psNew = mock(PreparedStatement.class);
+        var newRs = mock(ResultSet.class);
+        var psRole = mock(PreparedStatement.class);
         var roleRs = mock(ResultSet.class);
-        var knownStmt = mock(Statement.class);
+        var psTools = mock(PreparedStatement.class);
+        var toolsRs = mock(ResultSet.class);
+        var psKnown = mock(PreparedStatement.class);
         var knownRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var psAgg = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psPending = mock(PreparedStatement.class);
         var pendingRs = mock(ResultSet.class);
-        var psToday = mock(PreparedStatement.class);
-        var todayRs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(statsStmt, roleStmt, knownStmt, aggStmt);
-        when(statsStmt.executeQuery(anyString())).thenReturn(statsRs);
-        when(roleStmt.executeQuery(anyString())).thenReturn(roleRs);
-        when(knownStmt.executeQuery(anyString())).thenReturn(knownRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psToday, psPending);
-        when(psToday.executeQuery()).thenReturn(todayRs);
-        when(todayRs.next()).thenReturn(false);
-        when(psPending.executeQuery()).thenReturn(pendingRs);
-        when(statsRs.next()).thenReturn(true, false);
+        var psBySql = new LinkedHashMap<String, PreparedStatement>();
+        psBySql.put("FROM confirm_context", psPending);
+        psBySql.put("SUM(CASE WHEN sm.role", psAgg);
+        psBySql.put("SELECT sm.role", psRole);
+        psBySql.put("FROM tool_audit_log", psTools);
+        psBySql.put("SELECT su.session_id FROM session_user", psKnown);
+        psBySql.put("COUNT(DISTINCT su.user_id)", psSessions);
+        psBySql.put("SELECT COUNT(*) FROM session_user", psNew);
+        routeMonitorSql(conn, psBySql);
+        when(psSessions.executeQuery()).thenReturn(sessionsRs);
+        when(sessionsRs.next()).thenReturn(true, false);
+        when(psNew.executeQuery()).thenReturn(newRs);
+        when(newRs.next()).thenReturn(false);
+        when(psRole.executeQuery()).thenReturn(roleRs);
         when(roleRs.next()).thenReturn(false);
+        when(psTools.executeQuery()).thenReturn(toolsRs);
+        when(toolsRs.next()).thenReturn(false);
+        when(psKnown.executeQuery()).thenReturn(knownRs);
         when(knownRs.next()).thenReturn(false);              // 无已登记会话
+        when(psAgg.executeQuery()).thenReturn(aggRs);
         when(aggRs.next()).thenReturn(true, false);
         when(aggRs.getString("session_id")).thenReturn("peer:gw-abc"); // 两段都不命中 → 跳过
         when(aggRs.getLong("total")).thenReturn(9L);
         when(aggRs.getLong("errors")).thenReturn(5L);
+        when(psPending.executeQuery()).thenReturn(pendingRs);
         when(pendingRs.next()).thenReturn(false);
 
         mockMvc.perform(get("/debug/monitor/overview"))
@@ -409,27 +476,29 @@ class DebugApiControllerTest {
     void monitorToolsShouldAggregatePerToolAndReturnRecent() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var errStmt = mock(Statement.class);
+        var psErrors = mock(PreparedStatement.class);
         var errRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var psTools = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psRecent = mock(PreparedStatement.class);
         var recentRs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(errStmt, aggStmt);
-        when(errStmt.executeQuery(anyString())).thenReturn(errRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psRecent);
+        var psBySql = new LinkedHashMap<String, PreparedStatement>();
+        psBySql.put("FROM tool_audit_log t WHERE t.state = 'TOOL_RESULT_END'", psErrors);
+        psBySql.put("LEFT JOIN tool_audit_log e", psRecent);
+        psBySql.put("GROUP BY t.tool_name", psTools);
+        routeMonitorSql(conn, psBySql);
+        when(psErrors.executeQuery()).thenReturn(errRs);
+        when(psTools.executeQuery()).thenReturn(aggRs);
         when(psRecent.executeQuery()).thenReturn(recentRs);
 
-        // 失败聚合：get_weather 1 次失败；聚合：get_weather 12 次（今日 3，最近 10:00）
+        // 失败聚合：get_weather 1 次失败；聚合：get_weather 12 次（最近 10:00）
         when(errRs.next()).thenReturn(true, false);
         when(errRs.getString("tool_name")).thenReturn("get_weather");
         when(errRs.getLong("errors")).thenReturn(1L);
         when(aggRs.next()).thenReturn(true, false);
         when(aggRs.getString("tool_name")).thenReturn("get_weather");
         when(aggRs.getLong("calls")).thenReturn(12L);
-        when(aggRs.getLong("today")).thenReturn(3L);
         when(aggRs.getTimestamp("last_call"))
             .thenReturn(java.sql.Timestamp.valueOf("2026-11-21 10:00:00"));
         // 最近明细：1 成功 1 失败
@@ -448,7 +517,7 @@ class DebugApiControllerTest {
             .andExpect(jsonPath("$.tools[0].tool_name").value("get_weather"))
             .andExpect(jsonPath("$.tools[0].calls").value(12))
             .andExpect(jsonPath("$.tools[0].errors").value(1))
-            .andExpect(jsonPath("$.tools[0].today").value(3))
+            .andExpect(jsonPath("$.tools[0].today").doesNotExist())
             .andExpect(jsonPath("$.recent[0].tool_name").value("get_weather"))
             .andExpect(jsonPath("$.recent[0].result_state").value("success"))
             .andExpect(jsonPath("$.recent[1].result_state").value("error"));
@@ -466,17 +535,20 @@ class DebugApiControllerTest {
     void monitorToolsRecentSqlShouldScopeJoinBySession() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var errStmt = mock(Statement.class);
+        var psErrors = mock(PreparedStatement.class);
         var errRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var psTools = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psRecent = mock(PreparedStatement.class);
         var recentRs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(errStmt, aggStmt);
-        when(errStmt.executeQuery(anyString())).thenReturn(errRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psRecent);
+        var psBySql = new LinkedHashMap<String, PreparedStatement>();
+        psBySql.put("FROM tool_audit_log t WHERE t.state = 'TOOL_RESULT_END'", psErrors);
+        psBySql.put("LEFT JOIN tool_audit_log e", psRecent);
+        psBySql.put("GROUP BY t.tool_name", psTools);
+        routeMonitorSql(conn, psBySql);
+        when(psErrors.executeQuery()).thenReturn(errRs);
+        when(psTools.executeQuery()).thenReturn(aggRs);
         when(psRecent.executeQuery()).thenReturn(recentRs);
         when(errRs.next()).thenReturn(false);
         when(aggRs.next()).thenReturn(false);
@@ -487,11 +559,15 @@ class DebugApiControllerTest {
 
         org.mockito.ArgumentCaptor<String> sql =
             org.mockito.ArgumentCaptor.forClass(String.class);
-        verify(conn).prepareStatement(sql.capture());
-        assertTrue(sql.getValue().contains("e2.session_id = s.session_id"),
-            "END 行匹配必须限定同会话: " + sql.getValue());
-        assertTrue(sql.getValue().contains("e2.created_at >= s.created_at"),
-            "END 行匹配必须限定 START 之后（同会话短 id 跨轮复用取最早 END）: " + sql.getValue());
+        verify(conn, org.mockito.Mockito.atLeastOnce()).prepareStatement(sql.capture());
+        var recentSql = sql.getAllValues().stream()
+            .filter(s -> s.contains("LEFT JOIN tool_audit_log e"))
+            .findFirst()
+            .orElseThrow();
+        assertTrue(recentSql.contains("e2.session_id = s.session_id"),
+            "END 行匹配必须限定同会话: " + recentSql);
+        assertTrue(recentSql.contains("e2.created_at >= s.created_at"),
+            "END 行匹配必须限定 START 之后（同会话短 id 跨轮复用取最早 END）: " + recentSql);
     }
 
     @Test
@@ -508,19 +584,22 @@ class DebugApiControllerTest {
     void monitorSessionsShouldReturnFilteredList() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var knownStmt = mock(Statement.class);
+        var psKnown = mock(PreparedStatement.class);
         var knownRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var psAgg = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psPending = mock(PreparedStatement.class);
         var pendingRs = mock(ResultSet.class);
         var ps = mock(PreparedStatement.class);
         var rs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(knownStmt, aggStmt);
-        when(knownStmt.executeQuery(anyString())).thenReturn(knownRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psPending, ps);
+        var psBySql = new LinkedHashMap<String, PreparedStatement>();
+        psBySql.put("FROM confirm_context", psPending);
+        psBySql.put("SUM(CASE WHEN sm.role", psAgg);
+        psBySql.put("FROM session_message", psAgg);
+        psBySql.put("SELECT su.session_id FROM session_user", psKnown);
+        psBySql.put("LEFT JOIN agent_state a", ps);
+        routeMonitorSql(conn, psBySql);
         when(psPending.executeQuery()).thenReturn(pendingRs);
         when(ps.executeQuery()).thenReturn(rs);
         when(knownRs.next()).thenReturn(true, false);
@@ -528,6 +607,8 @@ class DebugApiControllerTest {
         when(aggRs.next()).thenReturn(false);
         when(pendingRs.next()).thenReturn(false);
         when(rs.next()).thenReturn(true, false);
+        when(psKnown.executeQuery()).thenReturn(knownRs);
+        when(psAgg.executeQuery()).thenReturn(aggRs);
         when(rs.getString("session_id")).thenReturn("s1");
         when(rs.getString("user_id")).thenReturn("alice");
         when(rs.getString("remark")).thenReturn("hello title");
@@ -553,20 +634,24 @@ class DebugApiControllerTest {
     void monitorSessionsOnlyProblemShouldFilterToFailedSessions() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var knownStmt = mock(Statement.class);
+        var psKnown = mock(PreparedStatement.class);
         var knownRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var psAgg = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psPending = mock(PreparedStatement.class);
         var pendingRs = mock(ResultSet.class);
         var ps = mock(PreparedStatement.class);
         var rs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(knownStmt, aggStmt);
-        when(knownStmt.executeQuery(anyString())).thenReturn(knownRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psPending, ps);
+        var psBySql = new LinkedHashMap<String, PreparedStatement>();
+        psBySql.put("FROM confirm_context", psPending);
+        psBySql.put("SUM(CASE WHEN sm.role", psAgg);
+        psBySql.put("SELECT su.session_id FROM session_user", psKnown);
+        psBySql.put("LEFT JOIN agent_state a", ps);
+        routeMonitorSql(conn, psBySql);
         when(psPending.executeQuery()).thenReturn(pendingRs);
+        when(psKnown.executeQuery()).thenReturn(knownRs);
+        when(psAgg.executeQuery()).thenReturn(aggRs);
         when(ps.executeQuery()).thenReturn(rs);
         when(knownRs.next()).thenReturn(true, true, false);
         when(knownRs.getString("session_id")).thenReturn("s1", "s2");

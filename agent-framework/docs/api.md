@@ -1127,7 +1127,8 @@ curl -X PUT http://localhost:8100/models/system/fallback   # 清除 DB 覆盖，
 | GET | `/debug/config/env` | 生效环境变量（脱敏）。`llm.fallback_model_id` = 备用模型配置（`LLM_FALLBACK_MODEL_ID`，空串 = 未启用） |
 | GET | `/debug/config/oaf` | OAF 配置 + 技能合并视图（dynamic/declaredButMissing 标记） |
 | GET | `/debug/database/status` | 数据库连接健康状态 |
-| GET | `/debug/monitor/overview` | 运营监控总览：会话/轮次/回答/消息总数与今日增量、问题会话数（工具失败 + HITL 待确认）；DB 不可用返回 `{"connected":false}` |
+| GET | `/debug/monitor/overview` | 运营监控总览：`total_users`/`total_sessions`/`new_sessions`/`total_turns`/`total_answers`/`total_messages`/`tool_calls` + 问题会话数（`sessions_with_error`/`sessions_pending_confirm`/`sessions_with_problem`）。可选 `userId`/`from`/`to`（未填 = 全部用户 / 全部时间）限定统计范围；`sessions_pending_confirm` 为实时状态，仅受 `userId` 限定。DB 不可用返回 `{"connected":false}` |
+| GET | `/debug/monitor/tools` | 工具调用统计：每工具 `calls`/`errors`/`last_call` + 最近明细 `recent`（`limit` 默认 50）；可选 `userId`/`from`/`to` 按会话归属与时间过滤 |
 | GET | `/debug/monitor/sessions` | 跨用户会话列表（query `userId`、`keyword`（标题/会话 ID LIKE）、`from`/`to`、`onlyProblem`、`limit`（默认 100）/`offset`；行内附 `turn_count`/`message_count`/`error_count`/`pending_confirm`） |
 | GET | `/debug/monitor/messages` | 对话日志检索：仅 USER/ASSISTANT 有正文消息；`keyword` 正文模糊检索（LIKE 粗筛 + 提取正文精确包含，扫描窗口封顶 `scan_capped:true`）、`userId`/`from`/`to`/`limit`/`offset`；每条附 `trace_id`（V14，Monitor 回放「消息 ↔ Jaeger trace」入口） |
 | GET | `/debug/memory` | MEMORY.md / memory/ 内容查看 |
