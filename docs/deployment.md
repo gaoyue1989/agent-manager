@@ -325,7 +325,7 @@ Republish 出口 `dropEmptyEnv` 兜底 + UpdateEnv 三态「空串=删除」）�
 
 Checkpoint DSN 模板（新发布服务由平台自动派生 per-service 库名，见「运维备忘 4」）：
 ```
-jdbc:mysql://oaf-mysql.agent-platform.svc.cluster.local:3306/oaf_checkpoint?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+jdbc:mysql://oaf-mysql.agent-platform.svc.cluster.local:3306/oaf_checkpoint?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
 ```
 
 评测飞轮外链（可选，前端构建时注入；未配置则控制台隐藏入口）：

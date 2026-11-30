@@ -16,6 +16,8 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -28,6 +30,7 @@ import io.agentmanager.framework.model.OafConfig;
 import io.agentmanager.framework.service.LogCollector;
 import io.agentmanager.framework.service.SkillCatalogService;
 import io.agentmanager.framework.service.UserSkillService;
+import io.agentmanager.framework.util.TimeDisplay;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -101,6 +104,11 @@ class DebugApiControllerTest {
                 .findFirst()
                 .orElseThrow(() -> new IllegalStateException("unexpected monitor SQL: " + sql));
         });
+    }
+
+    /** UTC 瞬时 → ResultSet 时间戳（库内按 UTC 存储；不依赖 JVM 默认时区） */
+    private static java.sql.Timestamp utc(String instant) {
+        return java.sql.Timestamp.from(java.time.Instant.parse(instant));
     }
 
     private AgentManagerProperties.LLMConfig llmConfig(String key) {
@@ -388,7 +396,10 @@ class DebugApiControllerTest {
             .andExpect(jsonPath("$.sessions_with_problem").value(2));
     }
 
-    /** 概览统计必须跟随查询范围：user 限定会话/消息/工具三类数据源，时间窗按各自时间列截断 */
+    /**
+     * 概览统计必须跟随查询范围：user 限定会话/消息/工具三类数据源，时间窗按各自时间列截断；
+     * 时间界是展示时区本地时间，必须经 TimeDisplay 转为 UTC 再绑定（库内 UTC 存储）。
+     */
     @Test
     void monitorOverviewShouldScopeByUserAndTimeRange() throws Exception {
         stubConfirmTtl();
@@ -400,10 +411,12 @@ class DebugApiControllerTest {
         when(ps.executeQuery()).thenReturn(rs);
         when(rs.next()).thenReturn(false);
 
+        var from = "2026-11-01 00:00:00";
+        var to = "2026-11-30 23:59:59";
         mockMvc.perform(get("/debug/monitor/overview")
                 .param("userId", "u1")
-                .param("from", "2026-11-01 00:00:00")
-                .param("to", "2026-11-30 23:59:59"))
+                .param("from", from)
+                .param("to", to))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.connected").value(true));
 
@@ -423,9 +436,17 @@ class DebugApiControllerTest {
             .map(s -> s.replaceAll("\\s+", " "))
             .findFirst().orElseThrow();
         assertTrue(toolSql.contains("AND EXISTS (SELECT 1 FROM session_user su"),
-            "工具计数应带用户归属条件");
+            "工具计数应按已登记会话归属用户");
         assertTrue(toolSql.contains("COLLATE utf8mb4_unicode_ci"),
             "跨表 slot 比较必须显式排序规则：tool_audit_log 为基线 0900_ai_ci，直接比较会报 Illegal mix of collations");
+
+        var bound = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(ps, org.mockito.Mockito.atLeastOnce()).setString(anyInt(), bound.capture());
+        assertTrue(bound.getAllValues().containsAll(List.of(
+                TimeDisplay.parseQueryBoundToUtcSql(from, false),
+                TimeDisplay.parseQueryBoundToUtcSql(to, true))),
+            "时间窗必须转为 UTC 后绑定: " + bound.getAllValues());
+        assertTrue(!bound.getAllValues().contains(from), "不得原样绑定展示时区时间");
     }
 
     /** 幽灵 slot（前缀/后缀都不在 session_user 中，如已清理会话的网关键）必须被忽略，不得计数 */
@@ -501,20 +522,19 @@ class DebugApiControllerTest {
         when(psTools.executeQuery()).thenReturn(aggRs);
         when(psRecent.executeQuery()).thenReturn(recentRs);
 
-        // 失败聚合：get_weather 1 次失败；聚合：get_weather 12 次（最近 10:00）
+        // 失败聚合：get_weather 1 次失败；聚合：get_weather 12 次（最近 10:00 +08:00）
         when(errRs.next()).thenReturn(true, false);
         when(errRs.getString("tool_name")).thenReturn("get_weather");
         when(errRs.getLong("errors")).thenReturn(1L);
         when(aggRs.next()).thenReturn(true, false);
         when(aggRs.getString("tool_name")).thenReturn("get_weather");
         when(aggRs.getLong("calls")).thenReturn(12L);
-        when(aggRs.getTimestamp("last_call"))
-            .thenReturn(java.sql.Timestamp.valueOf("2026-11-21 10:00:00"));
+        var lastCall = utc("2026-11-21T02:00:00Z");
+        when(aggRs.getTimestamp("last_call")).thenReturn(lastCall);
         // 最近明细：1 成功 1 失败
         when(recentRs.next()).thenReturn(true, true, false);
         when(recentRs.getTimestamp("created_at"))
-            .thenReturn(java.sql.Timestamp.valueOf("2026-11-21 10:00:00"),
-                java.sql.Timestamp.valueOf("2026-11-21 09:00:00"));
+            .thenReturn(lastCall, utc("2026-11-21T01:00:00Z"));
         when(recentRs.getString("tool_name")).thenReturn("get_weather", "web_fetch");
         when(recentRs.getString("session_id")).thenReturn("s1", "s2");
         when(recentRs.getString("tool_call_id")).thenReturn("c-1", "c-2");
@@ -526,8 +546,10 @@ class DebugApiControllerTest {
             .andExpect(jsonPath("$.tools[0].tool_name").value("get_weather"))
             .andExpect(jsonPath("$.tools[0].calls").value(12))
             .andExpect(jsonPath("$.tools[0].errors").value(1))
+            .andExpect(jsonPath("$.tools[0].last_call").value(TimeDisplay.format(lastCall)))
             .andExpect(jsonPath("$.tools[0].today").doesNotExist())
             .andExpect(jsonPath("$.recent[0].tool_name").value("get_weather"))
+            .andExpect(jsonPath("$.recent[0].created_at").value(TimeDisplay.format(lastCall)))
             .andExpect(jsonPath("$.recent[0].result_state").value("success"))
             .andExpect(jsonPath("$.recent[1].result_state").value("error"));
 
@@ -905,12 +927,14 @@ class DebugApiControllerTest {
             "{\"id\":\"q2\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"范围外的问题\"}]}",
             "{\"id\":\"a3\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"范围外的回答\"}]}");
         when(rs.getString("trace_id")).thenReturn("t-q", "t-a", null, "t-q2", "t-a2");
+        // 提问/回答时间 = 10:00 +08:00（库内 UTC）
+        var askedAt = utc("2026-11-01T02:00:00Z");
         when(rs.getTimestamp("created_at")).thenReturn(
-            java.sql.Timestamp.valueOf("2026-11-01 10:00:00"),
-            java.sql.Timestamp.valueOf("2026-11-01 10:00:05"),
-            java.sql.Timestamp.valueOf("2026-11-01 10:00:10"),
-            java.sql.Timestamp.valueOf("2026-11-02 10:00:00"),
-            java.sql.Timestamp.valueOf("2026-11-02 10:00:05"));
+            askedAt,
+            utc("2026-11-01T02:00:05Z"),
+            utc("2026-11-01T02:00:10Z"),
+            utc("2026-11-02T02:00:00Z"),
+            utc("2026-11-02T02:00:05Z"));
 
         var result = mockMvc.perform(get("/debug/monitor/qa-export")
                 .param("userId", "u1")
@@ -924,6 +948,7 @@ class DebugApiControllerTest {
         var csv = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
         assertTrue(csv.startsWith("\uFEFF"), "CSV 必须带 UTF-8 BOM（Excel 中文兼容）");
         assertTrue(csv.contains("\"u1\",\"s1\",\"退款咨询\""), "首列应含用户/会话/标题");
+        assertTrue(csv.contains(TimeDisplay.format(askedAt)), "提问时间必须按展示时区（TimeDisplay）输出");
         assertTrue(csv.contains("退款怎么处理"), "提问必须导出");
         assertTrue(csv.contains("先提交申请"), "回答必须导出");
         assertTrue(csv.contains("然后等待审核"), "同轮多条助手消息应合并");
@@ -938,7 +963,71 @@ class DebugApiControllerTest {
         assertTrue(sql.contains("ORDER BY su.session_id, sm.id"), "按会话 + 归档序扫描以配对轮次");
         verify(ps).setString(1, "message");
         verify(ps).setString(2, "u1");
-        verify(ps).setString(3, "2026-11-01 00:00:00");
+        verify(ps).setString(3, TimeDisplay.parseQueryBoundToUtcSql("2026-11-01 00:00:00", false));
+    }
+
+    /** to 与 /monitor/messages 同口径——展示时区本地时间（仅日期 = 当日末），不得按 JVM/UTC 时区解释 */
+    @ParameterizedTest
+    @ValueSource(strings = {"2026-11-01 23:59:59", "2026-11-01"})
+    void qaExportShouldInterpretToUpperBoundInDisplayZone(String to) throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, true, true, true, false);
+        when(rs.getLong("id")).thenReturn(1L, 2L, 3L, 4L);
+        when(rs.getString("business_sid")).thenReturn("s1");
+        when(rs.getString("user_id")).thenReturn("u1");
+        when(rs.getString("remark")).thenReturn("跨日");
+        when(rs.getString("role")).thenReturn("USER", "ASSISTANT", "USER", "ASSISTANT");
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"q1\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"当日末提问\"}]}",
+            "{\"id\":\"a1\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"当日末回答\"}]}",
+            "{\"id\":\"q2\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"次日零点提问\"}]}",
+            "{\"id\":\"a2\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"次日零点回答\"}]}");
+        // 23:59 / 次日 00:00（+08:00 展示时区）= 15:59 / 16:00 UTC：按 UTC 解释 to 会把次日提问算进范围
+        when(rs.getTimestamp("created_at")).thenReturn(
+            utc("2026-11-01T15:59:00Z"),
+            utc("2026-11-01T15:59:05Z"),
+            utc("2026-11-01T16:00:00Z"),
+            utc("2026-11-01T16:00:05Z"));
+
+        var result = mockMvc.perform(get("/debug/monitor/qa-export").param("to", to))
+            .andExpect(status().isOk())
+            .andExpect(header().string("X-Export-Turns", "1"))
+            .andReturn();
+        var csv = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(csv.contains("当日末提问"), "to 之前的提问必须导出（to=" + to + "）");
+        assertTrue(!csv.contains("次日零点提问"), "展示时区次日的提问不得导出（to=" + to + "）");
+    }
+
+    /** 无法解析的 to：忽略时间上界（告警），不让导出整体失败 */
+    @Test
+    void qaExportShouldIgnoreUnparsableToUpperBound() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, false);
+        when(rs.getLong("id")).thenReturn(1L);
+        when(rs.getString("business_sid")).thenReturn("s1");
+        when(rs.getString("user_id")).thenReturn("u1");
+        when(rs.getString("remark")).thenReturn("标题");
+        when(rs.getString("role")).thenReturn("USER");
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"q1\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"问题\"}]}");
+        when(rs.getTimestamp("created_at")).thenReturn(utc("2026-11-01T02:00:00Z"));
+
+        var result = mockMvc.perform(get("/debug/monitor/qa-export").param("to", "not-a-time"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("X-Export-Turns", "1"))
+            .andReturn();
+        var csv = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(csv.contains("问题"), "to 无法解析时不得因时间上界丢弃轮次");
     }
 
     /** 关键词在轮级匹配提问或回答：回答命中也要导出整轮，不破坏提问-回答配对 */
@@ -1038,32 +1127,6 @@ class DebugApiControllerTest {
         mockMvc.perform(get("/debug/monitor/qa-export"))
             .andExpect(status().isInternalServerError())
             .andExpect(jsonPath("$.error").value("db down"));
-    }
-
-    /** 时间参数归一化：兼容 datetime-local 的 T 分隔；非法格式 400 而非静默放开范围 */
-    @Test
-    void qaExportShouldNormalizeTimeParamsAndRejectInvalid() throws Exception {
-        var conn = mock(Connection.class);
-        var ps = mock(PreparedStatement.class);
-        var rs = mock(ResultSet.class);
-        when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.prepareStatement(anyString())).thenReturn(ps);
-        when(ps.executeQuery()).thenReturn(rs);
-        when(rs.next()).thenReturn(false);
-
-        mockMvc.perform(get("/debug/monitor/qa-export")
-                .param("from", "2026-11-01T00:00")
-                .param("to", "2026-11-01T23:59:59"))
-            .andExpect(status().isOk());
-
-        var sqlCap = org.mockito.ArgumentCaptor.forClass(String.class);
-        verify(conn).prepareStatement(sqlCap.capture());
-        assertTrue(sqlCap.getValue().replaceAll("\\s+", " ").contains("sm.created_at >= ?"));
-        verify(ps).setString(2, "2026-11-01 00:00:00");
-
-        mockMvc.perform(get("/debug/monitor/qa-export").param("from", "not-a-time"))
-            .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("invalid time")));
     }
 
     // ---------- user skills（L4 个人覆盖索引） ----------

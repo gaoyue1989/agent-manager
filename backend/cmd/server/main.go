@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -19,6 +20,7 @@ import (
 )
 
 func main() {
+	time.Local = time.UTC
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("config: %v", err)

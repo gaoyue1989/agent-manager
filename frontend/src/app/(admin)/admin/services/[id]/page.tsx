@@ -1,5 +1,6 @@
 "use client";
 // 服务详情：状态轮询、Pod、Agent Card、env 编辑、操作与事件时间线
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -192,7 +193,7 @@ const saveEnv = async () => {
           )}
         </div>
         <div>A2A 注册：{svc.registeredName ? `${svc.registeredName}@${svc.registeredVersion}` : "未注册"}</div>
-        <div>注册时间:{svc.registeredAt ? new Date(svc.registeredAt).toLocaleString() : "—"}</div>
+        <div>注册时间:{formatDateTime(svc.registeredAt, "—")}</div>
       </section>
 
       {/* 操作区 */}
@@ -350,7 +351,7 @@ const saveEnv = async () => {
         <ul className="text-sm space-y-1">
           {svc.events?.map((ev) => (
             <li key={ev.id} className="flex gap-3">
-              <span className="text-gray-400 text-xs whitespace-nowrap">{new Date(ev.createdAt).toLocaleString()}</span>
+              <span className="text-gray-400 text-xs whitespace-nowrap">{formatDateTime(ev.createdAt)}</span>
               <span><span className="text-gray-500">{ev.fromStatus}</span> → <span className="font-medium">{ev.toStatus}</span>
                 {ev.reason && <span className="text-gray-400"> · {ev.reason}</span>}</span>
             </li>

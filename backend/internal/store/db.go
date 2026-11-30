@@ -2,16 +2,43 @@ package store
 
 import (
 	"fmt"
+	"net/url"
+	"strings"
+	"time"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
 
+func NormalizeMySQLDSN(dsn string) string {
+	if dsn == "" {
+		return dsn
+	}
+	idx := strings.IndexByte(dsn, '?')
+	base := dsn
+	var q url.Values
+	if idx >= 0 {
+		base = dsn[:idx]
+		parsed, err := url.ParseQuery(dsn[idx+1:])
+		if err == nil {
+			q = parsed
+		}
+	}
+	if q == nil {
+		q = url.Values{}
+	}
+	q.Set("parseTime", "True")
+	q.Set("loc", "UTC")
+	q.Set("time_zone", "'+00:00'")
+	return base + "?" + q.Encode()
+}
+
 // Open 连接 MySQL 并自动迁移全部表。
 func Open(dsn string) (*gorm.DB, error) {
-	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Warn),
+	db, err := gorm.Open(mysql.Open(NormalizeMySQLDSN(dsn)), &gorm.Config{
+		Logger:  logger.Default.LogMode(logger.Warn),
+		NowFunc: func() time.Time { return time.Now().UTC() },
 	})
 	if err != nil {
 		return nil, err

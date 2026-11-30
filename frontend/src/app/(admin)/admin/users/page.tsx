@@ -1,5 +1,6 @@
 "use client";
 // 运维侧 · 用户管理（demo a/users 还原）：列表 + 创建 + 改角色/重置密码/禁用。
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import { api, type UserView } from "@/lib/api";
 import { Badge, Btn, Card, PageHead } from "@/components/ui";
@@ -62,7 +63,7 @@ export default function UsersPage() {
                 {(u.workspaces ?? []).length === 0 ? <span className="text-gray-400">—</span> :
                   (u.workspaces ?? []).map((w) => <span key={w.id} className="mr-1.5">{w.name}（{w.role}）</span>)}
               </td>
-              <td className="p-2.5 text-xs text-gray-500">{u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString("zh-CN", { hour12: false }) : "—"}</td>
+              <td className="p-2.5 text-xs text-gray-500">{formatDateTime(u.lastLoginAt, "—")}</td>
               <td className="p-2.5"><Badge status={u.status === "active" ? "running" : "stopped"}>{u.status === "active" ? "启用" : "禁用"}</Badge></td>
               <td className="p-2.5 text-right">
                 <span className="inline-flex gap-1">

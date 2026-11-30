@@ -4,6 +4,7 @@
 // ② 生产环境变量：行级增删改，来自运行时默认（L1）的行锁定不可编辑（lockedKeys 锁标）；
 // ③ 模型/沙箱参数：模板全量键只读展示（LLM 10 键 / Sandbox 6 键），默认锁定——运维在「空间配置」改默认；
 // ④ 确认导出：白名单基底镜像 + frozen 标记 + L2 env → POST export → 导出单状态卡轮询，built 后出下载按钮。
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -223,7 +224,7 @@ export default function AgentExportPage() {
   if (msg && !preview) return <div className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-700">{msg}</div>;
   if (!preview) return <p className="text-sm text-gray-400">加载中…</p>;
 
-  const fmt = (s: string) => { try { return new Date(s).toLocaleString("zh-CN", { hour12: false }); } catch { return s; } };
+  const fmt = (s: string) => formatDateTime(s, s);
   const modelSandboxFields = RUNTIME_DEFAULT_FIELDS.filter((f) => f.category === "llm" || f.category === "sandbox");
   // 模型/沙箱参数只读展示：非敏感回真值；敏感键 value 不回传，以 hasValue 区分「已配置（掩码）/未配置」
   const rdDisplay = (key: string) => {

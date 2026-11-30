@@ -5,6 +5,7 @@
 // 仅限本人会话）；confirm_holding 行不给停止（后端 WAITING_CONFIRM 必 409，d5），
 // 引导等保留窗到期或在该会话拒绝确认。两入口复用本卡：chat 预检 409 响应体 + SSE error 帧
 // code=user_quota_exhausted。
+import { formatShortDateTime } from "@/lib/time";
 import { useState } from "react";
 import { bindingAdvice, confirmHoldText, quotaHeadline, type QuotaPayload } from "@/lib/sandbox-quota";
 
@@ -51,7 +52,7 @@ export default function QuotaErrorCard(props: {
             // 会话标识：resolveTitle 返回 undefined = 不在 /threads 列表（已被清理）→ 只显示时间与状态
             const known = b.session_id && resolveTitle ? resolveTitle(b.session_id) : undefined;
             const visible = known !== undefined && known !== "";
-            const expires = b.expires_at ? b.expires_at.replace("T", " ").slice(0, 16) : "";
+            const expires = formatShortDateTime(b.expires_at);
             // confirm_holding 行透出保留窗截止（§4.3/§6.3）：用户不必盲目等——知何时可重试
             const hold = confirmHoldText(b);
             return (

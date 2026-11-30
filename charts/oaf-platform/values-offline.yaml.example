@@ -70,7 +70,7 @@ platformDefaults:
       LLM_BASE_URL: "https://llm.internal/v1"
       LLM_MODEL_ID: "glm-4.7"
       LLM_API_KEY: ""            # 建议经 existingSecret 管理（见 README「敏感值」）
-      CHECKPOINT_JDBC_URL: "jdbc:mysql://mysql.internal.svc.cluster.local:3306/oaf_checkpoint?useSSL=false&serverTimezone=UTC"
+      CHECKPOINT_JDBC_URL: "jdbc:mysql://mysql.internal.svc.cluster.local:3306/oaf_checkpoint?useSSL=false&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true"
       CHECKPOINT_USERNAME: "oaf"
       CHECKPOINT_PASSWORD: ""
       AGENT_REDIS_URL: "redis://redis.internal.svc.cluster.local:6379"

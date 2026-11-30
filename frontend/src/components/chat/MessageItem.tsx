@@ -3,6 +3,7 @@
 // - 工具调用事件 → deer-flow 风格状态步骤（执行中 spinner+流光 / 成功 ✓ / 非成功终态）
 // - 助手流式文本 → 头像 + Markdown + 打字光标；空内容时打字点 + 流光"思考中…"
 // - file_ready / 历史产出文件 → 文件卡片（图片内联预览）；系统消息 → 语义横幅
+import { formatShortDateTime } from "@/lib/time";
 import { memo, useState } from "react";
 import Markdown from "./Markdown";
 import type { ChatMsg } from "./types";
@@ -145,7 +146,7 @@ function FileCards({ files, agentBase }: { files: NonNullable<ChatMsg["files"]>;
 
 function ContextCard({ msg }: { msg: ChatMsg }) {
   const [open, setOpen] = useState(true);
-  const time = msg.context?.updatedAt.replace("T", " ").slice(0, 16);
+  const time = formatShortDateTime(msg.context?.updatedAt);
   return (
     <div data-testid="context-card" className="mx-auto w-full max-w-2xl rounded-xl border border-gray-200/80 bg-white/60 shadow-sm">
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}

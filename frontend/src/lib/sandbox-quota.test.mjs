@@ -91,7 +91,7 @@ test("confirm_holding binding: no stop button, guide to reject/hold-window (d5)"
 test("confirm_holding hold window deadline surfaces (confirm_hold_expires_at, §4.3/§6.3)", () => {
   // 预检 409 携带保留窗截止（payload409 透出）→ 展示「保留窗至 …」
   assert.equal(confirmHoldText({ state: "confirm_holding", confirm_hold_expires_at: "2026-11-07T15:10:00Z" }),
-    "保留窗至 2026-11-07 15:10");
+    "保留窗至 2026-11-07 23:10");
   // SSE 帧无该字段 / 缺失 / 空载 → 空串不渲染
   assert.equal(confirmHoldText({ state: "confirm_holding" }), "");
   assert.equal(confirmHoldText({ turn_running: true }), "");

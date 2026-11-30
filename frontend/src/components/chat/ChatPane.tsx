@@ -7,6 +7,7 @@
 //     latest_event_seq 游标增量续传（durable SSE：事件服务端持久化，agent 执行与连接解耦，刷新不丢）
 // UI：deer-flow 风格——工具事件渲染为时间线状态步骤、历史回放同构展示、欢迎态 Hero + 错峰建议；
 //     渲染层拆分至 ./components/*（MessageItem/Markdown/PermissionCard/icons/types），本文件只保留状态与流逻辑
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { appendAssistantImageBlock, appendAssistantTextBlock, buildHistoryAssistantMessage, completeToolCall, createDirectReturnOrderTracker, markAwaitingConfirm, markDeniedWithoutResult, normalizeStoredSessionId, resolveInlineImageUrl, settlePendingToolCalls } from "@/lib/assistant-events";
 import { appendStageStep, groupRenderItems, setTurnSummary } from "@/lib/stage-progress";
@@ -117,7 +118,7 @@ export default function ChatPane({
           const p = parseChatThread(t.session_id ?? "");
           return p ? {
             ...p,
-            updatedAt: (t.updated_at ?? "").replace("T", " ").slice(0, 19),
+            updatedAt: formatDateTime(t.updated_at),
             title: (t.title ?? "").trim(),
             model: t.model ?? "",
           } : null;

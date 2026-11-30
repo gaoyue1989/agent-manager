@@ -123,7 +123,7 @@ class ThreadControllerHistoryMergeTest {
         assertEquals("compaction_summary", messages.get(1).get("type"));
         assertEquals("summary text", messages.get(1).get("content"));
         assertEquals("m2", messages.get(1).get("msg_id"));
-        assertEquals(TS.toString(), messages.get(1).get("created_at"));
+        assertEquals(io.agentmanager.framework.util.TimeDisplay.format(TS), messages.get(1).get("created_at"));
         // m3 归档行权威（state 中同 id 节点被全会话归档集跳过）
         assertEquals("assistant", messages.get(2).get("role"));
         assertEquals("archive", messages.get(2).get("origin"));

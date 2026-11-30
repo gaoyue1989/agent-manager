@@ -1090,7 +1090,7 @@ test('FW2 老 Channel 形态槽位种子：列表/详情 updated_at 取自 agent
   // 组合——直插种子做值级断言（HA3/archive-seed 同模式）。两轨时间戳刻意错开：
   // 本用例钉的是"冒号前段臂被删"类回归（退化 exact-only/后段-only）：此时 LEFT JOIN 不命中
   // → SELECT 列 MAX(a.updated_at)=NULL → updated_at 落空串路径（ThreadController.java:179），
-  // toContain(STATE_TS) 红；回退旧 LIKE 前缀实现钉不住本用例（LIKE 前缀恰命中老形态，归 FW1）。
+  // toContain('2026-08-08T16:08:08+08:00') 红；回退旧 LIKE 前缀实现钉不住本用例（LIKE 前缀恰命中老形态，归 FW1）。
   // ORDER BY 的 COALESCE(created_at) 只影响排序不进断言；session_user 轨时间是
   // NOT NULL 列的哨兵值，与 agent_state 轨错开仅为来源可区分。
   const uid = ids(`fw2-u-${uniq()}`);
@@ -1114,11 +1114,11 @@ test('FW2 老 Channel 形态槽位种子：列表/详情 updated_at 取自 agent
     const rows = await res.json() as Array<Record<string, unknown>>;
     return rows.find(x => x.session_id === peer);
   }, x => !!x, 15_000);
-  expect(String(row!.updated_at ?? ''), '列表 updated_at 应取自 agent_state（冒号前段臂）').toContain(STATE_TS);
+  expect(String(row!.updated_at ?? ''), '列表 updated_at 应取自 agent_state（冒号前段臂）').toContain('2026-08-08T16:08:08+08:00');
 
   // 详情：同一冒号前段臂（getThread 元信息 SQL）；Timestamp.toString() 尾部 ".0" 用 toContain 吸收
   const one = await (await fetch(`${BASE}/threads/${encodeURIComponent(peer)}`, { headers: userHeaders(uid) })).json() as Record<string, unknown>;
-  expect(String(one.updated_at ?? ''), '详情 updated_at 应取自 agent_state（冒号前段臂）').toContain(STATE_TS);
+  expect(String(one.updated_at ?? ''), '详情 updated_at 应取自 agent_state（冒号前段臂）').toContain('2026-08-08T16:08:08+08:00');
   expect(one.user_id).toBe(uid);
 
   // 删除：老形态槽位行一并清理（冒号前段臂），列表/详情/DB 三面无残留
@@ -1212,7 +1212,7 @@ test.describe('FW3 Flyway V6 存量回填（baseline 升级路径，MEM 组同�
       const rows = await res.json() as Array<Record<string, unknown>>;
       return rows.find(x => x.session_id === sidPos);
     }, x => !!x, 15_000);
-    expect(String(row!.updated_at ?? ''), '回填会话列表 updated_at 应取自 agent_state').toContain(STATE_TS);
+    expect(String(row!.updated_at ?? ''), '回填会话列表 updated_at 应取自 agent_state').toContain('2026-08-08T16:08:08+08:00');
     // 守卫1（V6:50 c.sid<>'unknown'）：无主残留不回填——若守卫被删，该行会以
     // session_id='unknown'、user_id=uidNoSid 入列，在 uidNoSid 视图可见
     const noSid = await (await fetch(`${FW_BASE}/threads?userId=${encodeURIComponent(uidNoSid)}`)).json() as Array<Record<string, unknown>>;
@@ -1534,7 +1534,7 @@ test('HA3 压缩摘要分隔条 + 未归档尾部双源合并 + 深翻页只走�
   expect(sum!.role).toBe('compaction');
   expect(sum!.type).toBe('compaction_summary');
   expect(String(sum!.content)).toContain(`压缩摘要-${mark}`);
-  expect(String(sum!.created_at ?? '')).toContain('2026-09-27 10:00');
+  expect(String(sum!.created_at ?? '')).toContain('2026-09-27T18:00:00+08:00');
   expect('origin' in sum!, '分隔条合成项不标 origin').toBe(false);
   expect(msgs.find(m => m.msg_id === seed.m1)!.origin).toBe('archive');
   expect(msgs.find(m => m.msg_id === seed.m3)!.origin).toBe('archive');

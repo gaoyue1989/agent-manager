@@ -26,6 +26,7 @@ import io.agentmanager.framework.service.LLMLogger;
 import io.agentmanager.framework.service.SessionEventStore;
 import io.agentmanager.framework.service.SessionContextStore;
 import io.agentmanager.framework.service.SessionUserStore;
+import io.agentmanager.framework.util.TimeDisplay;
 
 /**
  * 会话 API（O7 定稿：会话接口统一迁至 /threads，页面数据端点保留 /debug）。
@@ -194,7 +195,7 @@ public class ThreadController {
                         m.put("user_id", userId);
                         m.put("title", remark != null ? remark : "");
                         m.put("model", model != null ? model : "");
-                        m.put("updated_at", updatedAt != null ? updatedAt.toString() : "");
+                        m.put("updated_at", TimeDisplay.format(updatedAt));
                         result.add(m);
                     }
                 }
@@ -219,7 +220,7 @@ public class ThreadController {
                         m.put("user_id", rs.getString("user_id"));
                         m.put("title", remark != null ? remark : "");
                         m.put("model", model != null ? model : "");
-                        m.put("updated_at", updatedAt != null ? updatedAt.toString() : "");
+                        m.put("updated_at", TimeDisplay.format(updatedAt));
                         result.add(m);
                     }
                 }
@@ -346,8 +347,7 @@ public class ThreadController {
             ps.setString(2, sessionId);
             var rs = ps.executeQuery();
             if (rs.next()) {
-                result.put("updated_at", rs.getTimestamp("updated_at") != null
-                    ? rs.getTimestamp("updated_at").toString() : "");
+                result.put("updated_at", TimeDisplay.format(rs.getTimestamp("updated_at")));
             } else {
                 result.put("updated_at", "");
             }
@@ -516,7 +516,7 @@ public class ThreadController {
                 var m = new LinkedHashMap<String, Object>();
                 m.put("reply_id", p.replyId() != null ? p.replyId() : "");
                 m.put("tools", p.toolsJson());
-                m.put("created_at", p.createdAt() != null ? p.createdAt().toString() : "");
+                m.put("created_at", TimeDisplay.format(p.createdAt()));
                 m.put("source", "confirm_context");
                 if (p.isRemote()) {
                     m.put("confirm_key", p.confirmKey());
@@ -698,8 +698,8 @@ public class ThreadController {
                 item.put("title", entry.title());
                 item.put("content", entry.content());
                 item.put("content_chars", entry.contentChars());
-                item.put("created_at", entry.createdAt().toString());
-                item.put("updated_at", entry.updatedAt().toString());
+                item.put("created_at", TimeDisplay.formatUtcLocalDateTime(entry.createdAt()));
+                item.put("updated_at", TimeDisplay.formatUtcLocalDateTime(entry.updatedAt()));
                 context.add(item);
             }
             return context;
@@ -838,7 +838,7 @@ public class ThreadController {
                         replyByMsgId.put(id, row.replyId());
                     }
                     if (row.createdAt() != null) {
-                        createdAtByMsgId.put(id, row.createdAt().toString());
+                        createdAtByMsgId.put(id, TimeDisplay.format(row.createdAt()));
                     }
                     if (row.traceId() != null && !row.traceId().isBlank()) {
                         traceIdByMsgId.put(id, row.traceId());
