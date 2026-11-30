@@ -1,9 +1,12 @@
 package io.agentmanager.framework.controller;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -16,7 +19,9 @@ import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -36,6 +41,7 @@ import io.agentmanager.framework.service.SessionMessageStore;
 import io.agentmanager.framework.service.SkillCatalogService;
 import io.agentmanager.framework.service.StateDataParser;
 import io.agentmanager.framework.service.UserSkillService;
+import io.agentmanager.framework.util.TimeDisplay;
 
 /**
  * 调试数据端点：为 /debug 调试页面提供配置、数据库、Thread、记忆、工作区、日志等信息。
@@ -45,6 +51,29 @@ import io.agentmanager.framework.service.UserSkillService;
 public class DebugApiController {
     private static final Logger log = LoggerFactory.getLogger(DebugApiController.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /**
+     * 运营监控统计范围：空 userId / from / to = 不限（全部用户 / 全部时间）。
+     * 概览与工具统计统一用它拼条件，避免两个端点范围口径漂移。
+     */
+    private record MonitorScope(String userId, String from, String to) {
+        static MonitorScope all() {
+            return new MonitorScope(null, null, null);
+        }
+
+        boolean hasUser() {
+            return userId != null && !userId.isBlank();
+        }
+
+        boolean hasFrom() {
+            return from != null && !from.isBlank();
+        }
+
+        boolean hasTo() {
+            return to != null && !to.isBlank();
+        }
+    }
+
     /** 允许 tableStats 查询的表名白名单（防 SQL 注入） */
     private static final java.util.Set<String> STATS_TABLES = java.util.Set.of("agent_state", "agent_fs", "file_asset");
     /** 运营监控：跨用户会话列表返回上限（防大库拖垮调试页） */
@@ -64,6 +93,15 @@ public class DebugApiController {
     private static final int MONITOR_MESSAGE_PREVIEW_CHARS = 300;
     /** 关键词命中的上下文窗口（前后各 N 字） */
     private static final int MONITOR_MESSAGE_SNIPPET_RADIUS = 60;
+    /** 问答导出：单次最多轮次（防超大文件与内存占用） */
+    private static final int MONITOR_QA_EXPORT_MAX_TURNS = 5000;
+    /** 问答导出：扫描行数硬上限（防无时间范围时全表扫描拖垮 DB） */
+    private static final int MONITOR_QA_EXPORT_SCAN_ROWS = 200_000;
+    /** 跨表 slot 比较的显式排序规则（基线表 0900_ai_ci vs 新表 unicode_ci，见 V1 基线注释） */
+    private static final String MONITOR_SLOT_COLLATE = " COLLATE utf8mb4_unicode_ci";
+    /** 问答导出文件名时间戳 */
+    private static final DateTimeFormatter QA_EXPORT_STAMP =
+        DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
     /**
      * 会话 ↔ agent_state 关联条件（与 {@code ThreadController.AGENT_STATE_JOIN} 同口径）：
@@ -113,6 +151,9 @@ public class DebugApiController {
      */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private io.agentmanager.framework.sandbox.opensandbox.SandboxLifecycleManager sandboxLifecycle;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.config.StageProgressConfig stageProgressConfig;
 
     public DebugApiController(
         AgentManagerProperties props,
@@ -222,37 +263,55 @@ public class DebugApiController {
      * 归档开关关闭（AGENT_HISTORY_ARCHIVE_ENABLED=false）时消息类指标为 0（不报错）。
      * 另含异常会话指标：{@code sessions_with_error}（工具失败）、{@code sessions_pending_confirm}
      * （HITL 待确认）与两者并集 {@code sessions_with_problem}（判据见 {@link #loadMonitorProblems}）。
+     *
+     * <p><b>范围口径</b>：{@code userId}/{@code from}/{@code to} 可选，未填 = 全部用户 / 全部时间。
+     * 会话类指标按 {@code session_user.updated_at} 落在时间窗（与 {@code /monitor/sessions} 同口径），
+     * {@code new_sessions} 按 {@code created_at}；消息/工具指标按各自 {@code created_at}。
+     * {@code sessions_pending_confirm} 是实时状态，不做时间截断，仅按 {@code userId} 限定。
      */
     @GetMapping("/monitor/overview")
-    public Map<String, Object> monitorOverview() {
+    public Map<String, Object> monitorOverview(
+            @RequestParam(value = "userId", required = false) String userId,
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to) {
+        var scope = new MonitorScope(userId, from, to);
         var result = new LinkedHashMap<String, Object>();
         try (var conn = dataSource.getConnection()) {
-            try (var stmt = conn.createStatement();
-                 var rs = stmt.executeQuery(
-                     "SELECT COUNT(*) AS total_sessions, COUNT(DISTINCT user_id) AS total_users, "
-                         + "SUM(created_at >= CURDATE()) AS sessions_today, "
-                         + "SUM(updated_at >= CURDATE()) AS active_sessions_today "
-                         + "FROM session_user")) {
+            var sessionParams = new ArrayList<String>();
+            var sessionSql = new StringBuilder(
+                "SELECT COUNT(*) AS total_sessions, COUNT(DISTINCT su.user_id) AS total_users "
+                    + "FROM session_user su WHERE 1=1 ");
+            appendUserScope(sessionSql, sessionParams, scope);
+            appendTimeScope(sessionSql, sessionParams, scope, "su.updated_at");
+            try (var ps = prepare(conn, sessionSql.toString(), sessionParams);
+                 var rs = ps.executeQuery()) {
                 if (rs.next()) {
                     result.put("total_sessions", rs.getLong("total_sessions"));
                     result.put("total_users", rs.getLong("total_users"));
-                    result.put("sessions_today", rs.getLong("sessions_today"));
-                    result.put("active_sessions_today", rs.getLong("active_sessions_today"));
                 }
             }
+
+            var newSessionParams = new ArrayList<String>();
+            var newSessionSql = new StringBuilder("SELECT COUNT(*) FROM session_user su WHERE 1=1 ");
+            appendUserScope(newSessionSql, newSessionParams, scope);
+            appendTimeScope(newSessionSql, newSessionParams, scope, "su.created_at");
+            result.put("new_sessions", scalar(conn, newSessionSql.toString(), newSessionParams));
+
             long turns = 0;
             long answers = 0;
             long totalMessages = 0;
-            long messagesToday = 0;
-            try (var stmt = conn.createStatement();
-                 var rs = stmt.executeQuery(
-                     "SELECT role, COUNT(*) AS c, SUM(created_at >= CURDATE()) AS today "
-                         + "FROM session_message GROUP BY role")) {
+            var messageParams = new ArrayList<String>();
+            var messageSql = new StringBuilder(
+                "SELECT sm.role, COUNT(*) AS c FROM session_message sm WHERE 1=1 ");
+            appendTimeScope(messageSql, messageParams, scope, "sm.created_at");
+            appendUserSlotScope(messageSql, messageParams, scope, "sm.session_id");
+            messageSql.append("GROUP BY sm.role");
+            try (var ps = prepare(conn, messageSql.toString(), messageParams);
+                 var rs = ps.executeQuery()) {
                 while (rs.next()) {
                     var role = rs.getString("role");
                     var c = rs.getLong("c");
                     totalMessages += c;
-                    messagesToday += rs.getLong("today");
                     // 归档 role 存 MsgRole 枚举名（大写 USER/ASSISTANT/TOOL/SYSTEM）
                     if ("USER".equalsIgnoreCase(role)) {
                         turns += c; // 一条 USER 消息 = 一轮
@@ -264,10 +323,9 @@ public class DebugApiController {
             result.put("total_messages", totalMessages);
             result.put("total_turns", turns);
             result.put("total_answers", answers);
-            result.put("messages_today", messagesToday);
-            result.put("tool_calls_today", toolCallsToday(conn));
+            result.put("tool_calls", toolCallsInScope(conn, scope));
             // 问题会话：工具失败（error/denied/interrupted）或 HITL 待确认
-            var problems = loadMonitorProblems(conn);
+            var problems = loadMonitorProblems(conn, scope);
             result.put("sessions_with_error", (long) problems.errorCounts().size());
             result.put("sessions_pending_confirm", (long) problems.pendingSessions().size());
             result.put("sessions_with_problem", (long) problems.problemSessionCount());
@@ -279,18 +337,14 @@ public class DebugApiController {
         }
     }
 
-    /** 今日工具调用数（计数口径 = TOOL_CALL_START 行，与 /monitor/tools 同源） */
-    private long toolCallsToday(Connection conn) {
-        try (var stmt = conn.prepareStatement(
-                 "SELECT COUNT(*) FROM tool_audit_log "
-                     + "WHERE state = 'TOOL_CALL_START' AND created_at >= CURDATE()")) {
-            try (var rs = stmt.executeQuery()) {
-                return rs.next() ? rs.getLong(1) : 0;
-            }
-        } catch (Exception e) {
-            log.warn("monitor tool_calls_today failed: {}", e.getMessage());
-            return 0;
-        }
+    /** 范围内工具调用数（计数口径 = TOOL_CALL_START 行，与 /monitor/tools 同源） */
+    private static long toolCallsInScope(Connection conn, MonitorScope scope) throws java.sql.SQLException {
+        var params = new ArrayList<String>();
+        var sql = new StringBuilder(
+            "SELECT COUNT(*) FROM tool_audit_log t WHERE t.state = 'TOOL_CALL_START' ");
+        appendTimeScope(sql, params, scope, "t.created_at");
+        appendUserSlotScope(sql, params, scope, "t.session_id");
+        return scalar(conn, sql.toString(), params);
     }
 
     /**
@@ -307,62 +361,83 @@ public class DebugApiController {
      * fan-out 数据源。
      *
      * @param limit 最近明细返回上限（默认 50，钳制在 [1, {@value #MONITOR_TOOL_RECENT_MAX_LIMIT}]）
+     * @param userId 会话归属用户（精确；未填 = 全部用户）
+     * @param from   起始时间（tool_audit_log.created_at；未填 = 不限）
+     * @param to     结束时间（同上）
      */
     @GetMapping("/monitor/tools")
     public Map<String, Object> monitorTools(
-            @RequestParam(value = "limit", required = false, defaultValue = "50") Integer limitParam) {
+            @RequestParam(value = "limit", required = false, defaultValue = "50") Integer limitParam,
+            @RequestParam(value = "userId", required = false) String userId,
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to) {
         int limit = limitParam == null ? 50
             : Math.max(1, Math.min(limitParam, MONITOR_TOOL_RECENT_MAX_LIMIT));
+        var scope = new MonitorScope(userId, from, to);
         var result = new LinkedHashMap<String, Object>();
         try (Connection conn = dataSource.getConnection()) {
             // 失败数按工具归并（END 行维度），再并入 START 行聚合
             var errors = new LinkedHashMap<String, Long>();
-            try (var stmt = conn.createStatement();
-                 var rs = stmt.executeQuery(
-                     "SELECT tool_name, SUM(result_state = 'error') AS errors FROM tool_audit_log "
-                         + "WHERE state = 'TOOL_RESULT_END' GROUP BY tool_name")) {
+            var errorParams = new ArrayList<String>();
+            var errorSql = new StringBuilder(
+                "SELECT t.tool_name, SUM(t.result_state = 'error') AS errors FROM tool_audit_log t "
+                    + "WHERE t.state = 'TOOL_RESULT_END' ");
+            appendTimeScope(errorSql, errorParams, scope, "t.created_at");
+            appendUserSlotScope(errorSql, errorParams, scope, "t.session_id");
+            errorSql.append("GROUP BY t.tool_name");
+            try (var ps = prepare(conn, errorSql.toString(), errorParams);
+                 var rs = ps.executeQuery()) {
                 while (rs.next()) {
                     errors.put(rs.getString("tool_name"), rs.getLong("errors"));
                 }
             }
             var tools = new ArrayList<Map<String, Object>>();
-            try (var stmt = conn.createStatement();
-                 var rs = stmt.executeQuery(
-                     "SELECT tool_name, COUNT(*) AS calls, SUM(created_at >= CURDATE()) AS today, "
-                         + "MAX(created_at) AS last_call FROM tool_audit_log "
-                         + "WHERE state = 'TOOL_CALL_START' GROUP BY tool_name ORDER BY calls DESC")) {
+            var toolParams = new ArrayList<String>();
+            var toolSql = new StringBuilder(
+                "SELECT t.tool_name, COUNT(*) AS calls, MAX(t.created_at) AS last_call "
+                    + "FROM tool_audit_log t WHERE t.state = 'TOOL_CALL_START' ");
+            appendTimeScope(toolSql, toolParams, scope, "t.created_at");
+            appendUserSlotScope(toolSql, toolParams, scope, "t.session_id");
+            toolSql.append("GROUP BY t.tool_name ORDER BY calls DESC");
+            try (var ps = prepare(conn, toolSql.toString(), toolParams);
+                 var rs = ps.executeQuery()) {
                 while (rs.next()) {
                     var m = new LinkedHashMap<String, Object>();
                     m.put("tool_name", rs.getString("tool_name"));
                     m.put("calls", rs.getLong("calls"));
                     m.put("errors", errors.getOrDefault(rs.getString("tool_name"), 0L));
-                    m.put("today", rs.getLong("today"));
-                    m.put("last_call", rs.getTimestamp("last_call") != null
-                        ? rs.getTimestamp("last_call").toString() : null);
+                    m.put("last_call", TimeDisplay.formatOrNull(rs.getTimestamp("last_call")));
                     tools.add(m);
                 }
             }
             var recent = new ArrayList<Map<String, Object>>();
-            try (var stmt = conn.prepareStatement(
-                     "SELECT s.created_at, s.tool_name, s.session_id, s.tool_call_id, e.result_state "
-                         + "FROM tool_audit_log s "
-                         + "LEFT JOIN tool_audit_log e ON e.id = ("
-                         + "SELECT e2.id FROM tool_audit_log e2 "
-                         + "WHERE e2.tool_call_id = s.tool_call_id AND e2.session_id = s.session_id "
-                         + "AND e2.state = 'TOOL_RESULT_END' AND e2.created_at >= s.created_at "
-                         + "AND e2.id > s.id "
-                         + "AND e2.id < COALESCE((SELECT MIN(s2.id) FROM tool_audit_log s2 "
-                         + "WHERE s2.tool_call_id = s.tool_call_id AND s2.session_id = s.session_id "
-                         + "AND s2.state = 'TOOL_CALL_START' AND s2.id > s.id), 9223372036854775807) "
-                         + "ORDER BY e2.created_at ASC, e2.id ASC LIMIT 1) "
-                         + "WHERE s.state = 'TOOL_CALL_START' "
-                         + "ORDER BY s.created_at DESC LIMIT ?")) {
-                stmt.setInt(1, limit);
-                try (var rs = stmt.executeQuery()) {
+            var recentParams = new ArrayList<String>();
+            var recentSql = new StringBuilder(
+                "SELECT s.created_at, s.tool_name, s.session_id, s.tool_call_id, e.result_state "
+                    + "FROM tool_audit_log s "
+                    + "LEFT JOIN tool_audit_log e ON e.id = ("
+                    + "SELECT e2.id FROM tool_audit_log e2 "
+                    + "WHERE e2.tool_call_id = s.tool_call_id AND e2.session_id = s.session_id "
+                    + "AND e2.state = 'TOOL_RESULT_END' AND e2.created_at >= s.created_at "
+                    + "AND e2.id > s.id "
+                    + "AND e2.id < COALESCE((SELECT MIN(s2.id) FROM tool_audit_log s2 "
+                    + "WHERE s2.tool_call_id = s.tool_call_id AND s2.session_id = s.session_id "
+                    + "AND s2.state = 'TOOL_CALL_START' AND s2.id > s.id), 9223372036854775807) "
+                    + "ORDER BY e2.created_at ASC, e2.id ASC LIMIT 1) "
+                    + "WHERE s.state = 'TOOL_CALL_START' ");
+            appendTimeScope(recentSql, recentParams, scope, "s.created_at");
+            appendUserSlotScope(recentSql, recentParams, scope, "s.session_id");
+            recentSql.append("ORDER BY s.created_at DESC LIMIT ?");
+            try (var ps = conn.prepareStatement(recentSql.toString())) {
+                int idx = 1;
+                for (var p : recentParams) {
+                    ps.setString(idx++, p);
+                }
+                ps.setInt(idx, limit);
+                try (var rs = ps.executeQuery()) {
                     while (rs.next()) {
                         var m = new LinkedHashMap<String, Object>();
-                        m.put("created_at", rs.getTimestamp("created_at") != null
-                            ? rs.getTimestamp("created_at").toString() : null);
+                        m.put("created_at", TimeDisplay.formatOrNull(rs.getTimestamp("created_at")));
                         m.put("tool_name", rs.getString("tool_name"));
                         m.put("session_id", rs.getString("session_id"));
                         m.put("tool_call_id", rs.getString("tool_call_id"));
@@ -415,7 +490,7 @@ public class DebugApiController {
         var rows = new ArrayList<Map<String, Object>>();
         try (var conn = dataSource.getConnection()) {
             // 问题标记 + 每会话消息数（单次 GROUP BY 聚合，见 loadMonitorProblems）
-            var problems = loadMonitorProblems(conn);
+            var problems = loadMonitorProblems(conn, MonitorScope.all());
 
             var sql = new StringBuilder(
                 "SELECT su.session_id, su.user_id, su.remark, su.model, su.created_at, "
@@ -436,11 +511,11 @@ public class DebugApiController {
             }
             if (from != null && !from.isBlank()) {
                 sql.append("AND su.updated_at >= ? ");
-                params.add(from.trim());
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(from, false));
             }
             if (to != null && !to.isBlank()) {
                 sql.append("AND su.updated_at <= ? ");
-                params.add(to.trim());
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(to, true));
             }
             sql.append("GROUP BY su.session_id, su.user_id, su.remark, su.model, su.created_at, su.updated_at ");
             sql.append("ORDER BY GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) DESC ");
@@ -469,9 +544,9 @@ public class DebugApiController {
                         m.put("title", remark != null ? remark : "");
                         var model = rs.getString("model");
                         m.put("model", model != null ? model : "");
-                        m.put("created_at", createdAt != null ? createdAt.toString() : "");
-                        m.put("updated_at", updatedAt != null ? updatedAt.toString()
-                            : (createdAt != null ? createdAt.toString() : ""));
+                        m.put("created_at", TimeDisplay.format(createdAt));
+                        m.put("updated_at", updatedAt != null ? TimeDisplay.format(updatedAt)
+                            : TimeDisplay.format(createdAt));
                         m.put("message_count", problems.messageCounts().getOrDefault(sid, 0L));
                         m.put("turn_count", problems.turnCounts().getOrDefault(sid, 0L));
                         m.put("error_count", errorCount);
@@ -553,11 +628,11 @@ public class DebugApiController {
             }
             if (from != null && !from.isBlank()) {
                 sql.append("AND sm.created_at >= ? ");
-                params.add(from.trim());
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(from, false));
             }
             if (to != null && !to.isBlank()) {
                 sql.append("AND sm.created_at <= ? ");
-                params.add(to.trim());
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(to, true));
             }
             if (kw != null) {
                 // 正文在 JSON 中可能被转义（引号/反斜杠）：原样与 JSON 转义两种形态都粗筛，
@@ -602,7 +677,13 @@ public class DebugApiController {
                                     .equals(node.path("name").asText(""))) {
                             continue; // 合成提醒 / 压缩摘要不是真实问答
                         }
-                        var content = normalizeMessageText(StateDataParser.extractContentText(node));
+                        var rawMsgRole = rs.getString("role");
+                        var rawContent = StateDataParser.extractContentText(node);
+                        if ("assistant".equalsIgnoreCase(rawMsgRole)
+                                && (stageProgressConfig == null || stageProgressConfig.enabled())) {
+                            rawContent = io.agentmanager.framework.service.StageProgressParser.parse(rawContent).cleanText();
+                        }
+                        var content = normalizeMessageText(rawContent);
                         if (content.isEmpty()) {
                             continue; // 纯工具调用消息：对话日志只列有正文的问答
                         }
@@ -616,13 +697,12 @@ public class DebugApiController {
                         m.put("user_id", rs.getString("user_id"));
                         var remark = rs.getString("remark");
                         m.put("title", remark != null ? remark : "");
-                        var role = rs.getString("role");
-                        m.put("role", role != null ? role.toLowerCase(Locale.ROOT) : "");
+                        m.put("role", rawMsgRole != null ? rawMsgRole.toLowerCase(Locale.ROOT) : "");
                         m.put("content", snippet);
                         m.put("content_truncated", !snippet.equals(content));
                         m.put("content_length", content.length());
                         var createdAt = rs.getTimestamp("created_at");
-                        m.put("created_at", createdAt != null ? createdAt.toString() : "");
+                        m.put("created_at", TimeDisplay.format(createdAt));
                         m.put("msg_id", rs.getString("msg_id"));
                         var traceId = rs.getString("trace_id");
                         m.put("trace_id", traceId != null ? traceId : "");
@@ -648,6 +728,238 @@ public class DebugApiController {
             log.warn("monitor messages failed: {}", e.getMessage());
             return Map.of("messages", rows, "count", rows.size(), "hasMore", false, "error", e.getMessage());
         }
+    }
+
+    /**
+     * 运营监控：把查询范围内的用户提问与对应回答导出为 CSV（UTF-8 BOM + RFC4180，Excel 可直接打开）。
+     *
+     * <p>取数与 {@link #monitorMessages} 同源（{@code session_message} JOIN {@code session_user}，
+     * slot 双形态归属用户）。以归档轨 USER 消息为轮次边界：提问之后的 ASSISTANT 消息（可能多条，
+     * 含工具调用后的最终回答）合并为该轮回答。时间窗口只约束提问时间——提问落在 [from,to]
+     * 才导出该轮，回答即使晚于 to 也一并带上；{@code keyword} 在轮级按「提问或回答包含」过滤。
+     *
+     * <p>上限 {@value #MONITOR_QA_EXPORT_MAX_TURNS} 轮，触顶时响应头
+     * {@code X-Export-Truncated=true}，前端提示缩小范围。
+     */
+    @GetMapping("/monitor/qa-export")
+    public ResponseEntity<byte[]> monitorQaExport(
+            @RequestParam(value = "userId", required = false) String userId,
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to,
+            @RequestParam(value = "keyword", required = false) String keyword) {
+        var kw = keyword != null && !keyword.isBlank() ? keyword.trim() : null;
+        var toInstant = TimeDisplay.parseQueryBoundToInstant(to, true);
+        if (to != null && !to.isBlank() && toInstant == null) {
+            log.warn("monitor qa export: invalid to={} — 忽略时间上界", to);
+        }
+        var turns = new ArrayList<QaTurn>();
+        boolean truncated = false;
+        try (var conn = dataSource.getConnection()) {
+            var sql = new StringBuilder(
+                "SELECT sm.id, sm.session_id, sm.role, sm.msg_data, sm.created_at, sm.trace_id, "
+                    + "su.session_id AS business_sid, su.user_id, su.remark "
+                    + "FROM session_message sm JOIN session_user su "
+                    + "ON SUBSTRING_INDEX(sm.session_id, ':', 1) = su.session_id "
+                    + "OR SUBSTRING_INDEX(sm.session_id, ':', -1) = su.session_id "
+                    + "WHERE sm.kind = ? AND sm.role IN ('USER', 'ASSISTANT') ");
+            var params = new ArrayList<String>();
+            params.add(SessionMessageStore.KIND_MESSAGE);
+            if (userId != null && !userId.isBlank()) {
+                sql.append("AND su.user_id = ? ");
+                params.add(userId.trim());
+            }
+            if (from != null && !from.isBlank()) {
+                sql.append("AND sm.created_at >= ? ");
+                params.add(TimeDisplay.parseQueryBoundToUtcSql(from, false));
+            }
+            sql.append("ORDER BY su.session_id, sm.id LIMIT ?");
+            try (var ps = conn.prepareStatement(sql.toString())) {
+                int idx = 1;
+                for (var p : params) {
+                    ps.setString(idx++, p);
+                }
+                ps.setInt(idx, MONITOR_QA_EXPORT_SCAN_ROWS + 1);
+                boolean stageEnabled = stageProgressConfig == null || stageProgressConfig.enabled();
+                try (var rs = ps.executeQuery()) {
+                    var seen = new HashSet<Long>();
+                    int scanned = 0;
+                    String groupSid = null;
+                    String groupUser = "";
+                    String groupTitle = "";
+                    boolean sessionDone = false;
+                    String qText = null;
+                    String qTime = "";
+                    String qTrace = "";
+                    var answer = new StringBuilder();
+                    String aTime = "";
+                    String aTrace = "";
+                    while (rs.next()) {
+                        if (++scanned > MONITOR_QA_EXPORT_SCAN_ROWS) {
+                            truncated = true;
+                            break;
+                        }
+                        if (!seen.add(rs.getLong("id"))) {
+                            continue;
+                        }
+                        var sid = rs.getString("business_sid");
+                        if (groupSid == null || !groupSid.equals(sid)) {
+                            if (!flushQaTurn(turns, kw, groupUser, groupSid, groupTitle,
+                                    qText, qTime, answer, aTime, qTrace, aTrace)) {
+                                truncated = true;
+                                break;
+                            }
+                            groupSid = sid;
+                            groupUser = rs.getString("user_id");
+                            groupTitle = rs.getString("remark");
+                            sessionDone = false;
+                            qText = null;
+                            qTime = "";
+                            qTrace = "";
+                            answer.setLength(0);
+                            aTime = "";
+                            aTrace = "";
+                        }
+                        if (sessionDone) {
+                            continue;
+                        }
+                        var role = rs.getString("role");
+                        var createdAt = rs.getTimestamp("created_at");
+                        var node = parseMonitorMessage(rs.getString("msg_data"));
+                        if (node == null || StateDataParser.isSyntheticReminder(node)
+                                || SessionMessageStore.SUMMARY_MESSAGE_NAME
+                                    .equals(node.path("name").asText(""))) {
+                            continue;
+                        }
+                        var rawContent = StateDataParser.extractContentText(node);
+                        if ("assistant".equalsIgnoreCase(role) && stageEnabled) {
+                            rawContent = io.agentmanager.framework.service.StageProgressParser
+                                .parse(rawContent).cleanText();
+                        }
+                        var content = rawContent == null ? "" : rawContent.strip();
+                        var time = TimeDisplay.format(createdAt);
+                        var trace = rs.getString("trace_id");
+                        if ("USER".equalsIgnoreCase(role)) {
+                            if (!flushQaTurn(turns, kw, groupUser, groupSid, groupTitle,
+                                    qText, qTime, answer, aTime, qTrace, aTrace)) {
+                                truncated = true;
+                                break;
+                            }
+                            qText = null;
+                            answer.setLength(0);
+                            aTime = "";
+                            aTrace = "";
+                            if (toInstant != null && createdAt != null
+                                    && createdAt.toInstant().isAfter(toInstant)) {
+                                sessionDone = true;
+                                continue;
+                            }
+                            if (content.isEmpty()) {
+                                continue;
+                            }
+                            qText = content;
+                            qTime = time;
+                            qTrace = trace;
+                        } else if ("ASSISTANT".equalsIgnoreCase(role) && qText != null
+                                && !content.isEmpty()) {
+                            if (!answer.isEmpty()) {
+                                answer.append("\n\n");
+                            }
+                            answer.append(content);
+                            aTime = time;
+                            if (aTrace.isBlank() && trace != null) {
+                                aTrace = trace;
+                            }
+                        }
+                    }
+                    if (!truncated) {
+                        truncated = !flushQaTurn(turns, kw, groupUser, groupSid, groupTitle,
+                            qText, qTime, answer, aTime, qTrace, aTrace);
+                    }
+                }
+            }
+            var body = buildQaCsv(turns);
+            var stamp = LocalDateTime.now().format(QA_EXPORT_STAMP);
+            var headers = new HttpHeaders();
+            headers.setContentType(new MediaType("text", "csv", StandardCharsets.UTF_8));
+            headers.set(HttpHeaders.CONTENT_DISPOSITION,
+                "attachment; filename=\"monitor-qa-" + stamp + ".csv\"");
+            headers.set(HttpHeaders.CACHE_CONTROL, "no-store");
+            headers.set("X-Export-Truncated", truncated ? "true" : "false");
+            headers.set("X-Export-Turns", String.valueOf(turns.size()));
+            return new ResponseEntity<>(
+                ("\uFEFF" + body).getBytes(StandardCharsets.UTF_8), headers, HttpStatus.OK);
+        } catch (Exception e) {
+            log.warn("monitor qa export failed: {}", e.getMessage());
+            byte[] err;
+            try {
+                err = MAPPER.writeValueAsBytes(Map.of("error",
+                    e.getMessage() != null ? e.getMessage() : "export failed"));
+            } catch (Exception ignore) {
+                err = "{\"error\":\"export failed\"}".getBytes(StandardCharsets.UTF_8);
+            }
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(err);
+        }
+    }
+
+    /** 单轮问答导出记录 */
+    private record QaTurn(String userId, String sessionId, String title,
+                          String questionTime, String question,
+                          String answerTime, String answer, String traceId) {}
+
+    /**
+     * 落一轮问答（关键词轮级过滤 + 上限判定）。
+     *
+     * @return false 表示已达导出上限，调用方应停止扫描并置 {@code truncated}
+     */
+    private static boolean flushQaTurn(List<QaTurn> out, String keyword,
+                                       String userId, String sessionId, String title,
+                                       String qText, String qTime, StringBuilder answer,
+                                       String aTime, String qTrace, String aTrace) {
+        if (qText == null || qText.isEmpty()) {
+            return true;
+        }
+        var answerText = answer.toString();
+        if (keyword != null) {
+            var low = keyword.toLowerCase(Locale.ROOT);
+            var hit = qText.toLowerCase(Locale.ROOT).contains(low)
+                || answerText.toLowerCase(Locale.ROOT).contains(low);
+            if (!hit) {
+                return true;
+            }
+        }
+        if (out.size() >= MONITOR_QA_EXPORT_MAX_TURNS) {
+            return false;
+        }
+        var trace = qTrace != null && !qTrace.isBlank() ? qTrace : aTrace;
+        out.add(new QaTurn(userId, sessionId, title, qTime, qText, aTime, answerText,
+            trace != null ? trace : ""));
+        return true;
+    }
+
+    private static String buildQaCsv(List<QaTurn> turns) {
+        var sb = new StringBuilder();
+        sb.append(csvRow("用户", "会话ID", "会话标题", "提问时间", "用户提问",
+            "回答时间", "助手回答", "trace_id"));
+        for (var t : turns) {
+            sb.append(csvRow(t.userId(), t.sessionId(), t.title(), t.questionTime(),
+                t.question(), t.answerTime(), t.answer(), t.traceId()));
+        }
+        return sb.toString();
+    }
+
+    /** RFC4180 单元格：始终加引号，内部引号双写（含逗号/换行天然安全） */
+    private static String csvRow(String... cells) {
+        var sb = new StringBuilder();
+        for (int i = 0; i < cells.length; i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            var v = cells[i] != null ? cells[i] : "";
+            sb.append('"').append(v.replace("\"", "\"\"")).append('"');
+        }
+        return sb.append("\r\n").toString();
     }
 
     /** 单条归档消息 JSON → 消息节点；解析失败返回 null（跳过，fail-soft） */
@@ -719,11 +1031,15 @@ public class DebugApiController {
      * （{@code gw-<hash>}）。只取一段会把 Channel 会话全归到网关键（不在 session_user 中），
      * 产生「概览有、列表无」的幽灵计数。故按完整 slot 分组后用前缀/后缀双形态与已登记集合匹配。
      */
-    private MonitorProblems loadMonitorProblems(Connection conn) throws java.sql.SQLException {
-        // 已登记业务会话 id（session_user 为权威来源）
+    private MonitorProblems loadMonitorProblems(Connection conn, MonitorScope scope)
+            throws java.sql.SQLException {
+        // 已登记业务会话 id（session_user 为权威来源；按 userId 限定，时间窗只作用于消息聚合）
         var known = new java.util.HashSet<String>();
-        try (var stmt = conn.createStatement();
-             var rs = stmt.executeQuery("SELECT session_id FROM session_user")) {
+        var knownParams = new ArrayList<String>();
+        var knownSql = new StringBuilder("SELECT su.session_id FROM session_user su WHERE 1=1 ");
+        appendUserScope(knownSql, knownParams, scope);
+        try (var ps = prepare(conn, knownSql.toString(), knownParams);
+             var rs = ps.executeQuery()) {
             while (rs.next()) {
                 var sid = rs.getString("session_id");
                 if (sid != null && !sid.isBlank()) {
@@ -735,12 +1051,16 @@ public class DebugApiController {
         var messageCounts = new java.util.HashMap<String, Long>();
         var turnCounts = new java.util.HashMap<String, Long>();
         var errorCounts = new java.util.HashMap<String, Long>();
-        try (var stmt = conn.createStatement();
-             var rs = stmt.executeQuery(
-                 "SELECT session_id, COUNT(*) AS total, "
-                     + "SUM(CASE WHEN role = 'USER' THEN 1 ELSE 0 END) AS turns, "
-                     + "SUM(CASE WHEN (" + TOOL_ERROR_PREDICATE + ") THEN 1 ELSE 0 END) AS errors "
-                     + "FROM session_message GROUP BY session_id")) {
+        var aggParams = new ArrayList<String>();
+        var aggSql = new StringBuilder(
+            "SELECT sm.session_id, COUNT(*) AS total, "
+                + "SUM(CASE WHEN sm.role = 'USER' THEN 1 ELSE 0 END) AS turns, "
+                + "SUM(CASE WHEN (" + TOOL_ERROR_PREDICATE + ") THEN 1 ELSE 0 END) AS errors "
+                + "FROM session_message sm WHERE 1=1 ");
+        appendTimeScope(aggSql, aggParams, scope, "sm.created_at");
+        aggSql.append("GROUP BY sm.session_id");
+        try (var ps = prepare(conn, aggSql.toString(), aggParams);
+             var rs = ps.executeQuery()) {
             while (rs.next()) {
                 var businessSid = resolveBusinessSid(rs.getString("session_id"), known);
                 if (businessSid == null) {
@@ -768,6 +1088,70 @@ public class DebugApiController {
             }
         }
         return new MonitorProblems(messageCounts, turnCounts, errorCounts, pending);
+    }
+
+    /** 绑定字符串参数（仅运营监控的只读查询使用，参数一律来自请求过滤条件） */
+    private static java.sql.PreparedStatement prepare(Connection conn, String sql, List<String> params)
+            throws java.sql.SQLException {
+        var ps = conn.prepareStatement(sql);
+        for (int i = 0; i < params.size(); i++) {
+            ps.setString(i + 1, params.get(i));
+        }
+        return ps;
+    }
+
+    /** 单值计数查询（无结果返回 0） */
+    private static long scalar(Connection conn, String sql, List<String> params)
+            throws java.sql.SQLException {
+        try (var ps = prepare(conn, sql, params);
+             var rs = ps.executeQuery()) {
+            return rs.next() ? rs.getLong(1) : 0L;
+        }
+    }
+
+    /** 追加 session_user 用户条件（别名固定 su） */
+    private static void appendUserScope(StringBuilder sql, List<String> params, MonitorScope scope) {
+        if (scope.hasUser()) {
+            sql.append("AND su.user_id = ? ");
+            params.add(scope.userId().trim());
+        }
+    }
+
+    /** 追加时间窗条件（{@code column} 为完整列名，可带表别名）；时间界为展示时区本地时间，绑定前转 UTC */
+    private static void appendTimeScope(StringBuilder sql, List<String> params,
+            MonitorScope scope, String column) {
+        if (scope.hasFrom()) {
+            sql.append("AND ").append(column).append(" >= ? ");
+            params.add(TimeDisplay.parseQueryBoundToUtcSql(scope.from(), false));
+        }
+        if (scope.hasTo()) {
+            sql.append("AND ").append(column).append(" <= ? ");
+            params.add(TimeDisplay.parseQueryBoundToUtcSql(scope.to(), true));
+        }
+    }
+
+    /**
+     * 追加「会话归属用户」条件：{@code session_id} 是 slot 复合键，按前缀（Channel 形态 =
+     * 业务会话）/ 后缀（规范形态 = 业务会话）双形态匹配已登记会话，与
+     * {@link #resolveBusinessSid} 同口径。用 EXISTS 避免 JOIN 双命中导致重复计数。
+     *
+     * <p>两侧显式 {@code COLLATE utf8mb4_unicode_ci}：基线表（如 {@code tool_audit_log}）落成
+     * server 默认的 {@code 0900_ai_ci}，与 {@code session_user}（unicode_ci）直接比较会报
+     * Illegal mix of collations（见 V1 基线注释）。
+     */
+    private static void appendUserSlotScope(StringBuilder sql, List<String> params,
+            MonitorScope scope, String sessionIdExpr) {
+        if (!scope.hasUser()) {
+            return;
+        }
+        var prefix = "SUBSTRING_INDEX(" + sessionIdExpr + ", ':', 1)" + MONITOR_SLOT_COLLATE;
+        var suffix = "SUBSTRING_INDEX(" + sessionIdExpr + ", ':', -1)" + MONITOR_SLOT_COLLATE;
+        sql.append("AND EXISTS (SELECT 1 FROM session_user su WHERE su.user_id = ? AND (")
+            .append(prefix).append(" = su.session_id").append(MONITOR_SLOT_COLLATE)
+            .append(" OR ")
+            .append(suffix).append(" = su.session_id").append(MONITOR_SLOT_COLLATE)
+            .append(")) ");
+        params.add(scope.userId().trim());
     }
 
     /**
@@ -985,13 +1369,14 @@ public class DebugApiController {
      */
     @GetMapping("/workspace")
     public Map<String, Object> workspace() {
-        var base = Path.of(props.resolvedConfigDir()).resolve(".agentscope").resolve("workspace");
+        var base = Path.of(props.resolvedWorkspaceBaseDir()).resolve(".agentscope").resolve("workspace");
         if (!Files.exists(base)) {
             return Map.of("exists", false, "path", base.toString(), "files", List.of(),
-                "sandbox_mode", sandboxRuntime.enabled());
+                "truncated", false, "sandbox_mode", sandboxRuntime.enabled());
         }
-        return Map.of("exists", true, "path", base.toString(), "files", listWorkspaceFiles(base, base),
-            "sandbox_mode", sandboxRuntime.enabled());
+        var scan = listWorkspaceFilesBounded(base);
+        return Map.of("exists", true, "path", base.toString(), "files", scan.files(),
+            "truncated", scan.truncated(), "sandbox_mode", sandboxRuntime.enabled());
     }
 
     /** 系统日志（内存 Appender，最近 500 条） */
@@ -1041,24 +1426,56 @@ public class DebugApiController {
         }
     }
 
-    private List<Map<String, Object>> listWorkspaceFiles(Path root, Path current) {
+    private record WorkspaceScanResult(List<Map<String, Object>> files, boolean truncated) {
+    }
+
+    private WorkspaceScanResult listWorkspaceFilesBounded(Path root) {
+        final int maxFiles = 500;
+        final int maxDepth = 6;
         var files = new ArrayList<Map<String, Object>>();
-        try (var stream = Files.walk(current)) {
-            for (var p : stream.filter(Files::isRegularFile).toList()) {
-                try {
-                    files.add(Map.of(
-                        "path", root.relativize(p).toString(),
-                        "size", Files.size(p),
-                        "modified", Files.getLastModifiedTime(p).toString()
-                    ));
-                } catch (IOException e) {
-                    log.debug("Skipping file during workspace scan: {}", e.getMessage());
-                }
-            }
+        var truncated = new java.util.concurrent.atomic.AtomicBoolean(false);
+        try {
+            Files.walkFileTree(root, java.util.EnumSet.noneOf(java.nio.file.FileVisitOption.class), maxDepth,
+                new java.nio.file.SimpleFileVisitor<>() {
+                    @Override
+                    public java.nio.file.FileVisitResult preVisitDirectory(
+                            Path dir, java.nio.file.attribute.BasicFileAttributes attrs) {
+                        if (attrs.isSymbolicLink()) {
+                            return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                        }
+                        if (!dir.equals(root) && ".skills-cache".equals(dir.getFileName().toString())) {
+                            return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                        }
+                        return java.nio.file.FileVisitResult.CONTINUE;
+                    }
+
+                    @Override
+                    public java.nio.file.FileVisitResult visitFile(
+                            Path file, java.nio.file.attribute.BasicFileAttributes attrs) {
+                        if (attrs.isSymbolicLink() || !attrs.isRegularFile()) {
+                            return java.nio.file.FileVisitResult.CONTINUE;
+                        }
+                        if (files.size() >= maxFiles) {
+                            truncated.set(true);
+                            return java.nio.file.FileVisitResult.TERMINATE;
+                        }
+                        files.add(Map.of(
+                            "path", root.relativize(file).toString(),
+                            "size", attrs.size(),
+                            "modified", attrs.lastModifiedTime().toString()
+                        ));
+                        return java.nio.file.FileVisitResult.CONTINUE;
+                    }
+
+                    @Override
+                    public java.nio.file.FileVisitResult visitFileFailed(Path file, IOException exc) {
+                        return java.nio.file.FileVisitResult.CONTINUE;
+                    }
+                });
         } catch (IOException e) {
             log.warn("Workspace scan failed: {}", e.getMessage());
         }
-        return files;
+        return new WorkspaceScanResult(files, truncated.get());
     }
 
     private String maskSecret(String secret) {

@@ -3,6 +3,7 @@
 // 概览（kv + Pod 实时表 + 事件时间线）/ 调试（ChatPane 复用，agentBase 直连业务运行时）/
 // 会话（threads 前端直取，按 userId 隔离）/ 技能（包级只读 + L4）/ 版本（copy-on-write 链 + 升级）/
 // 调用凭证（API Key 作用域过滤 + curl 示例）。tab 经 URL query 同步（刷新保位）。
+import { formatDate, formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -32,14 +33,15 @@ export default function AgentDetailPage() {
   const tab = params.get("tab") ?? "overview";
   const [detail, setDetail] = useState<ServiceDetail | null>(null);
   const [msg, setMsg] = useState("");
+  const [loadErr, setLoadErr] = useState("");
   // 删除确认后置位：暂停页面级 5s 轮询（徽标/Pod 表/时间线同一 detail 状态派生），
   // 避免删除进行中打出 agentDetail 404（issue #377；#376 起 SSOT 派生）
   const [deleting, setDeleting] = useState(false);
   const writable = wsRole === "owner" || wsRole === "admin";
 
   const load = useCallback(async () => {
-    try { setDetail(await api.console.agentDetail(ws, sid)); setMsg(""); }
-    catch (e: any) { setMsg(`加载失败: ${e.message}`); }
+    try { setDetail(await api.console.agentDetail(ws, sid)); setLoadErr(""); }
+    catch (e: any) { setLoadErr(`加载失败: ${e.message}`); }
   }, [ws, sid]);
   // 非法 ID（NaN/0/负数）直接进错误态（issue #152：曾既不请求也不置错误，永久「加载中…」）
   const invalidId = !Number.isInteger(sid) || sid <= 0;
@@ -56,8 +58,8 @@ export default function AgentDetailPage() {
   const act = async (action: "publish" | "unpublish" | "republish" | "register", okMsg: string) => {
     try {
       await api.console.agentAction(ws, sid, action);
-      setMsg(okMsg);
       await load();
+      setMsg(okMsg);
     } catch (e: any) { setMsg(`操作失败: ${e.message}`); }
   };
   const remove = async () => {
@@ -72,7 +74,7 @@ export default function AgentDetailPage() {
       Agent 不存在：非法 ID（{String(id)}）
     </div>
   );
-  if (msg && !detail) return <div className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-700">{msg}</div>;
+  if ((msg || loadErr) && !detail) return <div className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-700">{msg || loadErr}</div>;
   if (!detail) return <p className="text-sm text-gray-400">加载中…</p>;
 
   const model = (() => { try { return JSON.parse(detail.envJson || "{}")["LLM_MODEL"] || "—"; } catch { return "—"; } })();
@@ -105,7 +107,7 @@ export default function AgentDetailPage() {
           {writable && detail.status !== "stopped" && <Btn kind="danger" onClick={() => act("unpublish", "已下线")}>下线</Btn>}
           {writable && <Btn kind="danger" onClick={remove}>删除</Btn>}
         </>} />
-      {msg && <div className="mb-3 rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-700">{msg}</div>}
+      {(msg || loadErr) && <div className="mb-3 rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-700">{msg || loadErr}</div>}
 
       <div className="mb-4 flex gap-0.5 overflow-x-auto border-b border-gray-200" data-testid="detail-tabs">
         {TABS.map((t) => (
@@ -160,7 +162,7 @@ function OverviewTab({ detail, model }: { detail: ServiceDetail; model: string }
             <li key={e.id} className="relative border-l border-gray-200 pb-3.5 pl-5">
               <span className={`absolute -left-[3.5px] top-1.5 size-1.5 rounded-full ${["running", "deploying", "created"].includes(e.toStatus) ? "bg-emerald-500" : e.toStatus === "stopped" ? "bg-gray-300" : "bg-red-500"}`} />
               <span className="text-[13px]">{e.reason || `${e.fromStatus} → ${e.toStatus}`}</span>
-              <small className="block text-[11px] text-gray-400">{new Date(e.createdAt).toLocaleString("zh-CN", { hour12: false })}</small>
+              <small className="block text-[11px] text-gray-400">{formatDateTime(e.createdAt)}</small>
             </li>
           ))}
           {detail.events.length === 0 && <p className="text-sm text-gray-400">暂无事件</p>}
@@ -262,7 +264,7 @@ function ThreadsTab({ shortName, uid }: { shortName: string; uid: string }) {
               <td className="p-2.5 font-mono text-xs">{t.user_id || uid}</td>
               <td className="p-2.5 text-xs">{t.model || "system"}</td>
               <td className="p-2.5">{t.message_count ?? "—"}</td>
-              <td className="p-2.5 text-xs text-gray-500">{(t.updated_at ?? "").replace("T", " ").slice(0, 19)}</td>
+              <td className="p-2.5 text-xs text-gray-500">{formatDateTime(t.updated_at)}</td>
               <td className="p-2.5 text-right">
                 <span className="inline-flex gap-1">
                   <Btn sm data-testid={`thread-replay-${t.session_id}`} onClick={() => setReplayTo(t.session_id)}>回放</Btn>
@@ -449,7 +451,7 @@ function CredentialsTab({ ws, sid, detail, writable }: { ws: number; sid: number
               <td className="p-2.5 font-medium">{k.name}</td>
               <td className="p-2.5 font-mono text-xs">{k.keyPrefix}****（仅创建时可见明文）</td>
               <td className="p-2.5"><Badge status={k.status === "active" ? "running" : "stopped"}>{k.status === "active" ? "启用" : k.status === "revoked" ? "已吊销" : "已过期"}</Badge></td>
-              <td className="p-2.5 text-xs">{k.expiresAt ? new Date(k.expiresAt).toLocaleDateString() : "永不过期"}</td>
+              <td className="p-2.5 text-xs">{k.expiresAt ? formatDate(k.expiresAt) : "永不过期"}</td>
               <td className="p-2.5 text-right">{k.status === "active" && <Btn sm kind="danger" onClick={() => revoke(k.id)}>吊销</Btn>}</td>
             </tr>
           ))}

@@ -10,6 +10,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/platform-backend ./cmd/server
 
 FROM alpine:3.20
+ENV TZ=UTC
 RUN apk add --no-cache tzdata ca-certificates curl && adduser -D -u 10001 app
 COPY --from=builder /out/platform-backend /usr/local/bin/platform-backend
 USER app

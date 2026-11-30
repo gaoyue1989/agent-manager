@@ -250,8 +250,7 @@ docs/design/sandbox-skills-syncd-design-261112.md（排障 runbook 见其 §10.4
    **控制台创建/编辑自动建池**（2026-11-24）：创建 agent 表单显式开启沙箱时，发布链路自动确保
    `{k8s名}-pool`（容量取创建页四值，缺省 `{1,1,2,3}`）并注入 `SANDBOX_POOL_REF`；平台未配置
    OpenSandbox 时跳过（框架降级直建），已配置但建池失败则发布失败（fail-fast）。编辑保存同样幂等
-   确保（池被手工删除后自动补回）。池镜像取服务/平台 `SANDBOX_IMAGE`，**必须为含 skills-syncd 的
-   overlay 镜像**（§四·1），否则技能同步不生效。池模板参数（镜像/init 镜像/skillsync/容量）落平台表
+   确保（池被手工删除后自动补回）。池镜像取服务/平台 `SANDBOX_IMAGE`；推荐含 `skills-syncd` 的 overlay 镜像（§四·1）以使用共享 `/skills-store` 农场模式；若未含 `skills-syncd` 或 `/skills-store` 缺失，agent-framework 默认开启 `SANDBOX_SKILLS_FALLBACK_MODE=push`（自动将技能包推送至 `/tmp/.skills-store`，可通过 `SANDBOX_SKILLS_FALLBACK_MODE=off` 关闭；相关调优键 `SANDBOX_SKILLS_FALLBACK_STORE_DIR` / `MAX_BYTES` / `MAX_CONCURRENCY` / `ACQUIRE_TIMEOUT_MS` / `ON_VERSION_MISMATCH` 与 `SKILLSYNC_BUNDLE_CACHE_DIR`）。池模板参数（镜像/init 镜像/skillsync/容量）落平台表
    `sandbox_pool_configs` 供运维侧编辑回显；模板变更走「删除重建」（上游 PUT 只支持容量），仅容量
    变更原地 PUT。删除服务自动删除绑定池并清理配置行；上游不可达时拒绝删除（fail-closed 防孤儿池）。
    **OpenSandbox 是外部服务**：平台只经其 API（建池模板的 env/args）传递同步配置，不向其命名空间写
@@ -326,7 +325,7 @@ Republish 出口 `dropEmptyEnv` 兜底 + UpdateEnv 三态「空串=删除」）�
 
 Checkpoint DSN 模板（新发布服务由平台自动派生 per-service 库名，见「运维备忘 4」）：
 ```
-jdbc:mysql://oaf-mysql.agent-platform.svc.cluster.local:3306/oaf_checkpoint?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+jdbc:mysql://oaf-mysql.agent-platform.svc.cluster.local:3306/oaf_checkpoint?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
 ```
 
 评测飞轮外链（可选，前端构建时注入；未配置则控制台隐藏入口）：
@@ -352,6 +351,8 @@ jdbc:mysql://oaf-mysql.agent-platform.svc.cluster.local:3306/oaf_checkpoint?useS
    - **OpenViking 由外部提供服务**（与外部 MySQL/Redis 同模式，平台不部署）：接入契约 = 服务可达（业务 Pod 网络）+ `server.auth_mode="api_key"` + root key 交 backend + VLM/embedding 供给由外部运维保障（检索热路径依赖 embedding——免费/限速档不可用，实测 50 次/日即 429）
    - 启用：`kubectl -n agent-platform set env deploy/platform-backend OPENVIKING_ENABLED=true OPENVIKING_BASE_URL=<外部服务地址> OPENVIKING_ROOT_API_KEY=<root-key>` 后 rollout restart；三个变量同时配置才生效——`OPENVIKING_ENABLED=false` 即总开关关闭（issue #414：紧急回退/灰度手段，此时即使 URL/RootKey 在位发布链路也完全不感知 OpenViking）；启用后**新发布默认** `AGENT_MEMORY_PROVIDER=openviking`（服务显式 `local` 退出；平台未启用时显式 `openviking` 400 拒绝）
    - 切换：`AGENT_MEMORY_PROVIDER` 发布期固化于服务 env，切换 = PATCH `/services/{id}/env`（含该键）+ 滚动重启；`OVK_SESSION_COMMIT`（会话归档+自动提取，默认 false=逐 turn remember）/`OVK_KNOWLEDGE_IMPORT`/`OVK_SHARED_SKILLS`/`OVK_MCP_SHARED_CONTEXT`（服务级共享检索 MCP）逐服务开关
+   - per-user key 签发（Studio/外部 MCP 凭证访问）：`POST /api/v1/admin/services/{id}/memory-keys {"userId":"..."}`（JWT-admin/AUTH_TOKEN），明文一次性返回，同参数幂等；轮换 seed 即作废该服务全部旧 key
+   - 存量记忆不迁移（新起点）；服务删除 best-effort 同步删 account（OpenViking 故障不阻断，残留手工清理）；发布期建户失败即发布失败（不留半配置记录）
 
 10. **工具调用观测栈（tool-call-observability-design-261121，可选）**：Prometheus + Grafana 面板（用户侧 /console/observability、运维侧 /admin/observability）。
    - 部署：预置镜像导入 kind（`docker pull prom/prometheus:v2.53.0 && docker pull grafana/grafana:11.1.0 && docker save <两镜像> | sudo ctr -n k8s.io images import`）→ `kubectl apply -f manifests/prometheus.yaml -f manifests/grafana.yaml`；backend `PROMETHEUS_URL` 已在 platform.yaml（指向集群内 `prometheus:9090`），改过 env 的话重新 apply platform.yaml 或 `set env` 后 rollout restart
@@ -359,8 +360,6 @@ jdbc:mysql://oaf-mysql.agent-platform.svc.cluster.local:3306/oaf_checkpoint?useS
    - **抓取发现 = 注解驱动**：业务 Pod 注解由发布链路下发（prometheus.io/scrape/port=9091/path），**存量服务 republish 后才接入**；未接入/离线/零调用在面板「Agent 维度」表显示「无数据」
    - 指标端点 9091 为 framework 管理端口，Service/Ingress 不暴露、不出数据面；验证：`kubectl -n agent-platform exec <agent-pod> -- wget -qO- localhost:9091/actuator/prometheus | grep oaf_tool_calls`
    - 回滚：`kubectl delete -f manifests/grafana.yaml -f manifests/prometheus.yaml`（platform-data 的 prometheus/ subPath 数据保留；backend PROMETHEUS_URL 置空后面板 503 错误态，其余功能不受影响）
-   - per-user key 签发（Studio/外部 MCP 凭证访问）：`POST /api/v1/admin/services/{id}/memory-keys {"userId":"..."}`（JWT-admin/AUTH_TOKEN），明文一次性返回，同参数幂等；轮换 seed 即作废该服务全部旧 key
-   - 存量记忆不迁移（新起点）；服务删除 best-effort 同步删 account（OpenViking 故障不阻断，残留手工清理）；发布期建户失败即发布失败（不留半配置记录）
 
 ## 六、业务 Deployment 环境模板（DEPLOYMENT_TEMPLATE，可选）
 
@@ -416,7 +415,7 @@ kubectl -n agent-platform set env deploy/platform-backend INGRESS_TEMPLATE-  # �
 - **不设置 `INGRESS_TEMPLATE` = 纯内置构造**。**模板仅 host 模式可用**（`INGRESS_HOST_SUFFIX` 非空；router 模式无 per-service Ingress，suffix 空 + 模板非空启动即拒）。
 - 占位符发布期按服务替换：`{{K8S_NAME}}`（backend 指向 `{{K8S_NAME}}-svc`）；**不得硬编码服务名/metadata.name**（启动探针即拒绝）。
 - `annotations`/`labels` 按 key 合并（只写新增项即保留内置注解）；**`rules`/`tls` 写了即整体替换**——写 rules 必须抄完整块（host/path 均为不变量，见 §七之三）。
-- 校验不变量（host 模式）：`/` 的 backend 必须指向本服务；每条 path 必须设置 pathType；除根路径外仅允许**内部路径排除表** `/internal`、`/actuator`（backend 恒为 `platform-router-svc:80`，两段不得丢失、不得改指本服务）；rule host 恒为 `{K8sName}{后缀}`；SSE 长超时注解必须保留；rewrite-target / use-regex / x-forwarded-prefix 三项必须为空。
+- 校验不变量（host 模式）：`/` 的 backend 必须指向本服务；每条 path 必须设置 pathType，且 `/`、`/internal`、`/actuator` 必须保持 `pathType: Prefix`；除根路径外仅允许**内部路径排除表** `/internal`、`/actuator`（backend 恒为 `platform-router-svc:80`，两段不得丢失、不得改指本服务）；rule host 恒为 `{K8sName}{后缀}`；SSE 长超时注解必须保留；rewrite-target / use-regex / x-forwarded-prefix 三项必须为空。
 - 服务详情展示的**访问地址（Endpoint）自动跟随合并结果**：host 模式取规则 Host 形如 `http(s)://{K8sName}{后缀}/`（不拼端口）。改 host 后 DNS/端口可达性由环境自行保证；环境未终止 TLS 时不要配 TLS。
 - 非法 overlay 启动即失败；发布/republish 期违规直接拒绝（Publish 不落库，Republish 保持原状）。存量服务需 republish 才滚动到新形态。
 

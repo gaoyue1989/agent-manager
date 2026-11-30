@@ -89,6 +89,15 @@ public class AguiRunController {
     private final SessionUserStore sessionUserStore;
     private final SkillInjectionService skillInjectionService;
     private final McpToolRegistrar mcpToolRegistrar;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.config.StageProgressConfig stageProgressConfig;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.service.TurnStopWatcher turnStopWatcher;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.config.TurnStopSettings turnStopSettings;
     private final AguiEventCodec codec;
     private final AgentManagerProperties props;
     private final Duration heartbeatInterval;
@@ -125,12 +134,6 @@ public class AguiRunController {
 
     @Autowired(required = false)
     private TurnStopService turnStopService;
-
-    @Autowired(required = false)
-    private TurnStopWatcher turnStopWatcher;
-
-    @Autowired(required = false)
-    private io.agentmanager.framework.config.TurnStopSettings turnStopSettings;
 
     @Autowired(required = false)
     private io.agentmanager.framework.service.RemoteConfirmBridge remoteConfirmBridge;
@@ -206,8 +209,7 @@ public class AguiRunController {
             ? UUID.randomUUID().toString() : body.threadId());
         var runId = PathSafe.sanitize(body.runId() == null || body.runId().isBlank()
             ? UUID.randomUUID().toString() : body.runId());
-        var userId = PathSafe.sanitize(headerUserId == null || headerUserId.isBlank()
-            ? "debug-user" : headerUserId);
+        var userId = io.agentmanager.framework.service.SessionAccessGuard.normalizeRequester(headerUserId);
         var forwardedPrefix = ExternalUrlSupport.normalizePrefix(forwardedPrefixHeader);
 
         log.info("[agui] run start: threadId={}, runId={}, userId={}, hasResume={}",
@@ -445,6 +447,16 @@ public class AguiRunController {
                 (type, payload) -> emitSyntheticAgui(threadId, runId, type, payload));
             var directReturnJoiner = new io.agentmanager.framework.service.DirectReturnDeltaJoiner();
             var codecCtx = codec.newContext(threadId, runId);
+            var stageProgress = (stageProgressConfig == null || stageProgressConfig.enabled())
+                ? new io.agentmanager.framework.service.StageProgressTracker(
+                    threadId, runId,
+                    (type, payload) -> emitSyntheticAgui(threadId, runId, type, payload),
+                    mcpToolRegistrar::displayNameFor,
+                    delta -> {
+                        String pa = codec.encode(delta, codecCtx);
+                        eventBus.emitAgui(threadId, delta, runId, payloadForEvent(delta), pa);
+                    })
+                : null;
             var renderer = new AguiTailRenderer(threadId, runId);
             var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
 
@@ -477,6 +489,9 @@ public class AguiRunController {
                 }
                 if (injectableFileIds != null && !injectableFileIds.isEmpty()) {
                     msgMeta.put(UploadWorkspaceInjector.METADATA_FILE_IDS, injectableFileIds);
+                }
+                if (stageProgress != null) {
+                    msgMeta.put(io.agentmanager.framework.service.StageProgressMiddleware.METADATA_STAGE_PROGRESS_KEY, Boolean.TRUE);
                 }
 
                 var msgBuilder = Msg.builder().role(MsgRole.USER).name(userId).metadata(msgMeta);
@@ -518,7 +533,7 @@ public class AguiRunController {
                     .subscribe(
                         event -> handleEventAndEmit(event, threadId, runId, userId, lease, sink,
                             turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, codecCtx,
-                            turnBucketKeys, skills, forwardedPrefix, directReturnSignal, directReturnJoiner),
+                            turnBucketKeys, skills, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
                         e -> {
                             log.warn("[agui] run stream error (sid={}): {}", threadId, e.getMessage());
                             emitStreamError(threadId, runId, lease, e);
@@ -627,6 +642,16 @@ public class AguiRunController {
                 (type, payload) -> emitSyntheticAgui(threadId, runId, type, payload));
             var directReturnJoiner = new io.agentmanager.framework.service.DirectReturnDeltaJoiner();
             var codecCtx = codec.newContext(threadId, runId);
+            var stageProgress = (stageProgressConfig == null || stageProgressConfig.enabled())
+                ? new io.agentmanager.framework.service.StageProgressTracker(
+                    threadId, runId,
+                    (type, payload) -> emitSyntheticAgui(threadId, runId, type, payload),
+                    mcpToolRegistrar::displayNameFor,
+                    delta -> {
+                        String pa = codec.encode(delta, codecCtx);
+                        eventBus.emitAgui(threadId, delta, runId, payloadForEvent(delta), pa);
+                    })
+                : null;
             var renderer = new AguiTailRenderer(threadId, runId);
             var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
 
@@ -683,7 +708,7 @@ public class AguiRunController {
             resumeFlux.subscribe(
                 event -> handleEventAndEmit(event, threadId, runId, userId, lease, sink,
                     turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, codecCtx,
-                    turnBucketKeys, turnSkills, forwardedPrefix, directReturnSignal, directReturnJoiner),
+                    turnBucketKeys, turnSkills, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
                 e -> {
                     log.warn("[agui] resume stream error (sid={}): {}", threadId, e.getMessage());
                     emitStreamError(threadId, runId, lease, e);
@@ -760,7 +785,8 @@ public class AguiRunController {
                                     java.util.List<String> turnSkills,
                                     String forwardedPrefix,
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
-                                    io.agentmanager.framework.service.DirectReturnDeltaJoiner directReturnJoiner) {
+                                    io.agentmanager.framework.service.DirectReturnDeltaJoiner directReturnJoiner,
+                                    io.agentmanager.framework.service.StageProgressTracker stageProgress) {
         if (stopIfLeaseLost(lease, sessionId, replyId, sink)) {
             if (turnStopWatcher != null) {
                 turnStopWatcher.unregister(sessionId, replyId);
@@ -768,6 +794,15 @@ public class AguiRunController {
             return;
         }
         event = directReturnJoiner.apply(event);
+        if (stageProgress != null) {
+            if (turnStopWatcher != null && turnStopWatcher.isStopRequested(replyId)) {
+                stageProgress.markStopped();
+            }
+            event = stageProgress.process(event);
+            if (event == null) {
+                return;
+            }
+        }
         directReturnSignal.onEvent(event);
 
         if (!sandboxRebuildNotified.get() && sandboxLifecycle != null
@@ -926,11 +961,11 @@ public class AguiRunController {
 
     private void endTurnAndCleanup(TurnLeaseGuard lease, String sessionId, String replyId,
                                    AtomicBoolean turnEnded, java.util.Set<String> turnBucketKeys) {
-        if (turnStopWatcher != null) {
-            turnStopWatcher.unregister(sessionId, replyId);
-        }
         if (!TurnFinalizer.endTurn(eventBus, lease, sessionId, turnEnded)) {
             return;
+        }
+        if (turnStopWatcher != null) {
+            turnStopWatcher.unregister(sessionId, replyId);
         }
         clearTurnIntent(sessionId, replyId);
         if (sandboxLifecycle != null) {
@@ -950,6 +985,9 @@ public class AguiRunController {
         }
         if (lease.tryMarkLostNotified()) {
             log.error("[agui] turn lease lost, stopping writer (sid={})", sessionId);
+            if (turnStopWatcher != null) {
+                turnStopWatcher.unregister(sessionId, runId);
+            }
             sink.next(runErrorSSE(sessionId, runId,
                 "turn_lease_lost: this replica lost the turn lease; reconnect to /agui/threads/"
                     + sessionId + "/events for the takeover output"));

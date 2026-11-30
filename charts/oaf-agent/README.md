@@ -32,7 +32,7 @@ envFrom 两源与平台发布链路同序：**服务 Secret `{fullname}-env-secr
 不经业务 Ingress 对外暴露（仅集群内访问）。两模式的排除表都改道 `{fullname}-blocked`
 无 endpoints 占位 Service，恒 **503 fail-closed**（平台形态 router 在位时为 404、缺失时
 503；本 chart 自包含无平台路由器，统一 503）。host 模式为无尾斜杠 Prefix（同盖裸
-`/actuator` 发现页）；router 模式为 `{prefix}{path}(/|$)(.*)` 正则（与主路径同捕获组序，
+`/actuator` 发现页）；router 模式为 `{prefix}{path}(/|;|$)(.*)` 正则（与主路径同捕获组序，
 rewrite-target `/$2` 统一生效；ingress-nginx 正则按长度降序，更长先命中）。
 
 ## values 必填项
@@ -47,7 +47,7 @@ rewrite-target `/$2` 统一生效；ingress-nginx 正则按长度降序，更长
 | `mysql.createDatabase` | 缺省 false | true 时启用建库 hook Job（`mysql.jobImage` 缺省 `mysql:8.0`，离线环境改为内网引用）；建库目标从 env/secretEnv 的 `CHECKPOINT_JDBC_URL` 解析，账号取 `CHECKPOINT_USERNAME`/`CHECKPOINT_PASSWORD`（缺省 root） |
 | `imagePullSecrets` / `resources` / `replicas`（缺省 2）/ `podAnnotations` | 可选 | — |
 
-渲染期 `oaf-agent.validate` 守卫（缺值/非法值 `helm install` 直接失败）：fullname 格式与长度、镜像两必填、configInjection.mode、env.AGENT_CONFIG_DIR 与 configInjection.dir 一致、replicas ≥1、ingress 双模式参数、tls secretName、mysql 建库前提。
+渲染期 `oaf-agent.validate` 守卫（缺值/非法值 `helm install` 直接失败）：fullname 格式与长度、镜像两必填、configInjection.mode、env.AGENT_CONFIG_DIR 与 configInjection.dir 一致、replicas ≥1、ingress 双模式参数（`ingress.mode=router` 禁止与 `ingress.tls.enabled=true` 同开，TLS 由共享 router 终止）、tls secretName、mysql 建库前提。
 
 ## 部署示例（host 模式）
 

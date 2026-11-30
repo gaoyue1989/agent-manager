@@ -67,6 +67,8 @@ agent:
   # false = 完全回退现状（不写归档表、history 仅读 agent_state）
   history:
     archive-enabled: ${AGENT_HISTORY_ARCHIVE_ENABLED:true}
+  stage-progress:
+    enabled: ${AGENT_STAGE_PROGRESS_ENABLED:true}
   # 单轮停止（POST /threads/{sessionId}/stop，docs/turn-stop-design.md）
   # enabled=false 时端点 503、属主不轮询（行为回退「只能断流」）；
   # poll-interval-ms 为属主副本的全局轮询周期（所有活跃 turn 共用一次查询）；
@@ -105,7 +107,6 @@ agent:
     projection-enabled: ${SANDBOX_PROJECTION_ENABLED:true}
     guard-enabled: ${SANDBOX_GUARD_ENABLED:true}
     guard-lease-seconds: ${SANDBOX_GUARD_LEASE_SECONDS:900}
-    projection-fingerprint-cache-enabled: ${SANDBOX_PROJECTION_FINGERPRINT_CACHE:true}
     skill-revision-gate-enabled: ${SANDBOX_SKILL_REVISION_GATE:true}
     sync-snapshot-diff-enabled: ${SANDBOX_SYNC_SNAPSHOT_DIFF:true}
     # 包内基线跳过（P1-5）：容器技能与包内基线清单+大小一致时不回写 L4——L4 只存用户真实覆盖，
@@ -127,6 +128,14 @@ agent:
     # 平台表单可送达（平台 env 写路径空串=删除，置空送不出）；空串 = 直改 CM/Deployment
     # 场景。经池 extraEnv 覆盖 SKILLSYNC_STORE_DIR 时必须同值改本键
     skills-shared-store: ${SANDBOX_SKILLS_SHARED_STORE:/skills-store}
+    # 无镜像依赖降级（Push-to-Store，docs/design/sandbox-skills-sync-fallback-design-261127.md）：
+    # push = 标准镜像无 skills-syncd 或 egress 断网/错版时由服务端流式推入独立目录并复用软链农场；off = 回到 PR-4b 行为
+    skills-fallback-mode: ${SANDBOX_SKILLS_FALLBACK_MODE:push}
+    skills-fallback-store-dir: ${SANDBOX_SKILLS_FALLBACK_STORE_DIR:/tmp/.skills-store}
+    skills-fallback-max-bytes: ${SANDBOX_SKILLS_FALLBACK_MAX_BYTES:67108864}
+    skills-fallback-max-concurrency: ${SANDBOX_SKILLS_FALLBACK_MAX_CONCURRENCY:4}
+    skills-fallback-acquire-timeout-ms: ${SANDBOX_SKILLS_FALLBACK_ACQUIRE_TIMEOUT_MS:5000}
+    skills-fallback-on-version-mismatch: ${SANDBOX_SKILLS_FALLBACK_ON_VERSION_MISMATCH:true}
     opensandbox:
       server-url: ${OPENSANDBOX_SERVER_URL:192.168.31.155:8090}
       api-key: ${OPENSANDBOX_API_KEY:}
@@ -195,6 +204,7 @@ agent:
     view-path: ${AGENT_BROWSER_VIEW_PATH:/websockify}
     vnc-ticket-ttl-seconds: ${AGENT_BROWSER_VNC_TICKET_TTL_SECONDS:60}
     allowed-origin-patterns: ${AGENT_BROWSER_ALLOWED_ORIGIN_PATTERNS:}
+    trusted-proxy-cidrs: ${AGENT_BROWSER_TRUSTED_PROXY_CIDRS:}
   # session_event 事件流存储（Redis Streams，见 AgentRedisProperties record）
   # 键名与 AgentRedisProperties 字段一一对应；每个叶子在代码里都有 @DefaultValue，
   # 所以本段缺失也能起来 —— 但**别**依赖那些默认值：它们指向 127.0.0.1:6379。

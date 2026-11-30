@@ -26,6 +26,7 @@ import io.agentmanager.framework.service.LLMLogger;
 import io.agentmanager.framework.service.SessionEventStore;
 import io.agentmanager.framework.service.SessionContextStore;
 import io.agentmanager.framework.service.SessionUserStore;
+import io.agentmanager.framework.util.TimeDisplay;
 
 /**
  * 会话 API（O7 定稿：会话接口统一迁至 /threads，页面数据端点保留 /debug）。
@@ -84,6 +85,8 @@ public class ThreadController {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SessionContextStore sessionContextStore;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.config.StageProgressConfig stageProgressConfig;
 
     /** 测试用简化构造：不注入 state 读取器配置（用默认截断上限，不启用归档合并） */
     public ThreadController(DataSource dataSource,
@@ -166,6 +169,7 @@ public class ThreadController {
         var result = new ArrayList<Map<String, Object>>();
         try (var conn = dataSource.getConnection()) {
             if (userId != null && !userId.isBlank()) {
+                userId = io.agentmanager.framework.service.SessionAccessGuard.normalizeRequester(userId);
                 // 指定 userId：session_user 过滤，agent_state 只取 updated_at（双形态匹配见 AGENT_STATE_JOIN）
                 // 排序/展示时间取 su.updated_at（每次 chat/confirm/A2A 消息都会刷新）与 agent_state
                 // 更新时间中的较大者：会话续聊后立即靠前；A2A 槽位为 "{tenant}__{sid}"（无冒号），
@@ -191,7 +195,7 @@ public class ThreadController {
                         m.put("user_id", userId);
                         m.put("title", remark != null ? remark : "");
                         m.put("model", model != null ? model : "");
-                        m.put("updated_at", updatedAt != null ? updatedAt.toString() : "");
+                        m.put("updated_at", TimeDisplay.format(updatedAt));
                         result.add(m);
                     }
                 }
@@ -216,7 +220,7 @@ public class ThreadController {
                         m.put("user_id", rs.getString("user_id"));
                         m.put("title", remark != null ? remark : "");
                         m.put("model", model != null ? model : "");
-                        m.put("updated_at", updatedAt != null ? updatedAt.toString() : "");
+                        m.put("updated_at", TimeDisplay.format(updatedAt));
                         result.add(m);
                     }
                 }
@@ -343,8 +347,7 @@ public class ThreadController {
             ps.setString(2, sessionId);
             var rs = ps.executeQuery();
             if (rs.next()) {
-                result.put("updated_at", rs.getTimestamp("updated_at") != null
-                    ? rs.getTimestamp("updated_at").toString() : "");
+                result.put("updated_at", TimeDisplay.format(rs.getTimestamp("updated_at")));
             } else {
                 result.put("updated_at", "");
             }
@@ -467,17 +470,18 @@ public class ThreadController {
     public ResponseEntity<Map<String, Object>> llmCalls(
             @PathVariable String sessionId,
             @RequestHeader(value = "X-User-Id", required = false) String headerUserId) {
+        var safeSessionId = io.agentmanager.framework.util.PathSafe.sanitize(sessionId);
         if (!io.agentmanager.framework.service.SessionAccessGuard.ownedBy(
-                sessionUserStore, sessionId, headerUserId)) {
-            return threadNotFound(io.agentmanager.framework.util.PathSafe.sanitize(sessionId));
+                sessionUserStore, safeSessionId, headerUserId)) {
+            return threadNotFound(safeSessionId);
         }
-        var calls = llmLogger.getCalls(sessionId).stream().map(c -> Map.<String, Object>of(
+        var calls = llmLogger.getCalls(safeSessionId).stream().map(c -> Map.<String, Object>of(
             "call_id", c.callId(),
             "timestamp", c.timestamp(),
             "request", c.request(),
             "response", c.response()
         )).toList();
-        return ResponseEntity.ok(Map.of("session_id", sessionId, "calls", calls));
+        return ResponseEntity.ok(Map.of("session_id", safeSessionId, "calls", calls));
     }
 
     /**
@@ -512,7 +516,7 @@ public class ThreadController {
                 var m = new LinkedHashMap<String, Object>();
                 m.put("reply_id", p.replyId() != null ? p.replyId() : "");
                 m.put("tools", p.toolsJson());
-                m.put("created_at", p.createdAt() != null ? p.createdAt().toString() : "");
+                m.put("created_at", TimeDisplay.format(p.createdAt()));
                 m.put("source", "confirm_context");
                 if (p.isRemote()) {
                     m.put("confirm_key", p.confirmKey());
@@ -694,8 +698,8 @@ public class ThreadController {
                 item.put("title", entry.title());
                 item.put("content", entry.content());
                 item.put("content_chars", entry.contentChars());
-                item.put("created_at", entry.createdAt().toString());
-                item.put("updated_at", entry.updatedAt().toString());
+                item.put("created_at", TimeDisplay.formatUtcLocalDateTime(entry.createdAt()));
+                item.put("updated_at", TimeDisplay.formatUtcLocalDateTime(entry.updatedAt()));
                 context.add(item);
             }
             return context;
@@ -834,7 +838,7 @@ public class ThreadController {
                         replyByMsgId.put(id, row.replyId());
                     }
                     if (row.createdAt() != null) {
-                        createdAtByMsgId.put(id, row.createdAt().toString());
+                        createdAtByMsgId.put(id, TimeDisplay.format(row.createdAt()));
                     }
                     if (row.traceId() != null && !row.traceId().isBlank()) {
                         traceIdByMsgId.put(id, row.traceId());
@@ -860,7 +864,8 @@ public class ThreadController {
                 }
             }
 
-            var dtos = io.agentmanager.framework.service.StateDataParser.toRoleContentList(merged, toolOutputMaxChars);
+            boolean stageEnabled = stageProgressConfig == null || stageProgressConfig.enabled();
+            var dtos = io.agentmanager.framework.service.StateDataParser.toRoleContentList(merged, toolOutputMaxChars, stageEnabled);
             var messages = postProcessMerged(dtos, archivedIds, replyByMsgId, createdAtByMsgId, traceIdByMsgId);
             fillReplyIds(sessionId, messages);
             return new HistoryView(messages, hasMore, nextBeforeId);
@@ -1097,9 +1102,10 @@ public class ThreadController {
             if (stateData == null) {
                 return List.of();
             }
+            boolean stageEnabled = stageProgressConfig == null || stageProgressConfig.enabled();
             var msgs = io.agentmanager.framework.service.StateDataParser
                 .toRoleContentList(io.agentmanager.framework.service.StateDataParser
-                    .findMessagesArray(stateData), toolOutputMaxChars);
+                    .findMessagesArray(stateData), toolOutputMaxChars, stageEnabled);
             var normalized = normalizeCompactionSummaries(msgs);
             fillReplyIds(sessionId, normalized);
             return normalized;

@@ -64,7 +64,8 @@ class AgentScopeConfigTest {
             mock(io.agentmanager.framework.service.storage.FileStorage.class), propsForLlm(),
             mock(io.agentmanager.framework.service.SandboxRuntime.class),
             mock(io.agentmanager.framework.service.WorkspaceReader.class),
-            mock(io.agentmanager.framework.service.SessionUserStore.class));
+            mock(io.agentmanager.framework.service.SessionUserStore.class),
+            mock(OafConfig.class));
         // OafPackageTools 已迁移至 backend MCP（check_oaf_package/create_oaf_zip），
         // 自定义工具只剩框架通用能力（BusinessTools + FileTools）
         assertEquals(java.util.Arrays.asList(tool, fileTools),
@@ -81,7 +82,8 @@ class AgentScopeConfigTest {
 
         var ds = config.dataSource(props);
         assertInstanceOf(HikariDataSource.class, ds);
-        assertEquals("jdbc:mysql://localhost:3306/test", ((HikariDataSource) ds).getJdbcUrl());
+        assertEquals("jdbc:mysql://localhost:3306/test?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true", ((HikariDataSource) ds).getJdbcUrl());
+        assertEquals("SET time_zone = '+00:00'", ((HikariDataSource) ds).getConnectionInitSql());
     }
 
     @Test
@@ -613,6 +615,17 @@ class AgentScopeConfigTest {
             () -> AgentScopeConfig.verifyShadowActive(original),
             "自检对 SDK jar 原版类必须 fail-fast（issue #426 复现场景）");
         assertTrue(e.getMessage().contains("shadow INACTIVE"), e.getMessage());
+    }
+
+    @Test
+    void ensureUtcJdbcUrlForcesUtcSessionParams() {
+        assertEquals(
+            "jdbc:mysql://db:3306/oaf?useSSL=false&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true",
+            AgentScopeConfig.ensureUtcJdbcUrl("jdbc:mysql://db:3306/oaf?useSSL=false&serverTimezone=Asia/Shanghai"));
+        assertEquals(
+            "jdbc:mysql://db:3306/oaf?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true",
+            AgentScopeConfig.ensureUtcJdbcUrl("jdbc:mysql://db:3306/oaf"));
+        assertEquals("jdbc:h2:mem:test", AgentScopeConfig.ensureUtcJdbcUrl("jdbc:h2:mem:test"));
     }
 
     private static AgentManagerProperties.ServerConfig emptyServer() {

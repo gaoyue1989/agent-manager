@@ -65,9 +65,21 @@ export function bindingAdvice(b: QuotaBinding | null | undefined): {
 }
 
 /** confirm_holding 行的保留窗截止展示（§4.3/§6.3「含保留窗剩余时间」）：无值返回空串不渲染 */
+const HOLD_TIME_FMT = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
 export function confirmHoldText(b: QuotaBinding | null | undefined): string {
   const t = b?.confirm_hold_expires_at;
-  return t ? `保留窗至 ${t.replace("T", " ").slice(0, 16)}` : "";
+  if (!t) return "";
+  const d = new Date(t);
+  return Number.isNaN(d.getTime()) ? `保留窗至 ${t.replace("T", " ").slice(0, 16)}` : `保留窗至 ${HOLD_TIME_FMT.format(d)}`;
 }
 
 /** 错误卡标题：quota 缺失时退化为通用文案（载荷异常不阻塞渲染） */
@@ -156,6 +168,22 @@ export function validateCapacityForm(f: CapacityForm): string | null {
   const { poolMin, bufferMin, bufferMax, poolMax } = nums;
   if (!(poolMin <= bufferMin && bufferMin <= bufferMax && bufferMax <= poolMax)) {
     return "必须满足 0 ≤ poolMin ≤ bufferMin ≤ bufferMax ≤ poolMax";
+  }
+  return null;
+}
+
+export function validateCapacitySpec(p: {
+  poolMin: number;
+  bufferMin: number;
+  bufferMax: number;
+  poolMax: number;
+}): string | null {
+  for (const k of ["poolMin", "bufferMin", "bufferMax", "poolMax"] as const) {
+    const v = p[k];
+    if (!Number.isInteger(v) || v < 0) return `容量四值必须为非负整数（${k}）`;
+  }
+  if (!(p.poolMin <= p.bufferMin && p.bufferMin <= p.bufferMax && p.bufferMax <= p.poolMax)) {
+    return "自动池容量须满足 0 ≤ poolMin ≤ bufferMin ≤ bufferMax ≤ poolMax";
   }
   return null;
 }

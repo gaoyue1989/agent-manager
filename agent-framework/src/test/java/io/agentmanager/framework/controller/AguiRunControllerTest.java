@@ -271,6 +271,50 @@ class AguiRunControllerTest {
     }
 
     @Test
+    void resumeRunsShouldCleanupToolBucketsOnCompleteAndError() throws Exception {
+        var threadId = "agui-resume-cleanup-1";
+        when(turnLeaseStore.acquire(eq(threadId), any())).thenReturn("tok-rc-1");
+        when(runtimeService.resumeWithConfirmEvents(eq(threadId), isNull(), anyList(), any()))
+            .thenReturn(Flux.just(
+                (AgentEvent) new io.agentscope.core.event.ToolCallStartEvent("r1", "tc-clean-1", "present_file"),
+                (AgentEvent) new io.agentscope.core.event.ToolResultTextDeltaEvent("r1", "tc-clean-1", "present_file", "{}"),
+                (AgentEvent) new AgentEndEvent("r1")));
+
+        controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, null, null,
+                    List.of(new AguiRunController.AguiResumeDTO("run-1:tc-clean-1", "resolved",
+                        Map.of("approved", true)))),
+                null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+        long deadline1 = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < deadline1 && controller.bucketEntryCount() != 0) {
+            Thread.sleep(10);
+        }
+        assertEquals(0, controller.bucketEntryCount());
+
+        var errThreadId = "agui-resume-cleanup-2";
+        when(turnLeaseStore.acquire(eq(errThreadId), any())).thenReturn("tok-rc-2");
+        when(runtimeService.resumeWithConfirmEvents(eq(errThreadId), isNull(), anyList(), any()))
+            .thenReturn(Flux.concat(
+                Flux.just(
+                    (AgentEvent) new io.agentscope.core.event.ToolCallStartEvent("r2", "tc-clean-2", "present_file"),
+                    (AgentEvent) new io.agentscope.core.event.ToolResultTextDeltaEvent("r2", "tc-clean-2", "present_file", "{}")),
+                Flux.error(new IllegalStateException("resume failed"))));
+
+        controller.runs(
+                new AguiRunController.AguiRunRequest(errThreadId, null, null,
+                    List.of(new AguiRunController.AguiResumeDTO("run-2:tc-clean-2", "resolved",
+                        Map.of("approved", true)))),
+                null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+        long deadline2 = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < deadline2 && controller.bucketEntryCount() != 0) {
+            Thread.sleep(10);
+        }
+        assertEquals(0, controller.bucketEntryCount());
+    }
+
+    @Test
     void sandboxAcquireFailureShouldStillArchiveUserQuestion() {
         var threadId = "agui-archive-fail";
         var store = mock(io.agentmanager.framework.service.SessionMessageStore.class);
@@ -298,5 +342,42 @@ class AguiRunControllerTest {
         assertEquals("USER", records.get(0).role());
         assertTrue(records.get(0).msgJson().contains("沙箱创建失败也要留住这句提问"),
             "AG-UI 轮沙箱失败也必须在 history 归档轨留下用户提问");
+    }
+
+    @Test
+    void runsAndResumeShouldRegisterAndUnregisterTurnStopWatcher() {
+        var watcher = mock(io.agentmanager.framework.service.TurnStopWatcher.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "turnStopWatcher", watcher);
+
+        var threadId = "agui-stop-1";
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-stop-1");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) new AgentEndEvent("run-stop-1")));
+
+        controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "run-stop-1",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "hello")), null),
+                null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        verify(watcher).register(threadId, "run-stop-1");
+        verify(watcher, org.mockito.Mockito.timeout(3000)).unregister(threadId, "run-stop-1");
+
+        var resumeThreadId = "agui-stop-2";
+        when(turnLeaseStore.acquire(eq(resumeThreadId), any())).thenReturn("tok-stop-2");
+        when(runtimeService.resumeWithConfirmEvents(eq(resumeThreadId), isNull(), anyList(), any()))
+            .thenReturn(Flux.just((AgentEvent) new AgentEndEvent("run-stop-2")));
+
+        controller.runs(
+                new AguiRunController.AguiRunRequest(resumeThreadId, "run-stop-2", null,
+                    List.of(new AguiRunController.AguiResumeDTO("run-stop-2:tc-1", "resolved",
+                        Map.of("approved", true)))),
+                null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        verify(watcher).register(resumeThreadId, "run-stop-2");
+        verify(watcher, org.mockito.Mockito.timeout(3000)).unregister(resumeThreadId, "run-stop-2");
     }
 }

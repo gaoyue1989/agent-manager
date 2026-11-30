@@ -3,7 +3,7 @@
 **版本:** v2.1.0 (Java) — 无状态单次流架构
 **复核日期:** 2026-10-25（master @ `e729a67`）— 增量重核：新增 §AG-UI 协议 API（`/agui/*`，
 b2946ca，默认关闭；事件词表权威见 [api-frontend-sse.md](api-frontend-sse.md) §15）
-（最新 2026-11-09：增补 chat `tools` 请求体字段与 `/tools` 的 fullName/sessionControllable/sessionTools/?tools=（session-tool-list-design）；2026-11-04：增补 PUT /sandbox/env 与 /debug/monitor 三端点、skills 请求体字段（对应 PR #223 后 HEAD）；
+（最新 2026-11-26：增补 chat `presetTurn` 请求体字段（预置一问一答轮次，preset-answer-turn-design-261126）；2026-11-09：增补 chat `tools` 请求体字段与 `/tools` 的 fullName/sessionControllable/sessionTools/?tools=（session-tool-list-design）；2026-11-04：增补 PUT /sandbox/env 与 /debug/monitor 三端点、skills 请求体字段（对应 PR #223 后 HEAD）；
 上一轮 2026-10-08：Flyway V9（#87 PER_PEER 会话重键）、llm-calls 记录键 gw-hash 形态订正；
 上一轮 2026-10-01 @ `4a4dea8`：数据表迁 Flyway（V1–V8）、模型采样参数、confirm_context 多行化、
 `/a2a/jobs`、ASKING 入口预检、远程转发事件标注；
@@ -131,12 +131,12 @@ curl http://localhost:8100/skills
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/skills/manage` | 全部技能（含禁用项，多一个 `enabled` 字段） |
-| GET | `/skills/available` | `/` 补全候选。按 `X-User-Id`（或 `?userId=`）合并该用户的 L4 技能；可选 `?skills=`（逗号分隔）：按本轮可用技能白名单过滤返回，缺省/空=不过滤（session-skill-list-design §6，#212） |
+| GET | `/skills/manage` | 全部技能（含禁用项，含 `enabled`、`displayName`、`readOnly`/`writable` 字段；响应头附带 `X-Skills-Read-Only` 与 `X-Skills-Toggle-Writable`） |
+| GET | `/skills/available` | `/` 补全候选（返回项含 `displayName`；规范技能名支持中文标点如 `（）`，`/Skill` 解析按最长前缀+右边界匹配）。按 `X-User-Id`（或 `?userId=`）合并该用户的 L4 技能；可选 `?skills=`（逗号分隔）白名单过滤 |
 | GET | `/skills/parse-refs?message=` | 预览消息中的 `/Skill` 解析结果：`{skills:[...], count}`；可选 `?skills=`（逗号分隔）：按本轮可用技能白名单过滤返回，缺省/空=不过滤（session-skill-list-design §6，#212） |
 | POST | `/skills/upload` | multipart `file`（.zip，≤20MB），返回 `{name, message, skill?}` |
 | DELETE | `/skills/{name}` | 删除（校验无 `..` / `/` / `\` 开头 `.`） |
-| PUT | `/skills/{name}/toggle` | 启停切换：`{name, enabled, message}` |
+| PUT | `/skills/{name}/toggle` | 启停切换：`{name, enabled, message}`；只读挂载且有共享库时写入 `skill_state` 表（无共享库返回 `403 read_only`）；只读挂载下上传/删除/改写内容返回 `403 read_only` |
 | GET | `/skills/{name}/content` | 读 `SKILL.md`：`{name, content}` |
 | PUT | `/skills/{name}/content` | 写 `SKILL.md`，body `{content}`（≤100KB） |
 | GET | `/skills/{name}/download` | **下载技能整目录为 zip**（`{name}.zip`，含 `scripts` 等资源、保留原始字节）；技能仅被 frontmatter 声明而无目录 → 404 |
@@ -676,6 +676,16 @@ curl -s -N -X POST "http://localhost:8100/threads/chat" \
 | `model` | String | | 会话模型（`GET /models` 的 id；**缺省=不改变绑定**，传值即绑定本会话并本 turn 生效，`""`/`system`=回到默认模型；未知/禁用返回 error 帧 `unknown_model: xxx`） |
 | `skills` | List\<String\> | | 本轮可用技能白名单（**缺省 = 全部**；`[]` = 无技能；仅本轮生效，不落库、不跨轮沿用；白名单外技能不进模型侧 `<available_skills>`、不可经 `load_skill_through_path` 加载、`/Skill` 不注入；未知技能名忽略、已禁用技能剔除（禁用优先）。见 [session-skill-list-design.md](../../docs/design/session-skill-list-design.md)） |
 | `tools` | List\<String\> | | 本轮可用工具白名单，作用域限 **MCP + 自定义**（**缺省 = 全部**；`[]` = 仅内置——内置工具恒可见、不受会话级控制，关闭走包级 `deniedTools`；仅本轮生效，不落库、不跨轮沿用）。名单外的 MCP/自定义工具不进模型侧请求（省 token），模型幻觉调用在 acting 层兜底 DENY。名单可用裸名（主口径，= `GET /tools` 的 `name` / `sessionTools.tools`）或 MCP 全名 `mcp__{server}__{tool}`（别名）；未知名忽略；内置名写入名单 WARN 且不改变可见性。可传清单见 `GET /tools` 的 `sessionTools`。见 [session-tool-list-design.md](../../docs/design/session-tool-list-design.md) |
+| `presetTurn` | Object | | 预置一问一答轮次 `{question, answer}`：本轮不触达真实模型，`question` 作用户消息、`answer` 作助手消息写入会话，其余与普通轮次相同；**与非空 `message`/`fileIds` 互斥**。见 [preset-answer-turn-design-261126.md](../../docs/design/preset-answer-turn-design-261126.md) |
+
+> **预置一问一答轮次**：`presetTurn.question` 与 `presetTurn.answer` 均必填且非空白，否则 error 帧
+> `preset_turn_invalid`；与非空 `message` 或 `fileIds` 同时出现 → `preset_turn_conflict`（空白 `message`、
+> 空 `fileIds` 不算冲突）。`skills`/`tools` 对预置轮没有作用（不触达真实模型）；`model` 传值仍照常
+> 绑定会话。SSE 帧与普通轮次一致；`AGENT_END.usage` 的 token 全为 0、`model_calls` 为 1（对本地预置
+> 模型 `preset-answer` 的一次调用）。历史接口不做任何标记，这组问答就是一条普通用户消息加一条普通
+> 助手消息；`GET /threads/{sessionId}/llm-calls` 里 `request.model = "preset-answer"` 的记录是唯一可按
+> 会话查询的明细痕迹（链路追踪的模型名标签同值）。`answer` 长度无上限，全文作为单个 `TEXT_BLOCK_DELTA` 下发。
+> 会话处于 `permission_ask` 挂起态时与普通消息一样被拒（`turn_pending_confirm`）。
 
 > **请求级透传头（mcp-chat-header-forward-design / mcp-header-arguments-injection-design）**：
 > 请求携带的 HTTP header 可按 OAF 包 `mcp-configs/{server}/config.yaml` 的 `userHeaders`
@@ -817,8 +827,7 @@ curl -sN -G "http://localhost:8100/threads/acme-test-agent:thread-1/subscribe" \
 ### POST /threads/{sessionId}/stop
 
 停止当前运行中的 turn（**协作式中断**，完整接口契约见 [thread-stop-api.md](thread-stop-api.md)，设计见 [turn-stop-design.md](turn-stop-design.md)）。
-请求经共享存储 `turn_stop` 投递，由持有该 turn 的副本调用 SDK 按会话 interrupt；
-可在任意副本发起（无会话粘性）。停止只终止当前 turn，**不删除会话、不撤销已执行工具的副作用**。
+请求先落共享存储 `turn_stop`，再立即触发本副本唤醒与 Redis Pub/Sub（频道 `turn-stop:notify:<agentNamespace>`，叠加 `AGENT_REDIS_PREFIX` 实现多 Agent 共用 Redis 零串扰）毫秒级通知属主副本调用 SDK 按会话 interrupt，同时保留 `AGENT_TURN_STOP_POLL_MS` MySQL 轮询兜底；可在任意副本发起（无会话粘性）。停止只终止当前 turn，**不删除会话、不撤销已执行工具的副作用**。
 
 ```bash
 curl -X POST "http://localhost:8100/threads/acme-test-agent:thread-1/stop" \
@@ -861,6 +870,7 @@ curl http://localhost:8100/threads/acme-test-agent:thread-1/status
   "state": "completed",
   "latest_event_seq": 42,
   "reply_id": "reply-001",
+  "stopping": false,
   "pending_confirm": null
 }
 ```
@@ -876,8 +886,7 @@ curl http://localhost:8100/threads/acme-test-agent:thread-1/status
 | `interrupted` | 有事件但**无租约、无待确认**——执行副本崩溃或被抢占 | 展示中断态并允许重发 |
 
 > **`interrupted` 是 2026-09 起新增的第 5 态**（此前文档只写 4 态）。
-> **用户主动停止**（`POST /threads/{sid}/stop`）不新增状态位：事件流以 `cancelled` 收尾，
-> `/status` 归为 `completed`，history 中对应消息带 `stopped: true`。
+> **用户主动停止**（`POST /threads/{sid}/stop`）不新增 `state` 枚举值，但在停止进行中响应额外返回向后兼容布尔字段 `stopping: true`（便于前端刷新后识别停止态，避免重复触发或闪回生成态）；生效后事件流以 `cancelled` → `AGENT_END` 收尾，`/status` 归为 `state: completed, stopping: false`，history 中对应消息带 `stopped: true`。
 
 **503 语义：** 事件存储不可用时返回 `503 {"error":"event_store_unavailable"}`。
 **前端必须保留本地游标、不得重置为 0**——否则会触发整场重放。MySQL / Redis 任一不可用都会显式报错，
@@ -1118,14 +1127,16 @@ curl -X PUT http://localhost:8100/models/system/fallback   # 清除 DB 覆盖，
 | GET | `/debug/config/env` | 生效环境变量（脱敏）。`llm.fallback_model_id` = 备用模型配置（`LLM_FALLBACK_MODEL_ID`，空串 = 未启用） |
 | GET | `/debug/config/oaf` | OAF 配置 + 技能合并视图（dynamic/declaredButMissing 标记） |
 | GET | `/debug/database/status` | 数据库连接健康状态 |
-| GET | `/debug/monitor/overview` | 运营监控总览：会话/轮次/回答/消息总数与今日增量、问题会话数（工具失败 + HITL 待确认）；DB 不可用返回 `{"connected":false}` |
+| GET | `/debug/monitor/overview` | 运营监控总览：`total_users`/`total_sessions`/`new_sessions`/`total_turns`/`total_answers`/`total_messages`/`tool_calls` + 问题会话数（`sessions_with_error`/`sessions_pending_confirm`/`sessions_with_problem`）。可选 `userId`/`from`/`to`（未填 = 全部用户 / 全部时间）限定统计范围；`sessions_pending_confirm` 为实时状态，仅受 `userId` 限定。DB 不可用返回 `{"connected":false}` |
+| GET | `/debug/monitor/tools` | 工具调用统计：每工具 `calls`/`errors`/`last_call` + 最近明细 `recent`（`limit` 默认 50）；可选 `userId`/`from`/`to` 按会话归属与时间过滤 |
 | GET | `/debug/monitor/sessions` | 跨用户会话列表（query `userId`、`keyword`（标题/会话 ID LIKE）、`from`/`to`、`onlyProblem`、`limit`（默认 100）/`offset`；行内附 `turn_count`/`message_count`/`error_count`/`pending_confirm`） |
 | GET | `/debug/monitor/messages` | 对话日志检索：仅 USER/ASSISTANT 有正文消息；`keyword` 正文模糊检索（LIKE 粗筛 + 提取正文精确包含，扫描窗口封顶 `scan_capped:true`）、`userId`/`from`/`to`/`limit`/`offset`；每条附 `trace_id`（V14，Monitor 回放「消息 ↔ Jaeger trace」入口） |
+| GET | `/debug/monitor/qa-export` | 问答 CSV 导出（供运营分析）：可选 `userId`/`from`/`to`/`keyword`，按 USER 消息切轮、合并该轮全部 ASSISTANT 正文为回答；时间窗只约束提问时间（回答晚于 `to` 仍导出），`keyword` 轮级匹配提问或回答；`from`/`to` 与其余 monitor 端点同口径——按展示时区（`TimeDisplay`，默认 Asia/Shanghai）解释后转 UTC 比较，兼容 `T` 分隔、省略秒与纯日期（`to` 取当日末），无法解析的 `to` 只忽略上界并告警。返回 `text/csv`（UTF-8 BOM + RFC4180），列：用户/会话ID/会话标题/提问时间/用户提问/回答时间/助手回答/trace_id（时间为展示时区）；单次上限 5000 轮且扫描行硬上限 20 万，触顶响应头 `X-Export-Truncated:true`，轮次数见 `X-Export-Turns` |
 | GET | `/debug/memory` | MEMORY.md / memory/ 内容查看 |
 | GET | `/debug/sandbox` | 沙箱状态（沙箱模式） |
 | GET | `/debug/sandbox-bindings` | 沙箱配额与绑定（sandbox-pool-opensandbox-design §4.8，PR-D）：lifecycle 配置回显（7 项）+ sandbox_binding 绑定表（跨副本聚合，user_key 脱敏、turn_running 由 turn_lease JOIN + updated_at 新鲜度双事实源派生）+ 本副本续期注册表健康 + 事件环形缓冲；lifecycle 未装配 fail-soft 返回 enabled=false（调试页「配额与绑定」区块数据源） |
 | POST | `/debug/sandbox-cleanup?retentionDays=N` | e2e L11 测试钩子（沙箱绑定过期清理手动触发，与 SessionCleanupService.cleanupSandboxBindings 同语义）；**仅 `SANDBOX_LIFECYCLE_E2E_HOOKS=true` 时注册**（默认不注册，POST 得 404，issue #293）；retentionDays 合法区间 1~365（默认 7，超界 400 bad_request）；lifecycle 未装配返回 enabled=false |
-| GET | `/debug/workspace` | 工作区文件浏览 |
+| GET | `/debug/workspace` | 工作区文件浏览（基于 `AGENT_WORKSPACE_DIR` 解析，自动过滤 `.skills-cache` 与符号链接，上限 `maxFiles=500`、`maxDepth=6`，触顶返回 `truncated: true`） |
 | GET | `/debug/logs` | 运行日志（内存 Appender）。query `level`（默认 all）、`limit`（默认 100，上限 500） |
 | GET | `/debug/user-skills` | 用户个人技能（L4）索引：`{count, users[], truncated?}` |
 
@@ -1147,13 +1158,14 @@ curl http://localhost:8100/actuator/health
 
 ## 数据库表（无状态单次流架构）
 
-自建 14 张表，表结构由 **Flyway 迁移**管理（`src/main/resources/db/migration/` V1–V15，启动自动执行，
-存量库自动 baseline；演进一律新增迁移文件，代码内不再手工 DDL）：`confirm_context` / `turn_lease` /
-`tool_audit_log` / `ui_context` / `file_asset` / `kv_sync_key` / `model_config` / `session_user` /
-`session_message`（V5，消息轨归档）/ `remote_task_registry`（V8，远程子任务在途登记）/
-`turn_intent`（V10，排队 turn 意图）/ `turn_stop`（V13，单轮停止请求）/
-`sandbox_user`（V15，单用户沙箱配额计数锚，binding_count 与绑定行数不变量）/
-`sandbox_binding`（V15，沙箱借出簿记：uk_sandbox/uk_session 唯一键 + PENDING 占额行；见 sandbox-pool-opensandbox-design §4.1）。
+自建 15 张表，表结构由 **Flyway 迁移**管理（`src/main/resources/db/migration/` V1–V21，启动自动执行，
+存量库自动 baseline；演进一律新增迁移文件，代码内不再手工 DDL）：`confirm_context`（V16 补 `skills` 列）/
+`turn_lease` / `tool_audit_log`（V17 补 `result_state` 列）/ `ui_context` / `file_asset` /
+`model_config` / `session_user` / `session_message`（V5，消息轨归档；V14 补 `trace_id`）/
+`remote_task_registry`（V8，远程子任务在途登记）/ `turn_intent`（V10，排队 turn 意图）/
+`turn_stop`（V13，单轮停止请求）/ `sandbox_user`（V15，单用户沙箱配额计数锚，binding_count 与绑定行数不变量）/
+`sandbox_binding`（V15，沙箱借出簿记：uk_sandbox/uk_session 唯一键 + PENDING 占额行；见 sandbox-pool-opensandbox-design §4.1）/
+`session_context`（V19，会话注入上下文持久化）/ `skill_state`（V20 新增，V21 将 `skill_name` 调整为 `utf8mb4_bin` 区分大小写，供只读挂载下包内技能启停持久化）；历史 `kv_sync_key` 表已于 V18 删除。
 设计与规范见 [db-migration-flyway-design.md](../../docs/design/db-migration-flyway-design.md)。
 
 事件流（`session_event`）已整体迁至 Redis Streams，见本节末。SDK 侧的
@@ -1289,7 +1301,7 @@ MCP Apps 静默上下文（卡片与 LLM 共享的中间态，见 [mcp-apps-exte
 
 ---
 
-### kv_sync_key
+### kv_sync_key（已于 V18 删除）
 
 KV 同步去重键（沙箱 `WorkspaceSyncService` 回写时避免重复写，见 [opensandbox-integration-plan.md](opensandbox-integration-plan.md)）。
 

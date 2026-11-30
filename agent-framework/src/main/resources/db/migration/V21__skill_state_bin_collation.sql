@@ -1,0 +1,2 @@
+ALTER TABLE skill_state
+  MODIFY COLUMN skill_name VARCHAR(255) COLLATE utf8mb4_bin NOT NULL;

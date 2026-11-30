@@ -232,7 +232,7 @@ class AguiRunControllerParityTest {
             && f.data().contains("platform.control")
             && f.data().contains("cancelled")));
         verify(turnStopWatcher).register(threadId, "r-stop");
-        verify(turnStopWatcher, org.mockito.Mockito.atLeastOnce()).unregister(threadId, "r-stop");
+        verify(turnStopWatcher, org.mockito.Mockito.timeout(2000).atLeastOnce()).unregister(threadId, "r-stop");
     }
 
     @Test

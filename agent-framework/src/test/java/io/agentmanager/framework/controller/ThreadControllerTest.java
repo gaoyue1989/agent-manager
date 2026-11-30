@@ -130,7 +130,7 @@ class ThreadControllerTest {
         assertEquals("chat1", result.get(0).get("title"));
         assertEquals("", result.get(0).get("model"));
         // Timestamp.toString() 按 JVM 默认时区格式化，期望值同步计算，避免 CI（UTC）与本地（+08）断言漂移
-        assertEquals(new Timestamp(2000).toString(), result.get(0).get("updated_at"));
+        assertEquals(io.agentmanager.framework.util.TimeDisplay.format(new Timestamp(2000)), result.get(0).get("updated_at"));
         // agent_state no record -> updated_at should be empty string
         assertEquals("", result.get(1).get("updated_at"));
     }
@@ -207,7 +207,7 @@ class ThreadControllerTest {
         var result = controller.getThread("acme__s1", "alice").getBody();
         assertEquals("acme__s1", result.get("session_id"));
         assertEquals("alice", result.get("user_id"));
-        assertEquals(new Timestamp(3000).toString(), result.get("updated_at"));
+        assertEquals(io.agentmanager.framework.util.TimeDisplay.format(new Timestamp(3000)), result.get("updated_at"));
         assertNotNull(result.get("messages"));
     }
 
@@ -780,5 +780,26 @@ class ThreadControllerTest {
 
         assertEquals(404, response.getStatusCode().value());
         assertEquals("thread_not_found", response.getBody().get("error"));
+    }
+
+    @Test
+    void llmCallsShouldRejectLeadingSpaceReservedNamespaceAndPrefixForgery() {
+        when(sessionUserStore.findUserIdBySession("webui-alice1")).thenReturn("u-1001");
+        llmLogger.logCall("webui-alice1", Map.of("system", "secret-ctx"), Map.of("text", "ok"));
+
+        var forgedUnderscore = controller.llmCalls("x_webui-alice1", "u-2002");
+        assertEquals(200, forgedUnderscore.getStatusCode().value());
+        @SuppressWarnings("unchecked")
+        var forgedCalls = (List<?>) forgedUnderscore.getBody().get("calls");
+        assertTrue(forgedCalls.isEmpty());
+
+        var forgedColon = controller.llmCalls("x:webui-alice1", "u-2002");
+        assertEquals(200, forgedColon.getStatusCode().value());
+        @SuppressWarnings("unchecked")
+        var forgedColonCalls = (List<?>) forgedColon.getBody().get("calls");
+        assertTrue(forgedColonCalls.isEmpty());
+
+        var leadingSpaceReserved = controller.llmCalls(" u-1001", "u-2002");
+        assertEquals(404, leadingSpaceReserved.getStatusCode().value());
     }
 }

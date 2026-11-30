@@ -82,7 +82,8 @@ public class AgentScopeConfig {
         org.springframework.beans.factory.ObjectProvider<io.agentmanager.framework.redis.RedisConnectionFacade> redisFacadeProvider,
         org.springframework.beans.factory.ObjectProvider<SandboxLifecycleConfig> lifecycleConfigProvider,
         org.springframework.beans.factory.ObjectProvider<io.agentmanager.framework.sandbox.opensandbox.SandboxLifecycleManager> lifecycleManagerProvider,
-        org.springframework.beans.factory.ObjectProvider<io.micrometer.core.instrument.MeterRegistry> farmMeterRegistryProvider
+        org.springframework.beans.factory.ObjectProvider<io.micrometer.core.instrument.MeterRegistry> farmMeterRegistryProvider,
+        OafConfig oafConfig
     ) {
         if (!sandboxRuntime.enabled()) {
             log.info("Sandbox disabled (SandboxRuntime), using RemoteFilesystemSpec mode");
@@ -99,11 +100,13 @@ public class AgentScopeConfig {
                 .skillsSharedStoreOff(config.skillsSharedStore())) {
             log.warn("SANDBOX_SKILLS_SHARED_STORE is explicitly disabled (empty or 'off'): skills "
                 + "farm master switch is OFF — package skills will NOT be delivered to sandboxes");
+        } else {
+            validateFallbackConfig(config);
         }
         // 业务规范键解析（issue #52）：Channel 链路 ctx.userId 是网关 peer（=前端 sessionId），
         // 沙箱 userKey 须经 session_user 反查真实用户，否则 per-user 技能物化/回写退化为
         // per-session 命名空间。与 HarnessAgentFactory 的 LLM 记录/span 翻译同一实现（memo 共享）。
-        var sessionKeyResolver = new SessionKeyResolver(sessionUserStore);
+        var sessionKeyResolver = new SessionKeyResolver(sessionUserStore, oafConfig.slug());
         var spec = new OpenSandboxFilesystemSpec()
             .serverUrl(config.opensandbox().serverUrl())
             .apiKey(config.opensandbox().apiKey())
@@ -127,6 +130,13 @@ public class AgentScopeConfig {
             .fileStorage(fileStorage)
             .isolationScope(IsolationScope.USER)
             .skillsSharedStore(config.skillsSharedStore())
+            .skillsFallbackMode(config.skillsFallbackMode())
+            .skillsFallbackStoreDir(config.skillsFallbackStoreDir())
+            .skillsFallbackMaxBytes(config.skillsFallbackMaxBytes())
+            .skillsFallbackMaxConcurrency(config.skillsFallbackMaxConcurrency())
+            .skillsFallbackAcquireTimeoutMs(config.skillsFallbackAcquireTimeoutMs())
+            .skillsFallbackOnVersionMismatch(config.skillsFallbackOnVersionMismatch())
+            .skillsFallbackSemaphore(new java.util.concurrent.Semaphore(Math.max(1, config.skillsFallbackMaxConcurrency())))
             .skillBundleService(skillBundleService)
             .farmMeterRegistry(farmMeterRegistryProvider.getIfAvailable())
             .skillRevisionGateEnabled(sandboxRuntime.skillRevisionGateEnabled())
@@ -390,7 +400,11 @@ public class AgentScopeConfig {
         var cp = props.checkpoint();
         var pool = props.harness() != null ? props.harness() : AgentManagerProperties.HarnessConfig.defaults();
         var ds = new HikariDataSource();
-        ds.setJdbcUrl(cp.jdbcUrl());
+        var normalizedUrl = ensureUtcJdbcUrl(cp.jdbcUrl());
+        ds.setJdbcUrl(normalizedUrl);
+        if (normalizedUrl != null && normalizedUrl.startsWith("jdbc:mysql:")) {
+            ds.setConnectionInitSql("SET time_zone = '+00:00'");
+        }
         ds.setUsername(cp.username());
         ds.setPassword(cp.password());
         ds.setMaximumPoolSize(pool.dbPoolMaxSize());
@@ -399,6 +413,47 @@ public class AgentScopeConfig {
         ds.setIdleTimeout(pool.dbPoolIdleTimeoutMs());
         ds.setMaxLifetime(pool.dbPoolMaxLifetimeMs());
         return ds;
+    }
+
+    static String ensureUtcJdbcUrl(String jdbcUrl) {
+        if (jdbcUrl == null || !jdbcUrl.startsWith("jdbc:mysql:")) {
+            return jdbcUrl;
+        }
+        int q = jdbcUrl.indexOf('?');
+        String base = q >= 0 ? jdbcUrl.substring(0, q) : jdbcUrl;
+        String query = q >= 0 ? jdbcUrl.substring(q + 1) : "";
+        var params = new java.util.LinkedHashMap<String, String>();
+        if (!query.isBlank()) {
+            for (var part : query.split("&")) {
+                if (part.isBlank()) {
+                    continue;
+                }
+                int eq = part.indexOf('=');
+                String k = eq >= 0 ? part.substring(0, eq) : part;
+                String v = eq >= 0 ? part.substring(eq + 1) : "";
+                if ("serverTimezone".equalsIgnoreCase(k)
+                        || "connectionTimeZone".equalsIgnoreCase(k)
+                        || "forceConnectionTimeZoneToSession".equalsIgnoreCase(k)) {
+                    continue;
+                }
+                params.put(k, v);
+            }
+        }
+        params.put("connectionTimeZone", "UTC");
+        params.put("forceConnectionTimeZoneToSession", "true");
+        var sb = new StringBuilder(base).append('?');
+        boolean first = true;
+        for (var entry : params.entrySet()) {
+            if (!first) {
+                sb.append('&');
+            }
+            first = false;
+            sb.append(entry.getKey());
+            if (!entry.getValue().isEmpty()) {
+                sb.append('=').append(entry.getValue());
+            }
+        }
+        return sb.toString();
     }
 
     /**
@@ -477,7 +532,8 @@ public class AgentScopeConfig {
             io.agentmanager.framework.service.SessionMessageStore sessionMessageStore,
             io.agentmanager.framework.config.HistoryConfig historyConfig,
             org.springframework.beans.factory.ObjectProvider<io.agentmanager.framework.service.VikingMemoryClient> vikingClientProvider,
-            org.springframework.beans.factory.ObjectProvider<io.agentmanager.framework.config.VikingConfig> vikingCfgProvider) {
+            org.springframework.beans.factory.ObjectProvider<io.agentmanager.framework.config.VikingConfig> vikingCfgProvider,
+            org.springframework.beans.factory.ObjectProvider<io.agentmanager.framework.config.StageProgressConfig> stageProgressCfgProvider) {
         var dbName = props.checkpoint().resolvedDbName();
         var harness = props.harness() != null ? props.harness() : AgentManagerProperties.HarnessConfig.defaults();
         // AgentStateStore 装饰链（自内向外，顺序不可换）：
@@ -495,9 +551,11 @@ public class AgentScopeConfig {
         var vikingCfg = vikingCfgProvider.getIfAvailable();
         var vikingClient = vikingClientProvider.getIfAvailable();
         if (vikingSessionCommitEnabled(vikingClient, vikingCfg, harness)) {
+            var stageProgressCfg = stageProgressCfgProvider.getIfAvailable();
             agentStateStore = new io.agentmanager.framework.service.VikingSessionCommitStateStore(
                 agentStateStore, vikingClient,
-                new io.agentmanager.framework.service.SessionUserStore(dataSource));
+                new io.agentmanager.framework.service.SessionUserStore(dataSource),
+                stageProgressCfg == null || stageProgressCfg.enabled());
         }
         if (historyConfig == null || historyConfig.archiveEnabled()) {
             agentStateStore = new io.agentmanager.framework.service.SessionMessageArchiveStateStore(
@@ -552,11 +610,12 @@ public class AgentScopeConfig {
         io.agentmanager.framework.config.AgentManagerProperties props,
         io.agentmanager.framework.service.SandboxRuntime sandboxRuntime,
         io.agentmanager.framework.service.WorkspaceReader workspaceReader,
-        SessionUserStore sessionUserStore
+        SessionUserStore sessionUserStore,
+        OafConfig oafConfig
     ) {
         // 规范键解析（issue #52）：present_file 沙箱归属校验须与 SandboxUserKeyMiddleware
         // 同源反查真实用户，否则 Channel 链路 ctx.userId（网关 peer）与沙箱绑定键不等 → 直读被误拒
-        var sessionKeyResolver = new SessionKeyResolver(sessionUserStore);
+        var sessionKeyResolver = new SessionKeyResolver(sessionUserStore, oafConfig.slug());
         // 沙箱部署注册无 file_content_base64 参数的形态：base64 回退要求 LLM 在 tool call
         // 参数里复述文件全文，大文件必超输出上限被截断 → 工具报错 → file_ready 静默丢失
         if (sandboxRuntime.enabled()) {
@@ -781,5 +840,33 @@ public class AgentScopeConfig {
                 sandboxRuntime.sessionAgentCacheMax(), sandboxRuntime.sessionAgentCacheTtlMinutes());
         }
         return service;
+    }
+
+    static void validateFallbackConfig(SandboxConfig config) {
+        String mode = config.skillsFallbackMode();
+        String trimmedMode = mode == null ? "" : mode.trim();
+        if (!trimmedMode.isEmpty()
+                && !io.agentmanager.framework.sandbox.opensandbox.OpenSandboxClientOptions.SKILLS_FALLBACK_MODE_PUSH
+                    .equalsIgnoreCase(trimmedMode)
+                && !io.agentmanager.framework.sandbox.opensandbox.OpenSandboxClientOptions.SKILLS_FALLBACK_MODE_OFF
+                    .equalsIgnoreCase(trimmedMode)) {
+            log.warn("Invalid SANDBOX_SKILLS_FALLBACK_MODE='{}' (expected 'push' or 'off'); fallback push is disabled",
+                mode);
+            return;
+        }
+        if (io.agentmanager.framework.sandbox.opensandbox.OpenSandboxClientOptions.skillsFallbackPushEnabled(mode)) {
+            String fbDir = config.skillsFallbackStoreDir();
+            if (!io.agentmanager.framework.sandbox.opensandbox.OpenSandboxClientOptions.isValidFallbackStoreDir(fbDir)) {
+                log.warn("Invalid SANDBOX_SKILLS_FALLBACK_STORE_DIR='{}'; fallback push will fail until fixed",
+                    fbDir);
+                return;
+            }
+            String primary = config.skillsSharedStore() == null ? "" : config.skillsSharedStore().trim();
+            if (io.agentmanager.framework.sandbox.opensandbox.OpenSandboxClientOptions
+                    .fallbackStoreCollidesWithPrimary(fbDir, primary)) {
+                log.warn("SANDBOX_SKILLS_FALLBACK_STORE_DIR='{}' collides with SANDBOX_SKILLS_SHARED_STORE='{}'",
+                    fbDir, primary);
+            }
+        }
     }
 }

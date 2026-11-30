@@ -9,7 +9,7 @@ import { test } from "node:test";
 import {
   bindingAdvice, capacityFromForm, confirmHoldText, countdown, deriveBindingState, isQuotaError, makeQuotaError,
   parseQuota409, poolLevel, quotaFromSseError, quotaHeadline, stopThreadUrl,
-  validateCapacityForm, validatePoolName,
+  validateCapacityForm, validateCapacitySpec, validatePoolName,
 } from "./sandbox-quota.ts";
 
 // ---- 入口一：chat 预检 409 响应体（§4.3）----
@@ -91,7 +91,7 @@ test("confirm_holding binding: no stop button, guide to reject/hold-window (d5)"
 test("confirm_holding hold window deadline surfaces (confirm_hold_expires_at, §4.3/§6.3)", () => {
   // 预检 409 携带保留窗截止（payload409 透出）→ 展示「保留窗至 …」
   assert.equal(confirmHoldText({ state: "confirm_holding", confirm_hold_expires_at: "2026-11-07T15:10:00Z" }),
-    "保留窗至 2026-11-07 15:10");
+    "保留窗至 2026-11-07 23:10");
   // SSE 帧无该字段 / 缺失 / 空载 → 空串不渲染
   assert.equal(confirmHoldText({ state: "confirm_holding" }), "");
   assert.equal(confirmHoldText({ turn_running: true }), "");
@@ -197,4 +197,17 @@ test("countdown formatting: minute/hour bands with frozen clock", (t) => {
   } finally {
     t.mock.timers.reset();
   }
+});
+
+test("capacity spec: valid non-negative integer chain passes", () => {
+  assert.equal(validateCapacitySpec({ poolMin: 0, bufferMin: 1, bufferMax: 2, poolMax: 3 }), null);
+  assert.equal(validateCapacitySpec({ poolMin: 1, bufferMin: 1, bufferMax: 1, poolMax: 1 }), null);
+});
+
+test("capacity spec: negative, non-integer, and chain violations rejected", () => {
+  assert.match(validateCapacitySpec({ poolMin: -1, bufferMin: 1, bufferMax: 2, poolMax: 3 }) ?? "", /非负整数/);
+  assert.match(validateCapacitySpec({ poolMin: 0, bufferMin: 1.5, bufferMax: 2, poolMax: 3 }) ?? "", /非负整数/);
+  assert.match(validateCapacitySpec({ poolMin: 0, bufferMin: 1, bufferMax: Number.NaN, poolMax: 3 }) ?? "", /非负整数/);
+  assert.match(validateCapacitySpec({ poolMin: 0, bufferMin: 1, bufferMax: 2, poolMax: Number.POSITIVE_INFINITY }) ?? "", /非负整数/);
+  assert.match(validateCapacitySpec({ poolMin: 2, bufferMin: 1, bufferMax: 2, poolMax: 3 }) ?? "", /poolMin/);
 });

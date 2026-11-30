@@ -168,3 +168,9 @@ WHERE state_key = 'agent_state' AND NOT JSON_VALID(state_data);
 ```
 
 有结果则先人工修复/清理该批行再升级（非法 JSON 行对读路径本就不可解析——`StateDataParser` 读失败 fail-soft 放行，清理不损失任何"可读"数据）。后续新增迁移凡涉 JSON 守卫，按 §8.2 形态书写，禁止守卫与提取同层裸配。
+
+
+### 近期迁移补充（V20–V21）
+
+- `V20__skill_state.sql`：新增 `skill_state` 表，支持只读 `/config/skills` 挂载下包内技能启停状态跨副本持久化。
+- `V21__skill_state_bin_collation.sql`：将 `skill_state.skill_name` 排序规则调整为 `utf8mb4_bin`，避免大小写不同的技能名冲突。

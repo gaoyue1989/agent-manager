@@ -1,5 +1,6 @@
 "use client";
 // 运维侧 · 审计日志（demo a/audit）：service_events / platform_config_events 聚合视图分页表。
+import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
 import { api, type AuditItem } from "@/lib/api";
 import { Btn, PageHead, Tag } from "@/components/ui";
@@ -39,7 +40,7 @@ export default function AuditPage() {
         <tbody>
           {items.map((it, i) => (
             <tr key={i} className="border-b last:border-0 hover:bg-gray-50">
-              <td className="p-2.5 whitespace-nowrap text-xs text-gray-500">{new Date(it.time).toLocaleString("zh-CN", { hour12: false })}</td>
+              <td className="p-2.5 whitespace-nowrap text-xs text-gray-500">{formatDateTime(it.time)}</td>
               <td className="p-2.5">{it.actor}</td>
               <td className="p-2.5"><Tag>{it.action}</Tag></td>
               <td className="p-2.5 font-mono text-xs">{it.object || "—"}</td>

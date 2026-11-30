@@ -26,6 +26,7 @@ RUN mvn package -DskipTests -B -q
 
 # ---------- Stage 2: runtime ----------
 FROM eclipse-temurin:21-jre
+ENV TZ=UTC
 
 WORKDIR /app
 
@@ -71,4 +72,4 @@ USER appuser
 # 不设则零开销: Agent 不启动, 自研 OtelConfig 亦因条件注解 (havingValue=otlp) 不装配
 # 注意: OTEL_TRACES_EXPORTER 保持 unset, Agent 默认导出 traces 到上述 endpoint
 # -Dfile.encoding=UTF-8: 日志规范要求, 硬编码在 JAVA_OPTS 之前 (JAVA_OPTS 可被部署方覆盖, 不能承载该参数)
-ENTRYPOINT ["sh", "-c", "exec java -Dfile.encoding=UTF-8 $JAVA_OPTS $( [ -n \"${OTEL_EXPORTER_OTLP_ENDPOINT:-}\" ] && echo -javaagent:/app/opentelemetry-javaagent.jar ) -jar /app/agent-framework.jar"]
+ENTRYPOINT ["sh", "-c", "exec java -Dfile.encoding=UTF-8 -Duser.timezone=UTC $JAVA_OPTS $( [ -n \"${OTEL_EXPORTER_OTLP_ENDPOINT:-}\" ] && echo -javaagent:/app/opentelemetry-javaagent.jar ) -jar /app/agent-framework.jar"]

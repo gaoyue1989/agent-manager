@@ -598,7 +598,7 @@ public class AgentRuntimeService {
         var resumeMsg = buildResumeMsg(confirmCtx, results);
 
         var result = getAgent(fullThreadId).call(List.of(resumeMsg), ctx).block();
-        var responseText = result != null ? result.getTextContent() : "";
+        var responseText = result != null ? StageProgressParser.parse(result.getTextContent()).cleanText() : "";
         log.info("[resume-confirm] done: threadId={}, responseLen={}", fullThreadId, responseText.length());
         return Map.of("response", responseText, "thread_id", tid);
     }

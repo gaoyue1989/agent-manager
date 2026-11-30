@@ -11,11 +11,11 @@
 | 数据 | 事实源 | 消费方 |
 |---|---|---|
 | 计数 / 趋势 / 失败率 | Prometheus 指标 `oaf_tool_calls_total{service, tool, result=success\|error}`（Micrometer `oaf.tool.calls`） | backend `internal/service/observability.go` PromQL 聚合 → 前端双面板；Grafana 预置仪表盘 |
+| 最近调用明细 / Debug 轻量统计 | 各 framework `tool_audit_log`（30 天保留） | framework `GET /debug/monitor/tools`（Monitor 页 + backend fan-out，一端点两消费方） |
 
 **service 标签归一化（真机验证修正）**：framework 进程内不知道平台 k8s 名，OAF slug 是 `{vendor}/{agentKey}`（如 `agentmanager/release-agent`），与 backend 选择器（DB k8s 名去 `oaf-` 前缀）无机械映射——归一化在采集层做：prometheus scrape 配置 `metric_relabel_configs` 把 service 改写为 k8s 名派生值，原 slug 保留到 `service_slug` 标签便于对照。SSOT = 发布链路 k8s 名。
 
 **计数口径补充**：PromQL 侧 = result 标签化计数器（终态调用；中断/在途不计）；SQL 侧（Monitor 端点）= TOOL_CALL_START 行（尝试口径）。二者对中断类调用略有差异，面板以 PromQL 为主。窗口计数用 `increase()`（Prometheus 外推估计口径，与 Grafana 同语义；稀疏序列有近似误差）。
-| 最近调用明细 / Debug 轻量统计 | 各 framework `tool_audit_log`（30 天保留） | framework `GET /debug/monitor/tools`（Monitor 页 + backend fan-out，一端点两消费方） |
 
 计数口径 = `TOOL_CALL_START` 行（调用尝试，含最终失败的调用）；失败 = `TOOL_RESULT_END` 行 `result_state='error'`（非 SUCCESS 终态一律 error 桶，与 Monitor 问题口径一致）。
 
@@ -42,7 +42,8 @@
   - `GET /api/v1/admin/observability/tool-calls?range=...`（全平台）
   - range 校验先行（400 确定性）；观测栈不可达 503（前端展示明确错误态，而非静默 0）
 - 前端共享组件 `ToolCallStatsPanel`：4 张 StatCard + 工具排行水位条 + 趋势 div 柱状（零新依赖）+ Agent 维度表格 + 最近明细；10s 静默门控轮询（失败保留旧数据）。落点：用户侧 `/console/observability`（占位页替换，导航已预留）、运维侧 `/admin/observability`
-- Debug/Monitor 轻量统计：`/debug/monitor/tools`（每工具聚合 + 最近明细）+ overview 增 `tool_calls_today` + Monitor 页第三视图「工具调用」（点工具行筛选明细，15s 自动刷新沿用）
+- Debug/Monitor 轻量统计：`/debug/monitor/tools`（每工具聚合 + 最近明细）+ overview 的 `tool_calls` + Monitor 页第三视图「工具调用」（点工具行筛选明细，15s 自动刷新沿用）。`/debug/monitor/overview` 与 `/debug/monitor/tools` 均接受 `userId`/`from`/`to` 范围过滤（未填 = 全部），Monitor 页顶部指标卡与工具统计跟随下方查询范围（2026-11-30 起不再展示全量存量/「今日」增量）；slot 归属用 EXISTS 子查询且两侧显式 `COLLATE utf8mb4_unicode_ci`（`tool_audit_log` 等基线表为 `0900_ai_ci`，直接比较会报 Illegal mix of collations）
+- 问答导出（供用户分析）：`GET /debug/monitor/qa-export` 以归档轨 USER 消息切轮、合并该轮全部 ASSISTANT 正文为回答，输出 UTF-8 BOM + RFC4180 CSV；筛选沿用用户/时间范围（对话日志视图另加内容关键词，词为空则不加过滤）；时间口径以提问时间为准（回答晚于 `to` 仍导出）；单次 5000 轮 + 扫描行 20 万上限，触顶经 `X-Export-Truncated` 回传前端提示缩小范围（契约见 agent-framework/docs/api.md）
 
 ## 6. 观测栈自举（manifests）
 

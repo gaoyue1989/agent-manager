@@ -59,6 +59,12 @@ air-gapped 无 helm 时：`helm template oaf ./charts/oaf-platform -f values-off
 
 失败处理：`--atomic` 回滚或 `--no-hooks` 跳过；步骤可独立关闭。
 
+## Backend 关键扩展配置（values.yaml）
+
+- `backend.exportBaseImage`：离线/跨集群导出镜像基底（默认 `busybox:1.36`，离线环境须改写为内网镜像地址）。
+- `backend.openviking.enabled` / `backend.openviking.baseUrl`：是否启用 OpenViking 记忆服务及服务地址。
+- `backend.prometheusUrl`：平台可观测面板查询 Prometheus 的地址。
+
 ## 敏感值管理
 
 values 中的明文（MySQL 密码、`authToken`、LLM key 等）仅作示例。生产建议：

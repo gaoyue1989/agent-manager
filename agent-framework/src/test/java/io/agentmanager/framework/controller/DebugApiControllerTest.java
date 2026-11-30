@@ -7,6 +7,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -15,6 +16,8 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -27,6 +30,7 @@ import io.agentmanager.framework.model.OafConfig;
 import io.agentmanager.framework.service.LogCollector;
 import io.agentmanager.framework.service.SkillCatalogService;
 import io.agentmanager.framework.service.UserSkillService;
+import io.agentmanager.framework.util.TimeDisplay;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -43,6 +47,9 @@ class DebugApiControllerTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private DebugApiController controller;
 
     @MockBean
     private AgentManagerProperties props;
@@ -81,6 +88,27 @@ class DebugApiControllerTest {
     private void stubConfirmTtl() {
         when(confirmContextStore.ttl()).thenReturn(java.time.Duration.ofMinutes(30));
         when(confirmContextStore.remoteTtl()).thenReturn(java.time.Duration.ofHours(24));
+    }
+
+    /**
+     * 运营监控端点全部走 PreparedStatement：按 SQL 特征（LinkedHashMap 顺序，先具体后笼统）
+     * 把语句路由到对应 mock，避免断言与绑定语句的顺序/数量耦合。
+     */
+    private static void routeMonitorSql(Connection conn, Map<String, PreparedStatement> byMarker)
+            throws Exception {
+        when(conn.prepareStatement(anyString())).thenAnswer(inv -> {
+            var sql = ((String) inv.getArgument(0)).replaceAll("\\s+", " ");
+            return byMarker.entrySet().stream()
+                .filter(e -> sql.contains(e.getKey()))
+                .map(Map.Entry::getValue)
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("unexpected monitor SQL: " + sql));
+        });
+    }
+
+    /** UTC 瞬时 → ResultSet 时间戳（库内按 UTC 存储；不依赖 JVM 默认时区） */
+    private static java.sql.Timestamp utc(String instant) {
+        return java.sql.Timestamp.from(java.time.Instant.parse(instant));
     }
 
     private AgentManagerProperties.LLMConfig llmConfig(String key) {
@@ -301,46 +329,55 @@ class DebugApiControllerTest {
     void monitorOverviewShouldAggregateStats() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var stmt1 = mock(Statement.class);
-        var rs1 = mock(ResultSet.class);
-        var stmt2 = mock(Statement.class);
-        var rs2 = mock(ResultSet.class);
-        var knownStmt = mock(Statement.class);
+        var psSessions = mock(PreparedStatement.class);
+        var sessionsRs = mock(ResultSet.class);
+        var psNew = mock(PreparedStatement.class);
+        var newRs = mock(ResultSet.class);
+        var psRole = mock(PreparedStatement.class);
+        var roleRs = mock(ResultSet.class);
+        var psTools = mock(PreparedStatement.class);
+        var toolsRs = mock(ResultSet.class);
+        var psKnown = mock(PreparedStatement.class);
         var knownRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var psAgg = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psPending = mock(PreparedStatement.class);
         var pendingRs = mock(ResultSet.class);
-        var psToday = mock(PreparedStatement.class);
-        var todayRs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(stmt1, stmt2, knownStmt, aggStmt);
-        when(stmt1.executeQuery(anyString())).thenReturn(rs1);
-        when(stmt2.executeQuery(anyString())).thenReturn(rs2);
-        when(knownStmt.executeQuery(anyString())).thenReturn(knownRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psToday, psPending);
-        when(psToday.executeQuery()).thenReturn(todayRs);
-        when(todayRs.next()).thenReturn(true, false);
-        when(todayRs.getLong(1)).thenReturn(5L);
-        when(psPending.executeQuery()).thenReturn(pendingRs);
-        when(rs1.next()).thenReturn(true, false);
-        when(rs1.getLong("total_sessions")).thenReturn(12L);
-        when(rs1.getLong("total_users")).thenReturn(3L);
-        when(rs1.getLong("sessions_today")).thenReturn(2L);
-        when(rs1.getLong("active_sessions_today")).thenReturn(1L);
-        when(rs2.next()).thenReturn(true, true, false);
-        when(rs2.getString("role")).thenReturn("USER", "ASSISTANT");
-        when(rs2.getLong("c")).thenReturn(20L, 18L);
-        when(rs2.getLong("today")).thenReturn(4L, 4L);
+        var psBySql = new LinkedHashMap<String, PreparedStatement>();
+        psBySql.put("FROM confirm_context", psPending);
+        psBySql.put("SUM(CASE WHEN sm.role", psAgg);
+        psBySql.put("SELECT sm.role", psRole);
+        psBySql.put("FROM tool_audit_log", psTools);
+        psBySql.put("SELECT su.session_id FROM session_user", psKnown);
+        psBySql.put("COUNT(DISTINCT su.user_id)", psSessions);
+        psBySql.put("SELECT COUNT(*) FROM session_user", psNew);
+        routeMonitorSql(conn, psBySql);
+        when(psSessions.executeQuery()).thenReturn(sessionsRs);
+        when(sessionsRs.next()).thenReturn(true, false);
+        when(sessionsRs.getLong("total_sessions")).thenReturn(12L);
+        when(sessionsRs.getLong("total_users")).thenReturn(3L);
+        when(psNew.executeQuery()).thenReturn(newRs);
+        when(newRs.next()).thenReturn(true, false);
+        when(newRs.getLong(1)).thenReturn(7L);
+        when(psRole.executeQuery()).thenReturn(roleRs);
+        when(roleRs.next()).thenReturn(true, true, false);
+        when(roleRs.getString("role")).thenReturn("USER", "ASSISTANT");
+        when(roleRs.getLong("c")).thenReturn(20L, 18L);
+        when(psTools.executeQuery()).thenReturn(toolsRs);
+        when(toolsRs.next()).thenReturn(true, false);
+        when(toolsRs.getLong(1)).thenReturn(5L);
         // 已登记会话：s1、s2
+        when(psKnown.executeQuery()).thenReturn(knownRs);
         when(knownRs.next()).thenReturn(true, true, false);
         when(knownRs.getString("session_id")).thenReturn("s1", "s2");
         // slot 双形态：规范 "u1:s1"（取尾段）与 Channel "s2:gw-abc"（取前段）
+        when(psAgg.executeQuery()).thenReturn(aggRs);
         when(aggRs.next()).thenReturn(true, true, false);
         when(aggRs.getString("session_id")).thenReturn("u1:s1", "s2:gw-abc");
         when(aggRs.getLong("total")).thenReturn(10L, 5L);
         when(aggRs.getLong("errors")).thenReturn(3L, 1L);
+        when(psPending.executeQuery()).thenReturn(pendingRs);
         when(pendingRs.next()).thenReturn(true, false);
         when(pendingRs.getString("session_id")).thenReturn("s1");
 
@@ -349,15 +386,67 @@ class DebugApiControllerTest {
             .andExpect(jsonPath("$.connected").value(true))
             .andExpect(jsonPath("$.total_sessions").value(12))
             .andExpect(jsonPath("$.total_users").value(3))
+            .andExpect(jsonPath("$.new_sessions").value(7))
             .andExpect(jsonPath("$.total_turns").value(20))
             .andExpect(jsonPath("$.total_answers").value(18))
             .andExpect(jsonPath("$.total_messages").value(38))
-            .andExpect(jsonPath("$.messages_today").value(8))
-            .andExpect(jsonPath("$.tool_calls_today").value(5))
-            .andExpect(jsonPath("$.sessions_today").value(2))
+            .andExpect(jsonPath("$.tool_calls").value(5))
             .andExpect(jsonPath("$.sessions_with_error").value(2))
             .andExpect(jsonPath("$.sessions_pending_confirm").value(1))
             .andExpect(jsonPath("$.sessions_with_problem").value(2));
+    }
+
+    /**
+     * 概览统计必须跟随查询范围：user 限定会话/消息/工具三类数据源，时间窗按各自时间列截断；
+     * 时间界是展示时区本地时间，必须经 TimeDisplay 转为 UTC 再绑定（库内 UTC 存储）。
+     */
+    @Test
+    void monitorOverviewShouldScopeByUserAndTimeRange() throws Exception {
+        stubConfirmTtl();
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(false);
+
+        var from = "2026-11-01 00:00:00";
+        var to = "2026-11-30 23:59:59";
+        mockMvc.perform(get("/debug/monitor/overview")
+                .param("userId", "u1")
+                .param("from", from)
+                .param("to", to))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.connected").value(true));
+
+        var sql = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(conn, org.mockito.Mockito.atLeastOnce()).prepareStatement(sql.capture());
+        var joined = String.join("\n", sql.getAllValues());
+        assertTrue(joined.contains("su.user_id = ?"), "会话/新增/已登记查询必须按用户过滤");
+        assertTrue(joined.contains("su.updated_at >= ?"), "会话数应按范围内活跃时间统计");
+        assertTrue(joined.contains("su.created_at >= ?"), "新增会话应按范围内创建时间统计");
+        assertTrue(joined.contains("sm.created_at >= ?"), "消息指标应按范围内消息时间统计");
+        assertTrue(joined.contains("SUBSTRING_INDEX(sm.session_id, ':', 1)"
+            + " COLLATE utf8mb4_unicode_ci = su.session_id COLLATE utf8mb4_unicode_ci"),
+            "按用户过滤消息需按 slot 双形态归属");
+        assertTrue(joined.contains("EXISTS (SELECT 1 FROM session_user su"), "工具指标应带用户归属条件");
+        var toolSql = sql.getAllValues().stream()
+            .filter(s -> s.contains("FROM tool_audit_log t"))
+            .map(s -> s.replaceAll("\\s+", " "))
+            .findFirst().orElseThrow();
+        assertTrue(toolSql.contains("AND EXISTS (SELECT 1 FROM session_user su"),
+            "工具计数应按已登记会话归属用户");
+        assertTrue(toolSql.contains("COLLATE utf8mb4_unicode_ci"),
+            "跨表 slot 比较必须显式排序规则：tool_audit_log 为基线 0900_ai_ci，直接比较会报 Illegal mix of collations");
+
+        var bound = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(ps, org.mockito.Mockito.atLeastOnce()).setString(anyInt(), bound.capture());
+        assertTrue(bound.getAllValues().containsAll(List.of(
+                TimeDisplay.parseQueryBoundToUtcSql(from, false),
+                TimeDisplay.parseQueryBoundToUtcSql(to, true))),
+            "时间窗必须转为 UTC 后绑定: " + bound.getAllValues());
+        assertTrue(!bound.getAllValues().contains(from), "不得原样绑定展示时区时间");
     }
 
     /** 幽灵 slot（前缀/后缀都不在 session_user 中，如已清理会话的网关键）必须被忽略，不得计数 */
@@ -365,35 +454,46 @@ class DebugApiControllerTest {
     void monitorOverviewShouldIgnoreUnknownSlot() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var statsStmt = mock(Statement.class);
-        var statsRs = mock(ResultSet.class);
-        var roleStmt = mock(Statement.class);
+        var psSessions = mock(PreparedStatement.class);
+        var sessionsRs = mock(ResultSet.class);
+        var psNew = mock(PreparedStatement.class);
+        var newRs = mock(ResultSet.class);
+        var psRole = mock(PreparedStatement.class);
         var roleRs = mock(ResultSet.class);
-        var knownStmt = mock(Statement.class);
+        var psTools = mock(PreparedStatement.class);
+        var toolsRs = mock(ResultSet.class);
+        var psKnown = mock(PreparedStatement.class);
         var knownRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var psAgg = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psPending = mock(PreparedStatement.class);
         var pendingRs = mock(ResultSet.class);
-        var psToday = mock(PreparedStatement.class);
-        var todayRs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(statsStmt, roleStmt, knownStmt, aggStmt);
-        when(statsStmt.executeQuery(anyString())).thenReturn(statsRs);
-        when(roleStmt.executeQuery(anyString())).thenReturn(roleRs);
-        when(knownStmt.executeQuery(anyString())).thenReturn(knownRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psToday, psPending);
-        when(psToday.executeQuery()).thenReturn(todayRs);
-        when(todayRs.next()).thenReturn(false);
-        when(psPending.executeQuery()).thenReturn(pendingRs);
-        when(statsRs.next()).thenReturn(true, false);
+        var psBySql = new LinkedHashMap<String, PreparedStatement>();
+        psBySql.put("FROM confirm_context", psPending);
+        psBySql.put("SUM(CASE WHEN sm.role", psAgg);
+        psBySql.put("SELECT sm.role", psRole);
+        psBySql.put("FROM tool_audit_log", psTools);
+        psBySql.put("SELECT su.session_id FROM session_user", psKnown);
+        psBySql.put("COUNT(DISTINCT su.user_id)", psSessions);
+        psBySql.put("SELECT COUNT(*) FROM session_user", psNew);
+        routeMonitorSql(conn, psBySql);
+        when(psSessions.executeQuery()).thenReturn(sessionsRs);
+        when(sessionsRs.next()).thenReturn(true, false);
+        when(psNew.executeQuery()).thenReturn(newRs);
+        when(newRs.next()).thenReturn(false);
+        when(psRole.executeQuery()).thenReturn(roleRs);
         when(roleRs.next()).thenReturn(false);
+        when(psTools.executeQuery()).thenReturn(toolsRs);
+        when(toolsRs.next()).thenReturn(false);
+        when(psKnown.executeQuery()).thenReturn(knownRs);
         when(knownRs.next()).thenReturn(false);              // 无已登记会话
+        when(psAgg.executeQuery()).thenReturn(aggRs);
         when(aggRs.next()).thenReturn(true, false);
         when(aggRs.getString("session_id")).thenReturn("peer:gw-abc"); // 两段都不命中 → 跳过
         when(aggRs.getLong("total")).thenReturn(9L);
         when(aggRs.getLong("errors")).thenReturn(5L);
+        when(psPending.executeQuery()).thenReturn(pendingRs);
         when(pendingRs.next()).thenReturn(false);
 
         mockMvc.perform(get("/debug/monitor/overview"))
@@ -406,34 +506,35 @@ class DebugApiControllerTest {
     void monitorToolsShouldAggregatePerToolAndReturnRecent() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var errStmt = mock(Statement.class);
+        var psErrors = mock(PreparedStatement.class);
         var errRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var psTools = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psRecent = mock(PreparedStatement.class);
         var recentRs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(errStmt, aggStmt);
-        when(errStmt.executeQuery(anyString())).thenReturn(errRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psRecent);
+        var psBySql = new LinkedHashMap<String, PreparedStatement>();
+        psBySql.put("FROM tool_audit_log t WHERE t.state = 'TOOL_RESULT_END'", psErrors);
+        psBySql.put("LEFT JOIN tool_audit_log e", psRecent);
+        psBySql.put("GROUP BY t.tool_name", psTools);
+        routeMonitorSql(conn, psBySql);
+        when(psErrors.executeQuery()).thenReturn(errRs);
+        when(psTools.executeQuery()).thenReturn(aggRs);
         when(psRecent.executeQuery()).thenReturn(recentRs);
 
-        // 失败聚合：get_weather 1 次失败；聚合：get_weather 12 次（今日 3，最近 10:00）
+        // 失败聚合：get_weather 1 次失败；聚合：get_weather 12 次（最近 10:00 +08:00）
         when(errRs.next()).thenReturn(true, false);
         when(errRs.getString("tool_name")).thenReturn("get_weather");
         when(errRs.getLong("errors")).thenReturn(1L);
         when(aggRs.next()).thenReturn(true, false);
         when(aggRs.getString("tool_name")).thenReturn("get_weather");
         when(aggRs.getLong("calls")).thenReturn(12L);
-        when(aggRs.getLong("today")).thenReturn(3L);
-        when(aggRs.getTimestamp("last_call"))
-            .thenReturn(java.sql.Timestamp.valueOf("2026-11-21 10:00:00"));
+        var lastCall = utc("2026-11-21T02:00:00Z");
+        when(aggRs.getTimestamp("last_call")).thenReturn(lastCall);
         // 最近明细：1 成功 1 失败
         when(recentRs.next()).thenReturn(true, true, false);
         when(recentRs.getTimestamp("created_at"))
-            .thenReturn(java.sql.Timestamp.valueOf("2026-11-21 10:00:00"),
-                java.sql.Timestamp.valueOf("2026-11-21 09:00:00"));
+            .thenReturn(lastCall, utc("2026-11-21T01:00:00Z"));
         when(recentRs.getString("tool_name")).thenReturn("get_weather", "web_fetch");
         when(recentRs.getString("session_id")).thenReturn("s1", "s2");
         when(recentRs.getString("tool_call_id")).thenReturn("c-1", "c-2");
@@ -445,8 +546,10 @@ class DebugApiControllerTest {
             .andExpect(jsonPath("$.tools[0].tool_name").value("get_weather"))
             .andExpect(jsonPath("$.tools[0].calls").value(12))
             .andExpect(jsonPath("$.tools[0].errors").value(1))
-            .andExpect(jsonPath("$.tools[0].today").value(3))
+            .andExpect(jsonPath("$.tools[0].last_call").value(TimeDisplay.format(lastCall)))
+            .andExpect(jsonPath("$.tools[0].today").doesNotExist())
             .andExpect(jsonPath("$.recent[0].tool_name").value("get_weather"))
+            .andExpect(jsonPath("$.recent[0].created_at").value(TimeDisplay.format(lastCall)))
             .andExpect(jsonPath("$.recent[0].result_state").value("success"))
             .andExpect(jsonPath("$.recent[1].result_state").value("error"));
 
@@ -463,17 +566,20 @@ class DebugApiControllerTest {
     void monitorToolsRecentSqlShouldScopeJoinBySession() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var errStmt = mock(Statement.class);
+        var psErrors = mock(PreparedStatement.class);
         var errRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var psTools = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psRecent = mock(PreparedStatement.class);
         var recentRs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(errStmt, aggStmt);
-        when(errStmt.executeQuery(anyString())).thenReturn(errRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psRecent);
+        var psBySql = new LinkedHashMap<String, PreparedStatement>();
+        psBySql.put("FROM tool_audit_log t WHERE t.state = 'TOOL_RESULT_END'", psErrors);
+        psBySql.put("LEFT JOIN tool_audit_log e", psRecent);
+        psBySql.put("GROUP BY t.tool_name", psTools);
+        routeMonitorSql(conn, psBySql);
+        when(psErrors.executeQuery()).thenReturn(errRs);
+        when(psTools.executeQuery()).thenReturn(aggRs);
         when(psRecent.executeQuery()).thenReturn(recentRs);
         when(errRs.next()).thenReturn(false);
         when(aggRs.next()).thenReturn(false);
@@ -484,11 +590,15 @@ class DebugApiControllerTest {
 
         org.mockito.ArgumentCaptor<String> sql =
             org.mockito.ArgumentCaptor.forClass(String.class);
-        verify(conn).prepareStatement(sql.capture());
-        assertTrue(sql.getValue().contains("e2.session_id = s.session_id"),
-            "END 行匹配必须限定同会话: " + sql.getValue());
-        assertTrue(sql.getValue().contains("e2.created_at >= s.created_at"),
-            "END 行匹配必须限定 START 之后（同会话短 id 跨轮复用取最早 END）: " + sql.getValue());
+        verify(conn, org.mockito.Mockito.atLeastOnce()).prepareStatement(sql.capture());
+        var recentSql = sql.getAllValues().stream()
+            .filter(s -> s.contains("LEFT JOIN tool_audit_log e"))
+            .findFirst()
+            .orElseThrow();
+        assertTrue(recentSql.contains("e2.session_id = s.session_id"),
+            "END 行匹配必须限定同会话: " + recentSql);
+        assertTrue(recentSql.contains("e2.created_at >= s.created_at"),
+            "END 行匹配必须限定 START 之后（同会话短 id 跨轮复用取最早 END）: " + recentSql);
     }
 
     @Test
@@ -505,19 +615,22 @@ class DebugApiControllerTest {
     void monitorSessionsShouldReturnFilteredList() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var knownStmt = mock(Statement.class);
+        var psKnown = mock(PreparedStatement.class);
         var knownRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var psAgg = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psPending = mock(PreparedStatement.class);
         var pendingRs = mock(ResultSet.class);
         var ps = mock(PreparedStatement.class);
         var rs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(knownStmt, aggStmt);
-        when(knownStmt.executeQuery(anyString())).thenReturn(knownRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psPending, ps);
+        var psBySql = new LinkedHashMap<String, PreparedStatement>();
+        psBySql.put("FROM confirm_context", psPending);
+        psBySql.put("SUM(CASE WHEN sm.role", psAgg);
+        psBySql.put("FROM session_message", psAgg);
+        psBySql.put("SELECT su.session_id FROM session_user", psKnown);
+        psBySql.put("LEFT JOIN agent_state a", ps);
+        routeMonitorSql(conn, psBySql);
         when(psPending.executeQuery()).thenReturn(pendingRs);
         when(ps.executeQuery()).thenReturn(rs);
         when(knownRs.next()).thenReturn(true, false);
@@ -525,6 +638,8 @@ class DebugApiControllerTest {
         when(aggRs.next()).thenReturn(false);
         when(pendingRs.next()).thenReturn(false);
         when(rs.next()).thenReturn(true, false);
+        when(psKnown.executeQuery()).thenReturn(knownRs);
+        when(psAgg.executeQuery()).thenReturn(aggRs);
         when(rs.getString("session_id")).thenReturn("s1");
         when(rs.getString("user_id")).thenReturn("alice");
         when(rs.getString("remark")).thenReturn("hello title");
@@ -550,20 +665,24 @@ class DebugApiControllerTest {
     void monitorSessionsOnlyProblemShouldFilterToFailedSessions() throws Exception {
         stubConfirmTtl();
         var conn = mock(Connection.class);
-        var knownStmt = mock(Statement.class);
+        var psKnown = mock(PreparedStatement.class);
         var knownRs = mock(ResultSet.class);
-        var aggStmt = mock(Statement.class);
+        var psAgg = mock(PreparedStatement.class);
         var aggRs = mock(ResultSet.class);
         var psPending = mock(PreparedStatement.class);
         var pendingRs = mock(ResultSet.class);
         var ps = mock(PreparedStatement.class);
         var rs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
-        when(conn.createStatement()).thenReturn(knownStmt, aggStmt);
-        when(knownStmt.executeQuery(anyString())).thenReturn(knownRs);
-        when(aggStmt.executeQuery(anyString())).thenReturn(aggRs);
-        when(conn.prepareStatement(anyString())).thenReturn(psPending, ps);
+        var psBySql = new LinkedHashMap<String, PreparedStatement>();
+        psBySql.put("FROM confirm_context", psPending);
+        psBySql.put("SUM(CASE WHEN sm.role", psAgg);
+        psBySql.put("SELECT su.session_id FROM session_user", psKnown);
+        psBySql.put("LEFT JOIN agent_state a", ps);
+        routeMonitorSql(conn, psBySql);
         when(psPending.executeQuery()).thenReturn(pendingRs);
+        when(psKnown.executeQuery()).thenReturn(knownRs);
+        when(psAgg.executeQuery()).thenReturn(aggRs);
         when(ps.executeQuery()).thenReturn(rs);
         when(knownRs.next()).thenReturn(true, true, false);
         when(knownRs.getString("session_id")).thenReturn("s1", "s2");
@@ -648,6 +767,41 @@ class DebugApiControllerTest {
         assertTrue(sql.contains("JOIN session_user su"), "slot 归属经 session_user 解析");
         assertTrue(sql.contains("sm.role IN ('USER', 'ASSISTANT')"), "只出真实问答消息");
         assertTrue(sql.endsWith("ORDER BY sm.id DESC LIMIT ?"));
+    }
+
+    @Test
+    void monitorMessagesShouldPreserveStageTagsWhenStageProgressDisabled() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, false);
+        when(rs.getLong("id")).thenReturn(21L);
+        when(rs.getString("session_id")).thenReturn("u1:s2");
+        when(rs.getString("business_sid")).thenReturn("s2");
+        when(rs.getString("user_id")).thenReturn("alice");
+        when(rs.getString("remark")).thenReturn("测试");
+        when(rs.getString("role")).thenReturn("ASSISTANT");
+        when(rs.getString("msg_id")).thenReturn("m21");
+        when(rs.getString("trace_id")).thenReturn(null);
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"m21\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"<stage>部署阶段</stage>正文结果885\"}]}");
+        when(rs.getTimestamp("created_at")).thenReturn(
+            java.sql.Timestamp.valueOf("2026-11-29 10:00:00"));
+
+        var prev = org.springframework.test.util.ReflectionTestUtils.getField(controller, "stageProgressConfig");
+        org.springframework.test.util.ReflectionTestUtils.setField(
+            controller, "stageProgressConfig", new io.agentmanager.framework.config.StageProgressConfig(false));
+        try {
+            mockMvc.perform(get("/debug/monitor/messages"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.count").value(1))
+                .andExpect(jsonPath("$.messages[0].content").value("<stage>部署阶段</stage>正文结果885"));
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(controller, "stageProgressConfig", prev);
+        }
     }
 
     @Test
@@ -749,6 +903,232 @@ class DebugApiControllerTest {
         verify(ps).setInt(anyInt(), org.mockito.ArgumentMatchers.eq(501));  // limit=9999 → cappedLimit=500 → scanLimit=0+500+1
     }
 
+    // ---------- monitor qa export（范围内提问/回答导出 CSV） ----------
+
+    @Test
+    void qaExportShouldPairTurnsAndScopeTimeToQuestions() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, true, true, true, true, false);
+        when(rs.getLong("id")).thenReturn(1L, 2L, 3L, 4L, 5L);
+        when(rs.getString("business_sid")).thenReturn("s1");
+        when(rs.getString("user_id")).thenReturn("u1");
+        when(rs.getString("remark")).thenReturn("退款咨询");
+        when(rs.getString("session_id")).thenReturn("u1:s1");
+        when(rs.getString("role")).thenReturn("USER", "ASSISTANT", "ASSISTANT", "USER", "ASSISTANT");
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"q1\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"退款怎么处理\"}]}",
+            "{\"id\":\"a1\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"先提交申请\"}]}",
+            "{\"id\":\"a2\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"然后等待审核\"}]}",
+            "{\"id\":\"q2\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"范围外的问题\"}]}",
+            "{\"id\":\"a3\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"范围外的回答\"}]}");
+        when(rs.getString("trace_id")).thenReturn("t-q", "t-a", null, "t-q2", "t-a2");
+        // 提问/回答时间 = 10:00 +08:00（库内 UTC）
+        var askedAt = utc("2026-11-01T02:00:00Z");
+        when(rs.getTimestamp("created_at")).thenReturn(
+            askedAt,
+            utc("2026-11-01T02:00:05Z"),
+            utc("2026-11-01T02:00:10Z"),
+            utc("2026-11-02T02:00:00Z"),
+            utc("2026-11-02T02:00:05Z"));
+
+        var result = mockMvc.perform(get("/debug/monitor/qa-export")
+                .param("userId", "u1")
+                .param("from", "2026-11-01 00:00:00")
+                .param("to", "2026-11-01 23:59:59"))
+            .andExpect(status().isOk())
+            .andExpect(content().contentTypeCompatibleWith("text/csv"))
+            .andExpect(header().string("X-Export-Truncated", "false"))
+            .andExpect(header().string("X-Export-Turns", "1"))
+            .andReturn();
+        var csv = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(csv.startsWith("\uFEFF"), "CSV 必须带 UTF-8 BOM（Excel 中文兼容）");
+        assertTrue(csv.contains("\"u1\",\"s1\",\"退款咨询\""), "首列应含用户/会话/标题");
+        assertTrue(csv.contains(TimeDisplay.format(askedAt)), "提问时间必须按展示时区（TimeDisplay）输出");
+        assertTrue(csv.contains("退款怎么处理"), "提问必须导出");
+        assertTrue(csv.contains("先提交申请"), "回答必须导出");
+        assertTrue(csv.contains("然后等待审核"), "同轮多条助手消息应合并");
+        assertTrue(csv.contains("\"t-q\""), "优先使用提问侧的 trace_id");
+        assertTrue(!csv.contains("范围外的问题"), "提问时间晚于 to 的轮次不得导出");
+
+        var sqlCap = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(conn).prepareStatement(sqlCap.capture());
+        var sql = sqlCap.getValue().replaceAll("\\s+", " ");
+        assertTrue(sql.contains("su.user_id = ?"), "用户过滤必须下推 SQL");
+        assertTrue(sql.contains("sm.created_at >= ?"), "时间下界必须下推 SQL");
+        assertTrue(sql.contains("ORDER BY su.session_id, sm.id"), "按会话 + 归档序扫描以配对轮次");
+        verify(ps).setString(1, "message");
+        verify(ps).setString(2, "u1");
+        verify(ps).setString(3, TimeDisplay.parseQueryBoundToUtcSql("2026-11-01 00:00:00", false));
+    }
+
+    /** to 与 /monitor/messages 同口径——展示时区本地时间（仅日期 = 当日末），不得按 JVM/UTC 时区解释 */
+    @ParameterizedTest
+    @ValueSource(strings = {"2026-11-01 23:59:59", "2026-11-01"})
+    void qaExportShouldInterpretToUpperBoundInDisplayZone(String to) throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, true, true, true, false);
+        when(rs.getLong("id")).thenReturn(1L, 2L, 3L, 4L);
+        when(rs.getString("business_sid")).thenReturn("s1");
+        when(rs.getString("user_id")).thenReturn("u1");
+        when(rs.getString("remark")).thenReturn("跨日");
+        when(rs.getString("role")).thenReturn("USER", "ASSISTANT", "USER", "ASSISTANT");
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"q1\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"当日末提问\"}]}",
+            "{\"id\":\"a1\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"当日末回答\"}]}",
+            "{\"id\":\"q2\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"次日零点提问\"}]}",
+            "{\"id\":\"a2\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"次日零点回答\"}]}");
+        // 23:59 / 次日 00:00（+08:00 展示时区）= 15:59 / 16:00 UTC：按 UTC 解释 to 会把次日提问算进范围
+        when(rs.getTimestamp("created_at")).thenReturn(
+            utc("2026-11-01T15:59:00Z"),
+            utc("2026-11-01T15:59:05Z"),
+            utc("2026-11-01T16:00:00Z"),
+            utc("2026-11-01T16:00:05Z"));
+
+        var result = mockMvc.perform(get("/debug/monitor/qa-export").param("to", to))
+            .andExpect(status().isOk())
+            .andExpect(header().string("X-Export-Turns", "1"))
+            .andReturn();
+        var csv = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(csv.contains("当日末提问"), "to 之前的提问必须导出（to=" + to + "）");
+        assertTrue(!csv.contains("次日零点提问"), "展示时区次日的提问不得导出（to=" + to + "）");
+    }
+
+    /** 无法解析的 to：忽略时间上界（告警），不让导出整体失败 */
+    @Test
+    void qaExportShouldIgnoreUnparsableToUpperBound() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, false);
+        when(rs.getLong("id")).thenReturn(1L);
+        when(rs.getString("business_sid")).thenReturn("s1");
+        when(rs.getString("user_id")).thenReturn("u1");
+        when(rs.getString("remark")).thenReturn("标题");
+        when(rs.getString("role")).thenReturn("USER");
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"q1\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"问题\"}]}");
+        when(rs.getTimestamp("created_at")).thenReturn(utc("2026-11-01T02:00:00Z"));
+
+        var result = mockMvc.perform(get("/debug/monitor/qa-export").param("to", "not-a-time"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("X-Export-Turns", "1"))
+            .andReturn();
+        var csv = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(csv.contains("问题"), "to 无法解析时不得因时间上界丢弃轮次");
+    }
+
+    /** 关键词在轮级匹配提问或回答：回答命中也要导出整轮，不破坏提问-回答配对 */
+    @Test
+    void qaExportShouldFilterTurnsByKeyword() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, true, true, true, false);
+        when(rs.getLong("id")).thenReturn(1L, 2L, 3L, 4L);
+        when(rs.getString("business_sid")).thenReturn("s1");
+        when(rs.getString("user_id")).thenReturn("u1");
+        when(rs.getString("remark")).thenReturn("天气");
+        when(rs.getString("role")).thenReturn("USER", "ASSISTANT", "USER", "ASSISTANT");
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"q1\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"今天天气\"}]}",
+            "{\"id\":\"a1\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"晴朗\"}]}",
+            "{\"id\":\"q2\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"明天安排\"}]}",
+            "{\"id\":\"a2\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"开会\"}]}");
+        when(rs.getTimestamp("created_at")).thenReturn(
+            java.sql.Timestamp.valueOf("2026-11-01 10:00:00"));
+
+        var result = mockMvc.perform(get("/debug/monitor/qa-export").param("keyword", "晴朗"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("X-Export-Turns", "1"))
+            .andReturn();
+        var csv = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(csv.contains("今天天气") && csv.contains("晴朗"), "回答命中的轮次必须整体导出");
+        assertTrue(!csv.contains("明天安排"), "未命中的轮次必须过滤");
+    }
+
+    /** CSV 转义：引号双写、含逗号/换行仍保持单元格完整（RFC4180） */
+    @Test
+    void qaExportShouldEscapeCsvCells() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, true, false);
+        when(rs.getLong("id")).thenReturn(1L, 2L);
+        when(rs.getString("business_sid")).thenReturn("s1");
+        when(rs.getString("user_id")).thenReturn("u1");
+        when(rs.getString("remark")).thenReturn("标题,带逗号");
+        when(rs.getString("role")).thenReturn("USER", "ASSISTANT");
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"q1\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"你好,\\\"世界\\\"\\n第二行\"}]}",
+            "{\"id\":\"a1\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"回答\"}]}");
+        when(rs.getTimestamp("created_at")).thenReturn(
+            java.sql.Timestamp.valueOf("2026-11-01 10:00:00"));
+
+        var result = mockMvc.perform(get("/debug/monitor/qa-export"))
+            .andExpect(status().isOk())
+            .andReturn();
+        var csv = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(csv.contains("\"标题,带逗号\""), "逗号必须在引号内");
+        assertTrue(csv.contains("\"\"世界\"\""), "内部引号必须双写");
+        assertTrue(csv.contains("第二行"), "单元格内换行必须保留");
+    }
+
+    /** 导出轮次上限：达到上限立即停止并置 truncated，前端据此提示缩小范围 */
+    @Test
+    void qaExportShouldCapTurnsAndReportTruncated() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        var nextCalls = new java.util.concurrent.atomic.AtomicInteger();
+        when(rs.next()).thenAnswer(inv -> nextCalls.incrementAndGet() <= 5001);
+        var idSeq = new java.util.concurrent.atomic.AtomicInteger();
+        when(rs.getLong("id")).thenAnswer(inv -> (long) idSeq.incrementAndGet());
+        when(rs.getString("business_sid")).thenReturn("s1");
+        when(rs.getString("user_id")).thenReturn("u1");
+        when(rs.getString("remark")).thenReturn("批量");
+        when(rs.getString("role")).thenReturn("USER");
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"q\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"问题\"}]}");
+        when(rs.getTimestamp("created_at")).thenReturn(
+            java.sql.Timestamp.valueOf("2026-11-01 10:00:00"));
+
+        mockMvc.perform(get("/debug/monitor/qa-export"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("X-Export-Truncated", "true"))
+            .andExpect(header().string("X-Export-Turns", "5000"));
+    }
+
+    @Test
+    void qaExportShouldReportErrorWhenDbFails() throws Exception {
+        when(dataSource.getConnection()).thenThrow(new RuntimeException("db down"));
+
+        mockMvc.perform(get("/debug/monitor/qa-export"))
+            .andExpect(status().isInternalServerError())
+            .andExpect(jsonPath("$.error").value("db down"));
+    }
+
     // ---------- user skills（L4 个人覆盖索引） ----------
     @Test
     void userSkillsShouldReturnUserIndex() throws Exception {
@@ -802,23 +1182,25 @@ class DebugApiControllerTest {
 
     @Test
     void workspaceShouldReportMissing() throws Exception {
-        when(props.resolvedConfigDir()).thenReturn("/nonexistent/config");
+        when(props.resolvedWorkspaceBaseDir()).thenReturn("/nonexistent/workspace");
 
         mockMvc.perform(get("/debug/workspace"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.exists").value(false));
+            .andExpect(jsonPath("$.exists").value(false))
+            .andExpect(jsonPath("$.path").value("/nonexistent/workspace/.agentscope/workspace"));
     }
 
     @Test
-    void workspaceShouldListFiles(@TempDir Path configDir) throws Exception {
-        when(props.resolvedConfigDir()).thenReturn(configDir.toAbsolutePath().toString());
-        var ws = configDir.resolve(".agentscope/workspace");
+    void workspaceShouldListFiles(@TempDir Path workspaceDir) throws Exception {
+        when(props.resolvedWorkspaceBaseDir()).thenReturn(workspaceDir.toAbsolutePath().toString());
+        var ws = workspaceDir.resolve(".agentscope/workspace");
         java.nio.file.Files.createDirectories(ws);
         java.nio.file.Files.writeString(ws.resolve("AGENTS.md"), "hi");
 
         mockMvc.perform(get("/debug/workspace"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.exists").value(true))
+            .andExpect(jsonPath("$.path").value(ws.toString()))
             .andExpect(jsonPath("$.files[0].path").value("AGENTS.md"));
     }
 

@@ -25,7 +25,7 @@ const BASE = window.location.pathname.replace(/\/(?:debug|monitor)\/?.*$/, '') |
 /** 当前 run 的 toolCallId → interruptId 映射（HITL resume[] 回传用；run 开始时清空） */
 let interruptIdMap = {};
 
-async function sseRequest(path, { method, body, headers, onEvent, onError, onEnd, onWaiting }) {
+function sseRequest(path, { method, body, headers, onEvent, onError, onEnd, onWaiting }) {
   const controller = new AbortController();
   let lastEventId = 0;
   const connect = async () => {
@@ -43,8 +43,13 @@ async function sseRequest(path, { method, body, headers, onEvent, onError, onEnd
     }
     if (!resp.ok || !resp.body) {
       let msg = 'HTTP ' + resp.status;
-      try { const j = await resp.json(); if (j && j.error) msg = j.error; } catch (e) {}
-      if (onError) onError(new Error(msg));
+      try {
+        const j = await resp.json();
+        if (j && (j.message || j.error)) msg = j.message || j.error;
+      } catch (e) {}
+      const err = new Error(msg);
+      err.status = resp.status;
+      if (onError) onError(err);
       return;
     }
     if (onWaiting) onWaiting();
@@ -73,7 +78,12 @@ async function sseRequest(path, { method, body, headers, onEvent, onError, onEnd
           console.log('[SSE/agui]', JSON.stringify(evt, null, 2));
           for (const native of translate(evt)) {
             if (native.type === '__end__') { if (onEnd) onEnd(); return; }
-            if (native.type === '__error__') { if (onError) onError(new Error(native.error)); return; }
+            if (native.type === '__error__') {
+              const err = new Error(native.error);
+              err.terminal = true;
+              if (onError) onError(err);
+              return;
+            }
             if (onEvent) onEvent(native);
           }
         }
@@ -212,7 +222,7 @@ export const agui = {
   },
 
   /** 同 api.confirmStream 签名：results（native 形态）→ resume[] 恢复流 */
-  confirmStream: (sessionId, results, { onEvent, onError, userId } = {}) => {
+  confirmStream: (sessionId, results, { onEvent, onError, onEnd, userId } = {}) => {
     return sseRequest('/agui/runs', {
       body: {
         threadId: sessionId,
@@ -221,7 +231,7 @@ export const agui = {
         resume: buildResume(results)
       },
       headers: userId ? { 'X-User-Id': userId } : {},
-      onEvent, onError
+      onEvent, onError, onEnd
     });
   }
 };
