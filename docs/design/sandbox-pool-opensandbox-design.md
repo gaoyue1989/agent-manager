@@ -414,9 +414,9 @@ HTTP 409
 | 方法 | 路径 | 请求 | 上游转发 |
 |---|---|---|---|
 | GET | `/api/v1/admin/sandboxes/summary` | — | `GET /v1/pools` + `GET /v1/sandboxes?state=Running&page=1&pageSize=1` 聚合（Running 数取 pagination.totalItems，pageSize=1 不拉全量） |
-| GET | `/api/v1/admin/sandboxes/pools` | — | `GET /v1/pools` |
+| GET | `/api/v1/admin/sandboxes/pools` | — | `GET /v1/pools`（响应 items[] 每项同附顶层 config，规则同 `pools/:name` 行） |
 | POST | `/api/v1/admin/sandboxes/pools` | `{name, image?, capacitySpec{bufferMin,bufferMax,poolMin,poolMax}}`（`recycleStrategy` 收而**不转发**：上游 CreatePoolRequest 仅 name/template/capacitySpec（schema.py 实证），入口仅做 Delete/Restart/Noop 白名单校验、池行为取 CRD 默认 Delete） | `POST /v1/pools` |
-| GET | `/api/v1/admin/sandboxes/pools/:name` | — | `GET /v1/pools/{name}` |
+| GET | `/api/v1/admin/sandboxes/pools/:name` | — | `GET /v1/pools/{name}`（响应 = 上游池对象字段保留 + 顶层 `config`：平台 sandbox_pool_configs 行的模板参数视图，仅 image / taskExecutorImage / execdImage / skillsync? / extraEnv? / disableSyncd，不含容量——容量仍以上游 capacitySpec 为唯一真相；平台无配置行（外部创建的池）则不附 config） |
 | PUT | `/api/v1/admin/sandboxes/pools/:name` | `{capacitySpec{...}}` | `PUT /v1/pools/{name}`（仅容量） |
 | DELETE | `/api/v1/admin/sandboxes/pools/:name` | — | `DELETE /v1/pools/{name}` |
 | GET | `/api/v1/admin/sandboxes` | `?state=&page=&pageSize=`（pageSize ≤200；page 缺省 1、pageSize 缺省 20，越界回退 20） | `GET /v1/sandboxes` |

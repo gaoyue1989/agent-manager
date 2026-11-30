@@ -41,7 +41,7 @@
 
 用于为 Agent 接入外部业务系统能力（通过 MCP 协议）：
 
-1. 点击「新建 MCP 连接器」，填写连接类型（`streamableHttp` / `sse` / `stdio`）、服务端 URL、超时时间及静态认证信息（`auth.token` 支持 `${ENV_VAR}` 占位符）。
+1. 点击「新建 MCP 连接器」，填写连接类型（Streamable HTTP（`streamable_http`，默认）/ SSE；stdio 仅可在自备 OAF 包的 `mcp-configs` 中手工配置，控制台连接器不支持）、服务端 URL、超时时间及静态认证信息（`auth.token` 支持 `${ENV_VAR}` 占位符）。
 2. 保存时平台会自动执行 `initialize` + `tools/list` 探测并生成工具快照。
 3. **工具权限与直返策略**（可按单个工具精细配置）：
    - **三态权限**：`allow`（自动放行）、`ask`（触发 HITL 人工确认卡片）、`deny`（禁止调用）。
@@ -164,7 +164,7 @@
 
 运维或高级用户如需在运维侧（`/admin/services/{id}`）或通过 API（`PATCH /api/v1/services/{id}/env`）精细调整环境变量，需了解以下平台规则：
 
-1. **全量覆盖语义与上限**：服务级 env 上限 **64 个键 × 32KB**；`PATCH /env` 为全量覆盖（敏感键支持三态：非空=设置、空串=删除、缺失=保持不变）。
+1. **全量覆盖语义与上限**：服务级 env 上限 **64 个键 × 32KB**；`PATCH /env` 为全量覆盖（敏感键支持三态：非空=设置、空串=删除、缺失=保持不变）。（OpenViking 启用且服务 env 未显式给出 `AGENT_MEMORY_PROVIDER` 时，平台自动注入的该键也占 1 个键位——用户自定义键实际最多 63 个，满 64 个再 `PATCH /env` 会返回 400 `too many env keys: 65 (max 64)`；`OPENVIKING_URL`/`OPENVIKING_ACCOUNT`/`OVK_ADMIN_KEY`/`OVK_USER_SEED` 为平台注入键、不占位）
 2. **平台保留键（禁止用户覆盖，传入返回 `400`）**：`AGENT_CONFIG_DIR`、`AGENT_WORKSPACE_DIR`、`SERVER_HOST`、`SERVER_PORT`（`HOST_NAME` 为日志注入保留键）。
 3. **敏感键自动路由 Secret**：命中平台敏感字段模板（如 `LLM_API_KEY`、`CHECKPOINT_PASSWORD`、`OPENSANDBOX_API_KEY`、`AGENT_PROTOCOL_AUTH_TOKEN`、`OVK_ADMIN_KEY` 等）或显式声明在 `secretKeys` 中的键，一律写入 K8s Secret `{name}-env-secret`，绝不进入明文 ConfigMap。
 4. **编辑合并保护**：在控制台表单编辑 Agent 保存时，仅表单管辖的键（模型、MCP Token、沙箱、记忆等）会更新，用户在运维侧手工自定义的 `CHECKPOINT_JDBC_URL`、`AGENT_REDIS_URL` 等高级变量会被自动保留不被覆盖。

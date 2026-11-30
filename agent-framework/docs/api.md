@@ -613,8 +613,9 @@ curl -X POST "http://localhost:8100/threads/webui-abc/context" \
 | 状态 | 场景 |
 |------|------|
 | 400 | `bad_request`：`key` / `title` / `content` 不合法 |
-| 404 | `thread_not_found`：会话归属他人，或 `sessionId` 落在保留命名空间（`u-*`、`debug-user`、`gw-*`，大小写不敏感） |
-| 413 | `context_budget_exceeded`：会话合计超过 `AGENT_SESSION_CONTEXT_MAX_TOTAL_CHARS`（默认 30000），body 附 `contentChars` / `totalChars` / `maxTotalChars` |
+| 404 | `thread_not_found`：会话归属他人；`sessionId` 落在保留命名空间（`u-*`、`debug-user`、`gw-*`，大小写不敏感，与 chat 同规则）；或 `sessionId` 与 `session_user.user_id` 既有值重名且 ≠ 请求者（`existsAsUserId` 碰撞拦截，三个端点均适用；判定先于认领，不建 `session_user` 行；`user_id` 比较为 `utf8mb4_unicode_ci`，大小写不敏感） |
+| 413 | `context_budget_exceeded`：会话合计超过 `AGENT_SESSION_CONTEXT_MAX_TOTAL_CHARS`（默认 30000），body 附 `contentChars` / `totalChars` / `maxTotalChars`；自 #634 起渲染字符合计（每条 key+title+content+8）同样受 `maxTotalChars` 约束，该分支 body 的 `totalChars` 为渲染合计（判定顺序：原始字符预算 → 条目数 → 渲染字符预算） |
+| 413 | `context_entry_limit_exceeded`：新增 `key`（覆盖同名不计）后会话条目数超过 50（`SessionContextStore.DEFAULT_MAX_ENTRIES`，常量、无配置项），body 附 `count`（写入后的条目数）/ `maxEntries` |
 | 503 | `storage_unavailable`：存储不可用，可重试 |
 
 - **认领**：会话尚无归属时由首次注入的请求者认领（与 chat 的首聊 upsert 同语义），随后出现在 `GET /threads` 列表。
@@ -637,7 +638,7 @@ curl "http://localhost:8100/threads/webui-abc/context?includeContent=true"
 
 **响应：** `{"sessionId":"webui-abc","totalChars":4820,"maxTotalChars":30000,"entries":[{"key":"headline","title":"今日头条","contentChars":4820,"createdAt":"2026-11-25T09:00:12.345","updatedAt":"2026-11-25T11:00:40.12","content":"……"}]}`
 
-他人会话返回 404 `thread_not_found`；归属读取失败（存储不可用）返回 503，不放行。
+他人会话（或 `sessionId` 与既有 `user_id` 重名）返回 404 `thread_not_found`；归属读取失败（存储不可用）返回 503，不放行。
 
 ---
 
@@ -649,7 +650,7 @@ curl "http://localhost:8100/threads/webui-abc/context?includeContent=true"
 curl -X DELETE "http://localhost:8100/threads/webui-abc/context/headline"
 ```
 
-**响应：** `{"sessionId":"webui-abc","key":"headline","deleted":true}`；未知 key 返回 404 `{"error":"context_not_found","message":"..."}`；他人会话返回 404 `thread_not_found`（归属在事务内持锁裁决）。
+**响应：** `{"sessionId":"webui-abc","key":"headline","deleted":true}`；未知 key 返回 404 `{"error":"context_not_found","message":"..."}`；他人会话（或 `sessionId` 与既有 `user_id` 重名）返回 404 `thread_not_found`（归属在事务内持锁裁决）。
 
 ---
 

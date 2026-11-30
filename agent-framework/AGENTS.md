@@ -456,6 +456,7 @@ Store/Bridge 层把 DB/Redis 异常吞成默认值（catch → `false`/`null`）
 | `AGENT_BROWSER_VIEW_PATH` | `/websockify` | | 沙箱内实时画面 WS 路径（VNC 代理上游 `ws://{沙箱端点}{view-path}`） |
 | `AGENT_BROWSER_VNC_TICKET_TTL_SECONDS` | `60` | | 一次性 VNC WS ticket 有效期（Redis key `brw:vnc:{ticket}`，握手 GETDEL 消费即销毁） |
 | `AGENT_BROWSER_ALLOWED_ORIGIN_PATTERNS` | 空 | | VNC WS 握手 Origin 白名单（逗号分隔，Spring `OriginPattern` 语法）；空 = 同源放行。禁止无主机约束通配符（如 `*`、`https://*`、`https://*.*`）；TLS 入口终止或演示前端经代理跨源时必须显式配置 |
+| `AGENT_BROWSER_TRUSTED_PROXY_CIDRS` | 空 | | VNC WS 同源判定的可信代理网段（逗号分隔 CIDR）；仅 TCP 对端命中时才采信 `X-Forwarded-Proto/Host/Port` 改写比对基准（#879 防伪造加固），为空一律按原始请求比对；不替代白名单（注册层 `OriginHandshakeInterceptor` 只看原始请求） |
 | `AGENT_AGUI_*` | 见左 | | AG-UI 协议面（`/agui/runs` + 续传端点，`@ConditionalOnProperty` 装配）：`AGENT_AGUI_ENABLED`=`false` 总开关 / `AGENT_AGUI_EMIT_TOKEN_USAGE`=`true` / `AGENT_AGUI_EMIT_TOOL_CALL_ARGS`=`true` / `AGENT_AGUI_ENABLE_REASONING`=`true` / `AGENT_AGUI_EMIT_SUBAGENT_EVENTS_AS_NATIVE`=`false`（application.yml `agent.agui` 段） |
 | `AGENT_MCP_HEALTH_INTERVAL_SECONDS` | `30` | | MCP 连接看门狗探测周期秒（McpConnectionWatchdog）：listTools 短超时探活共享缓存句柄，失联对句柄原地换芯（build+握手成功才 swap，存量会话免重注册自愈，issue #348）；缓存无句柄 compensate 补建；≤0 关闭；OAF reload 进行中让位 |
 | `AGENT_MCP_HEALTH_TIMEOUT_SECONDS` | `5` | | 单次 listTools 探活超时秒 |
@@ -553,6 +554,7 @@ Store/Bridge 层把 DB/Redis 异常吞成默认值（catch → `false`/`null`）
 | POST | `/admin/reload?scope=auto\|mcp\|agent` | **OAF 配置动态 reload**（[docs/oaf-dynamic-reload-plan.md](docs/oaf-dynamic-reload-plan.md)）：auto=指纹比对自动分流（仅 MCP 配置变→原地 reload；AGENTS.md 变→整包重建 HarnessAgent）；mcp=仅 MCP 原地 reload（重解析 frontmatter，声明增删即时生效）；agent=强制整包重建。失败保持旧配置服务（500 + 结构化错误），生效语义=下一轮对话，进行中 turn 不打断 |
 | GET | `/admin/reload` | reload 只读状态：当前已注册 MCP server（connected/tool_count） |
 | GET | `/debug` | 调试页面（静态资源） |
+| GET | `/debug-agui` | AG-UI 调试页面（`DebugAguiController` 无条件装配，302 → `/debug-agui/` 并识别 `X-Forwarded-Prefix`）：CopilotKit v2 真实客户端经 `/agui/runs` 对话，含事件流 / 一键对等验证 P1–P8 / 多 Agent / 跨面检查页签；功能依赖 `AGENT_AGUI_ENABLED=true`（未开启时 `/agui/*` 不装配） |
 | GET | `/monitor` | **运营监控独立页**（从调试页独立出来的只读页面，仅挂载 Monitor 模块，不暴露 Chat/Config/Database 等调试功能；`/monitor/` 入口由 MonitorPageController 托管，静态资源复用 `/debug` 的样式与 vendor） |
 | GET | `/system-prompt` | 系统提示词 |
 | GET | `/threads` | Thread 列表（含 `title` 与 `model`=会话绑定模型，空串=默认） |

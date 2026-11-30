@@ -36,7 +36,7 @@
 
 ## 5. 聚合与面板
 
-- backend `observability.go`：六发 instant 并行（totals/errors/byTool/byToolErr/bySvc/bySvcErr，`increase(...[W])`）+ 双系列 query_range 趋势（step 即 rate 窗口：24h→1h、7d→6h、30d→1d，缺失桶补 0）；byService 与 DB 服务清单全外联（窗口内无序列 = HasData=false：离线/零调用/存量未 republish）；明细 fan-out 并行拉各 agent `/debug/monitor/tools?limit=50`，单服务失败静默跳过，合并倒序取 50 附服务名
+- backend `observability.go`：instant 六发（totals/errors/byTool/byToolErr/bySvc/bySvcErr，`increase(...[W])`）、双系列 query_range 趋势（两发并行；step 即 rate 窗口：24h→1h、7d→6h、30d→1d，缺失桶补 0；每点附 RFC3339 `timestamp`，`bucket` 标签按展示时区 Asia/Shanghai（UTC+8）格式化）与明细 fan-out 三组并行，整体受请求 ctx + 15s 超时约束；byService 与 DB 服务清单全外联（窗口内无序列 = HasData=false：离线/零调用/存量未 republish）；明细仅对 status 为空或 running 且有 ClusterURL 的服务拉 `/debug/monitor/tools?limit=50`（并发上限 8、单服务 5s 超时），无 ClusterURL / 非 running 跳过、单服务失败静默跳过，合并倒序取 50 附服务名
 - 端点（鉴权沿用分组中间件）：
   - `GET /api/v1/console/workspaces/:ws/observability/tool-calls?range=24h|7d|30d`（空间隔离）
   - `GET /api/v1/admin/observability/tool-calls?range=...`（全平台）

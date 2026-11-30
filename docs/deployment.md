@@ -85,6 +85,28 @@ kubectl -n agent-platform rollout status deployment --timeout=300s
 > `oaf-<name>` 资源），其 `/agent/<name>` 更具体路径会**绕过 platform-router**（鉴权与路由都不生效）。
 > 迁移到 router 模式 / 转 enforce 前应删除这类遗留 Ingress（`kubectl -n agent-platform get ingress`
 > 逐一核对：只应保留 `*-backend-api`、`*-backend-mcp`、`*-frontend`、`*-agent-router`）。
+>
+> **存量升级提示（时区口径，2026-11-30 起，#899/#901）**：平台与业务运行时内部一律 **UTC 存储**——
+> backend time.Local=UTC 且 DSN 启动时规范化为 loc=UTC&time_zone='+00:00'（backend/internal/store/db.go
+> NormalizeMySQLDSN）；agent-framework 镜像 TZ=UTC / -Duser.timezone=UTC，JDBC URL 启动时强制
+> connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true + SET time_zone='+00:00'
+> （AgentScopeConfig.ensureUtcJdbcUrl）。展示侧统一 **+08:00**（agent-framework TimeDisplay、控制台
+> frontend/src/lib/time.ts）。
+> ① DSN/JDBC URL **不必手工改**（运行时强制规范化；chart 缺省 external.mysql.params 已是
+> loc=UTC&time_zone='%2B00%3A00'，charts/oaf-platform/values.yaml:72；manifests/platform.yaml:275 同步）。
+> 但业务服务要运行含 #899 的 agent-framework 镜像后才生效（env 固化、镜像手动导入 + rollout restart，
+> 见运维备忘 1）。
+> ② 展示时区：agent-framework 侧可用服务 env AGENT_DISPLAY_TIMEZONE（IANA 时区 id，缺省 Asia/Shanghai）
+> 覆盖；控制台前端固定 Asia/Shanghai，不可配。
+> ③ **仅当**实例历史上以 +08:00 写入 DATETIME（agent-framework JVM 默认时区或 MySQL 会话时区曾为
+> Asia/Shanghai，典型为外部 MySQL）时，升级后历史时间戳才会整体显示晚 8 小时。处理：升级前先判定
+> （SELECT @@global.time_zone, @@system_time_zone，并确认旧运行时 TZ / -Duser.timezone），在**停写维护
+> 窗口、备份后**执行 docs/migrations/timezone-plus8-to-utc.sql（-8h）。原本即 UTC 的实例（kind 内置
+> oaf-mysql 即是）**必须跳过**——误跑会把数据改错 8 小时。脚本范围以文件为准：只调整 session_user /
+> session_message / tool_audit_log / confirm_context / agent_state(updated_at) / session_context 的时间列，
+> 并清空 sandbox_binding、sandbox_user.binding_count 归零；turn_intent / turn_lease / turn_stop /
+> remote_task_registry / model_config / agui_interrupt / file_asset / skill_state / ui_context / sandbox_user
+> 的时间列及平台库 oaf_platform 不在脚本内。
 
 ### 控制台拆分按功能 e2e（e2e/console-split/）
 
@@ -272,9 +294,17 @@ docs/design/sandbox-skills-syncd-design-261112.md（排障 runbook 见其 §10.4
 2. 池模板参数摘除（PR-4a）：建池/重建池请求带 `disableSyncd: true`。
 3. 清理：回收 egress 放行条目。
 
-**PR-4b 语义**（agent-framework 侧）：tar 物化路径已退役——`SANDBOX_SKILLS_SHARED_STORE` 为总闸
-（空 = 包技能不投放，**不是**「回退旧投影」）；farm 判定降级（端点不可达/版本不一致/store 缺失）=
-降级会话无包技能投放。agent-framework 回滚 = 回滚整个 release（旧投影路径已删，拨开关不可回退）。
+**PR-4b 语义 + Push-to-Store 降级**（agent-framework 侧）：tar 物化路径已退役——`SANDBOX_SKILLS_SHARED_STORE`
+为总闸（空/`off` = 包技能不投放，不探测不推送，**不是**「回退旧投影」）。farm 判定未命中主库时按
+`SANDBOX_SKILLS_FALLBACK_MODE`（框架缺省 `push`，2026-11-27 PR #732 起）分流：① store 缺失 / 有目录无
+`CURRENT` / 版本不一致（后者受 `SANDBOX_SKILLS_FALLBACK_ON_VERSION_MISMATCH`，缺省 true）→ 默认转
+Push-to-Store 降级库 `/tmp/.skills-store`，包技能正常投放（见上文「控制台创建/编辑自动建池」段与
+docs/design/sandbox-skills-sync-fallback-design-261127.md）；`=off` 时才 = 降级会话无包技能投放（PR-4b
+原行为）。② 端点不可达（`SkillBundleService` 不可用/`ERR-*` 版本 → `degraded_endpoint_down`）与主库探针
+失败（`degraded_probe_failed`）无源可推，任何开关下都 = 无包技能投放。③ 推送被护栏拒绝
+（`degraded_fallback_too_large` / `_throttled` / `_failed`，含降级库目录非法或与主库冲突）同样 fail-open
+回到无包技能。回滚：`SANDBOX_SKILLS_FALLBACK_MODE=off` 即回 PR-4b 降级行为，无需回滚镜像或池模板；旧 tar
+投影路径已删，任何开关都不可回退到它。
 
 **总闸默认值（issue #392，2026-11-22）**：agent-framework 缺省已对齐守护 `SKILLSYNC_STORE_DIR`
 缺省（均为 `/skills-store`）——按本节步骤 1-4 配置即**零手工 env** 开农场（`SANDBOX_SKILLS_SHARED_STORE`
@@ -284,10 +314,18 @@ Republish 出口 `dropEmptyEnv` 兜底 + UpdateEnv 三态「空串=删除」）�
 框架缺省 `/skills-store` 农场照开，勿以置空当作关闸；空串=关闸语义仅保留给直改服务 CM/Deployment env
 的部署形态（两者行为一致，共用 `OpenSandboxClientOptions.skillsSharedStoreOff` 判定）。经池 `extraEnv`
 覆盖 `SKILLSYNC_STORE_DIR` 的（白名单 `^SKILLSYNC_[A-Z0-9_]+$`，opensandboxproxy.go）**必须同值改服务 env
-该键**，两键不对齐 → farm 判定 `degraded_store_missing` 降级（会话级 WARN 指根因，不误投、不 crashloop）。
-存量影响（行为不变、可观测性增强）：env 固化不含该键且未配 syncd 的沙箱服务，重启后农场自动尝试开启，
-每会话新增一条 `degraded_store_missing` WARN 与 `skills.farm.decision` 指标（PR-4b 后无 store 本就零包
-技能投放）；不可接受该日志噪音时服务 env 填 `off` 关闸（仅启动期一条 WARN，会话级零噪音）。
+该键**，两键不对齐 → 主库判定 `degraded_store_missing`，缺省转 push 降级（推送日志 `origin=` 字段指根因，
+包技能经降级库照常投放，不 crashloop）；`SANDBOX_SKILLS_FALLBACK_MODE=off` 时才回落为每会话一条
+`degraded_store_missing` WARN、无包技能。
+存量影响（2026-11-27 起行为变更）：env 固化不含该键、沙箱镜像又未配 syncd（无 `/skills-store`）的服务，
+重启后农场自动开启并缺省走 Push-to-Store 降级——包技能正常可用；每个沙箱/版本的**首个会话**一条
+`skills fallback push synced` WARN（含 `origin=degraded_store_missing`、体积、耗时），其后命中降级库仅
+INFO `skills fallback push store hit`；`skills.farm.decision` 指标 result 为 `fallback_push_synced` /
+`fallback_push_hit`。不接受推送降级时服务 env 填 `SANDBOX_SKILLS_FALLBACK_MODE=off`（回 PR-4b：每会话一条
+`degraded_store_missing` WARN、无包技能）；要彻底关闸且会话级零日志则填 `SANDBOX_SKILLS_SHARED_STORE=off`
+（仅启动期一条 WARN）。两键均为启动期注入（改后滚动重启生效），经服务 env 下发
+（`PATCH /services/:id/env`）；`SANDBOX_SKILLS_FALLBACK_MODE` 不在平台配置模板键空间
+（`PUT /api/v1/platform-config` 未知键 400）。
 
 ## 关键端点
 
@@ -349,7 +387,7 @@ jdbc:mysql://oaf-mysql.agent-platform.svc.cluster.local:3306/oaf_checkpoint?useS
 8. **skills-syncd（沙箱技能同步，可选）**：镜像构建/导入 `./scripts/build-skillsync-image.sh`；部署前提与回滚见「五之二 → 4. 技能同步」，排障 runbook 见设计文档 §10.4（docs/design/sandbox-skills-syncd-design-261112.md）。
 9. **OpenViking 记忆供给（openviking-memory-integration-design-261116，可选）**：长期记忆/知识/技能迁至 OpenViking 上下文数据库。三凭证分层——root key 仅 backend（建/删 account、per-user key 签发）、account ADMIN key + user seed 经服务 Secret 下发（`OVK_ADMIN_KEY`/`OVK_USER_SEED`，保留键用户不可设）、per-user user key 业务面本地推导（免存储表，Go/Java 同公式同测试向量）。
    - **OpenViking 由外部提供服务**（与外部 MySQL/Redis 同模式，平台不部署）：接入契约 = 服务可达（业务 Pod 网络）+ `server.auth_mode="api_key"` + root key 交 backend + VLM/embedding 供给由外部运维保障（检索热路径依赖 embedding——免费/限速档不可用，实测 50 次/日即 429）
-   - 启用：`kubectl -n agent-platform set env deploy/platform-backend OPENVIKING_ENABLED=true OPENVIKING_BASE_URL=<外部服务地址> OPENVIKING_ROOT_API_KEY=<root-key>` 后 rollout restart；三个变量同时配置才生效——`OPENVIKING_ENABLED=false` 即总开关关闭（issue #414：紧急回退/灰度手段，此时即使 URL/RootKey 在位发布链路也完全不感知 OpenViking）；启用后**新发布默认** `AGENT_MEMORY_PROVIDER=openviking`（服务显式 `local` 退出；平台未启用时显式 `openviking` 400 拒绝）
+   - 启用：`kubectl -n agent-platform set env deploy/platform-backend OPENVIKING_ENABLED=true OPENVIKING_BASE_URL=<外部服务地址> OPENVIKING_ROOT_API_KEY=<root-key>` 后 rollout restart；三个变量同时配置才生效——`OPENVIKING_ENABLED=false` 即总开关关闭（issue #414：紧急回退/灰度手段，此时即使 URL/RootKey 在位发布链路也完全不感知 OpenViking）；启用后**新发布默认** `AGENT_MEMORY_PROVIDER=openviking`（服务显式 `local` 退出；平台未启用时显式 `openviking` 400 拒绝）；该键由平台自动注入时计入服务 env 64 键上限（创建发布与 `PATCH /services/{id}/env` 同口径），用户自定义键实际最多 63 个
    - 切换：`AGENT_MEMORY_PROVIDER` 发布期固化于服务 env，切换 = PATCH `/services/{id}/env`（含该键）+ 滚动重启；`OVK_SESSION_COMMIT`（会话归档+自动提取，默认 false=逐 turn remember）/`OVK_KNOWLEDGE_IMPORT`/`OVK_SHARED_SKILLS`/`OVK_MCP_SHARED_CONTEXT`（服务级共享检索 MCP）逐服务开关
    - per-user key 签发（Studio/外部 MCP 凭证访问）：`POST /api/v1/admin/services/{id}/memory-keys {"userId":"..."}`（JWT-admin/AUTH_TOKEN），明文一次性返回，同参数幂等；轮换 seed 即作废该服务全部旧 key
    - 存量记忆不迁移（新起点）；服务删除 best-effort 同步删 account（OpenViking 故障不阻断，残留手工清理）；发布期建户失败即发布失败（不留半配置记录）
@@ -360,6 +398,7 @@ jdbc:mysql://oaf-mysql.agent-platform.svc.cluster.local:3306/oaf_checkpoint?useS
    - **抓取发现 = 注解驱动**：业务 Pod 注解由发布链路下发（prometheus.io/scrape/port=9091/path），**存量服务 republish 后才接入**；未接入/离线/零调用在面板「Agent 维度」表显示「无数据」
    - 指标端点 9091 为 framework 管理端口，Service/Ingress 不暴露、不出数据面；验证：`kubectl -n agent-platform exec <agent-pod> -- wget -qO- localhost:9091/actuator/prometheus | grep oaf_tool_calls`
    - 回滚：`kubectl delete -f manifests/grafana.yaml -f manifests/prometheus.yaml`（platform-data 的 prometheus/ subPath 数据保留；backend PROMETHEUS_URL 置空后面板 503 错误态，其余功能不受影响）
+11. **时区口径**：UTC 存储 / +08:00 展示，存量升级与 +08:00 旧库迁移见 §三「存量升级提示（时区口径）」。
 
 ## 六、业务 Deployment 环境模板（DEPLOYMENT_TEMPLATE，可选）
 
