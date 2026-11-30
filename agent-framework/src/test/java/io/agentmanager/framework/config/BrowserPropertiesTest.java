@@ -29,6 +29,19 @@ class BrowserPropertiesTest {
             assertEquals("/websockify", props.viewPath());
             assertEquals(60, props.vncTicketTtlSeconds());
             assertEquals(List.of(), props.originPatterns());
+            assertEquals(List.of(), props.trustedProxyCidrList());
+        });
+    }
+
+    @Test
+    void trustedProxyCidrsBindFromCsvAndDropBlankElements() {
+        runner.withPropertyValues("agent.browser.trusted-proxy-cidrs=10.244.0.0/16, , 10.96.0.5").run(ctx -> {
+            var props = ctx.getBean(BrowserProperties.class);
+            assertEquals(List.of("10.244.0.0/16", "10.96.0.5"), props.trustedProxyCidrList());
+        });
+        runner.withPropertyValues("agent.browser.trusted-proxy-cidrs=").run(ctx -> {
+            var props = ctx.getBean(BrowserProperties.class);
+            assertEquals(List.of(), props.trustedProxyCidrList());
         });
     }
 

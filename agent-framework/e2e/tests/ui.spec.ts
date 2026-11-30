@@ -671,3 +671,97 @@ test('U14b 绑定模型删除回落 system + 禁用模型切换失败回滚', as
     await request.delete(`/models/${disabledId}`).catch(() => undefined);
   }
 });
+
+test('U17 /debug-agui/ 页面启动冒烟：无脚本错误，入口 JS/CSS 资源齐全且全部 200', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(`pageerror: ${e}`));
+  page.on('console', m => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+  const assets: Array<{ status: number; url: string }> = [];
+  page.on('response', r => {
+    if (r.url().includes('/debug-agui/assets/')) assets.push({ status: r.status(), url: r.url() });
+  });
+  const failed: string[] = [];
+  page.on('requestfailed', r => failed.push(r.url()));
+
+  await page.goto('/debug-agui/');
+  await expect(page).toHaveTitle(/AG-UI Debug/);
+  await expect(page.locator('.brand')).toHaveText('debug-agui');
+
+  const entryJs = assets.filter(a => /\/assets\/index-[^/]+\.js$/.test(a.url));
+  const entryCss = assets.filter(a => /\/assets\/index-[^/]+\.css$/.test(a.url));
+  expect(entryJs.length, `入口 JS 应已加载：${JSON.stringify(assets)}`).toBeGreaterThanOrEqual(1);
+  expect(entryCss.length, `入口 CSS 应已加载：${JSON.stringify(assets)}`).toBeGreaterThanOrEqual(1);
+  expect(assets.filter(a => a.status !== 200), 'assets 下不得有非 200 响应').toEqual([]);
+  expect(failed, '不得有请求失败').toEqual([]);
+  expect(errors, errors.join('\n')).toEqual([]);
+});
+
+test('U18 阶段时间线渲染：兜底阶段帧落为 1 步，折叠态可来回切换', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  await send(page, `[E2E:tool:echo](u18-${uniq()})`);
+  await expect(page.locator(SEL.sendBtn)).toBeEnabled({ timeout: 120_000 });
+
+  const timeline = page.locator(`${SEL.chatInner} ${SEL.stageTimeline}`);
+  await expect(timeline).toBeVisible();
+  await expect(timeline).toHaveCount(1);
+  const steps = timeline.locator(SEL.stageStep);
+  await expect(steps).toHaveCount(1);
+  await expect(steps.first()).not.toBeEmpty();
+  await expect(timeline.locator(SEL.stageTimelineSteps)).toHaveCount(1);
+
+  const toggle = timeline.locator(SEL.stageTimelineToggle);
+  const initial = await toggle.getAttribute('aria-expanded');
+  expect(initial, '切换钮须带 aria-expanded 初值').toBeTruthy();
+  await toggle.click();
+  await expect(toggle).not.toHaveAttribute('aria-expanded', initial!);
+  await expect(timeline).toHaveClass(/\bopen\b/);
+  await expect(timeline.locator(SEL.stageTimelineSteps)).toBeVisible();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', initial!);
+  await expect(timeline.locator(SEL.stageTimelineSteps)).toBeHidden();
+  expect(errors, `pageerror: ${errors.join('; ')}`).toEqual([]);
+});
+
+test('U19 终态错误不重连：流内终态 error 帧直接收尾；续传 4xx 不再退避重试', async ({ page }) => {
+  const resumeRequests = { status: 0, subscribe: 0 };
+  const countResume = (req: { url(): string }) => {
+    const pathname = new URL(req.url()).pathname;
+    if (/\/threads\/[^/]+\/status$/.test(pathname)) resumeRequests.status++;
+    if (/\/threads\/[^/]+\/subscribe$/.test(pathname)) resumeRequests.subscribe++;
+  };
+
+  await page.goto('/debug/');
+  const modeChannel = page.locator(SEL.modeChannel);
+  if (await modeChannel.count()) await modeChannel.click();
+  await page.route('**/threads/chat', route => route.fulfill({
+    status: 200, contentType: 'text/event-stream',
+    body: 'data: {"type":"error","error":"E2E_TERMINAL_886"}\n\n',
+  }));
+  page.on('request', countResume);
+  const btn = page.locator(SEL.sendBtn);
+  await page.locator(SEL.chatInput).fill('[E2E:plain]u19-terminal');
+  await expect(btn).toBeEnabled();
+  await btn.click();
+  const errorLine = page.locator(`${SEL.chatInner} .msg.system.error-text`);
+  await expect(errorLine).toContainText('E2E_TERMINAL_886');
+  await expect(btn).toBeEnabled();
+  await page.waitForTimeout(3000);
+  expect(resumeRequests, '流内终态 error 帧不得触发 /status 轮询或 /subscribe 续传').toEqual({ status: 0, subscribe: 0 });
+  page.off('request', countResume);
+  await page.unroute('**/threads/chat');
+
+  let subscribeCalls = 0;
+  await send(page, '[E2E:slow](u19,1500)');
+  await expect(page.locator(`${SEL.chatInner} .msg.assistant`).first()).toBeVisible({ timeout: 60_000 });
+  await page.route('**/threads/*/subscribe*', route => {
+    subscribeCalls++;
+    return route.fulfill({ status: 404, json: { error: 'not_found' } });
+  });
+  await page.reload();
+  await pollUntil(async () => subscribeCalls, n => n >= 1, 60_000, 500);
+  await expect(errorLine).toBeVisible();
+  await expect(btn).toBeEnabled();
+  await page.waitForTimeout(5000);
+  expect(subscribeCalls, '续传 4xx 后不得按 1s/2s/4s 退避重试').toBe(1);
+});

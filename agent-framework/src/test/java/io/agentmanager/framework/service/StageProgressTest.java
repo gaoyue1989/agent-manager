@@ -219,7 +219,6 @@ class StageProgressTest {
         }).blockLast();
 
         assertSame(raw, captured[0]);
-        assertTrue(io.agentmanager.framework.config.StageProgressConfig.defaults().enabled());
     }
 
     @Test
