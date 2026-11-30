@@ -1,11 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  CopilotChat,
-  CopilotKitProvider,
-  useAgent,
-  useInterrupt,
-  useRenderTool,
-} from "@copilotkit/react-core/v2";
+import { CopilotChat, CopilotKitProvider, useAgent } from "@copilotkit/react-core/v2";
 import "@copilotkit/react-core/v2/styles.css";
 import {
   fetchJson,
@@ -17,11 +11,15 @@ import {
   uploadFile,
   type RunOptions,
 } from "./api";
+import { HitlApprovalBridge } from "./components/HitlApprovalBridge";
+import type { McpAppMeta } from "./components/McpAppCard";
 import {
-  PARITY_CASES,
-  runParitySuite,
-  type ParityCheckResult,
-} from "./parity";
+  SubagentAndRemotePanel,
+  type RemoteAgentTraceItem,
+  type SubagentTraceItem,
+} from "./components/SubagentAndRemotePanel";
+import { ToolAndMcpRenderer, type ToolSummaryMeta } from "./components/ToolAndMcpRenderer";
+import { PARITY_CASES, runParitySuite, type ParityCheckResult } from "./parity";
 
 interface EventLogEntry {
   id: string;
@@ -54,139 +52,30 @@ interface ThreadSummary {
   updated_at?: string;
 }
 
-interface ToolSummaryMeta {
-  summary?: string;
-  preview?: string;
-}
-
-function ToolSummaryRenderer({
-  summaries,
-}: {
-  summaries: Record<string, ToolSummaryMeta>;
-}) {
-  useRenderTool(
-    {
-      name: "*",
-      group: true,
-      render: ({ name, toolCallId, parameters, status, result }) => {
-        const meta = toolCallId ? summaries[toolCallId] : undefined;
-        const label = meta?.summary || name || "tool";
-        const done = status === "complete";
-        return (
-          <div className="tool-summary-card" data-testid="agui-tool-summary">
-            <div className="tool-summary-head">
-              <span className={`tool-dot ${done ? "done" : "running"}`}>
-                {done ? "✓" : "⋯"}
-              </span>
-              <span className="tool-summary-title">{label}</span>
-              <span className="tool-summary-name">{name}</span>
-            </div>
-            {meta?.preview && (
-              <div className="tool-summary-preview" data-testid="agui-tool-preview">
-                {meta.preview}
-              </div>
-            )}
-            {(parameters != null || result != null) && (
-              <details className="tool-summary-details">
-                <summary>参数与返回</summary>
-                {parameters != null && (
-                  <pre className="tool-summary-pre">
-                    {typeof parameters === "string"
-                      ? parameters
-                      : JSON.stringify(parameters, null, 2)}
-                  </pre>
-                )}
-                {result != null && (
-                  <pre className="tool-summary-pre">
-                    {typeof result === "string" ? result : JSON.stringify(result, null, 2)}
-                  </pre>
-                )}
-              </details>
-            )}
-          </div>
-        );
-      },
-    },
-    [summaries]
-  );
-  return null;
-}
-
-function InterruptApprovalBridge() {
-  useInterrupt({
-    render: ({ interrupt, interrupts, resolve, cancel }) => {
-      const list = interrupts && interrupts.length > 0 ? interrupts : interrupt ? [interrupt] : [];
-      if (list.length === 0) return <></>;
-      return (
-        <div className="interrupt-box" data-testid="agui-interrupt-card">
-          <div>
-            <strong>HITL 审批请求 ({list.length})</strong>
-          </div>
-          {list.map((item) => {
-            const meta = (item.metadata ?? {}) as Record<string, unknown>;
-            const toolName = String(meta.toolName ?? item.reason ?? "tool");
-            return (
-              <div key={item.id} style={{ marginTop: 6 }}>
-                <div>
-                  <code>{toolName}</code> — {item.message ?? item.id}
-                </div>
-                {meta.toolInput != null && (
-                  <pre className="event-payload">
-                    {JSON.stringify(meta.toolInput, null, 2)}
-                  </pre>
-                )}
-                <div className="interrupt-actions">
-                  <button
-                    className="btn"
-                    onClick={() => resolve({ approved: true }, item.id)}
-                  >
-                    批准
-                  </button>
-                  <button
-                    className="btn btn-ghost"
-                    onClick={() => resolve({ approved: true, acceptRule: true }, item.id)}
-                  >
-                    批准并记住规则
-                  </button>
-                  <button
-                    className="btn btn-danger"
-                    onClick={() => cancel(item.id)}
-                  >
-                    拒绝
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      );
-    },
-  });
-  return null;
-}
-
 function AgentEventBridge({
   onEvent,
   onFileReady,
   onTokenUsage,
   onToolSummary,
+  onMcpApp,
+  onSubagent,
+  onRemoteAgent,
 }: {
   onEvent: (entry: EventLogEntry) => void;
   onFileReady: (file: FileReadyItem) => void;
   onTokenUsage: (usage: { input?: number; output?: number; total?: number }) => void;
   onToolSummary: (toolCallId: string, patch: ToolSummaryMeta) => void;
+  onMcpApp: (meta: McpAppMeta) => void;
+  onSubagent: (item: SubagentTraceItem) => void;
+  onRemoteAgent: (item: RemoteAgentTraceItem) => void;
 }) {
   const { agent } = useAgent({ agentId: "default" });
 
   useEffect(() => {
     if (!agent) return;
+    const now = () => new Date().toTimeString().slice(0, 8);
     const push = (type: string, payload: unknown) => {
-      onEvent({
-        id: randomId("ev"),
-        ts: new Date().toTimeString().slice(0, 8),
-        type,
-        payload,
-      });
+      onEvent({ id: randomId("ev"), ts: now(), type, payload });
     };
     const sub = agent.subscribe({
       onRunStartedEvent: ({ event }) => push("RUN_STARTED", event),
@@ -203,35 +92,42 @@ function AgentEventBridge({
       onToolCallResultEvent: ({ event }) => push("TOOL_CALL_RESULT", event),
       onCustomEvent: ({ event }) => {
         push(`CUSTOM:${event.name}`, event.value);
-        if (event.name === "tool_call_summary" && event.value && typeof event.value === "object") {
-          const v = event.value as Record<string, unknown>;
-          if (v.toolCallId && typeof v.summary === "string") {
-            onToolSummary(String(v.toolCallId), { summary: v.summary });
-          }
-        }
-        if (event.name === "tool_result_preview" && event.value && typeof event.value === "object") {
-          const v = event.value as Record<string, unknown>;
-          if (v.toolCallId && typeof v.preview === "string") {
-            onToolSummary(String(v.toolCallId), { preview: v.preview });
-          }
-        }
-        if (event.name === "file_ready" && event.value && typeof event.value === "object") {
-          const v = event.value as Record<string, unknown>;
-          if (v.file_id) {
-            onFileReady({
-              file_id: String(v.file_id),
-              file_name: String(v.file_name ?? "file"),
-              download_url: String(v.download_url ?? `/files/${v.file_id}`),
-            });
-          }
-        }
-        if (event.name === "token_usage" && event.value && typeof event.value === "object") {
-          const v = event.value as Record<string, unknown>;
+        const v = event.value && typeof event.value === "object" ? (event.value as Record<string, unknown>) : null;
+        if (!v) return;
+        if (event.name === "tool_call_summary" && v.toolCallId && typeof v.summary === "string") {
+          onToolSummary(String(v.toolCallId), { summary: v.summary });
+        } else if (event.name === "tool_result_preview" && v.toolCallId && typeof v.preview === "string") {
+          onToolSummary(String(v.toolCallId), { preview: v.preview });
+        } else if (event.name === "mcp_app_ui" && v.toolCallId && v.resourceUri && v.server) {
+          onMcpApp({
+            toolCallId: String(v.toolCallId),
+            toolName: String(v.toolName ?? "mcp_app"),
+            server: String(v.server),
+            resourceUri: String(v.resourceUri),
+          });
+        } else if (event.name === "file_ready" && v.file_id) {
+          onFileReady({
+            file_id: String(v.file_id),
+            file_name: String(v.file_name ?? "file"),
+            download_url: String(v.download_url ?? `/files/${v.file_id}`),
+          });
+        } else if (event.name === "token_usage") {
           const d = (v.delta ?? v) as Record<string, unknown>;
           onTokenUsage({
             input: Number(d.inputTokens ?? 0),
             output: Number(d.outputTokens ?? 0),
             total: Number(d.totalTokens ?? 0),
+          });
+        } else if (event.name.startsWith("subagent.") || event.name === "subagent_exposed") {
+          onSubagent({ id: randomId("sub"), ts: now(), name: event.name, payload: v });
+        } else if (event.name === "remote_agent_event") {
+          const inner = (v.event ?? {}) as Record<string, unknown>;
+          onRemoteAgent({
+            id: randomId("rem"),
+            ts: now(),
+            source: String(v.source ?? "remote"),
+            eventType: String(inner.type ?? "EVENT"),
+            payload: inner,
           });
         }
       },
@@ -242,7 +138,7 @@ function AgentEventBridge({
     return () => {
       sub.unsubscribe();
     };
-  }, [agent, onEvent, onFileReady, onTokenUsage, onToolSummary]);
+  }, [agent, onEvent, onFileReady, onTokenUsage, onToolSummary, onMcpApp, onSubagent, onRemoteAgent]);
 
   return null;
 }
@@ -258,10 +154,13 @@ export default function App() {
   const [readyFiles, setReadyFiles] = useState<FileReadyItem[]>([]);
   const [tokenUsage, setTokenUsage] = useState<{ input?: number; output?: number; total?: number }>({});
   const [toolSummaries, setToolSummaries] = useState<Record<string, ToolSummaryMeta>>({});
+  const [mcpApps, setMcpApps] = useState<Record<string, McpAppMeta>>({});
+  const [subagentTraces, setSubagentTraces] = useState<SubagentTraceItem[]>([]);
+  const [remoteTraces, setRemoteTraces] = useState<RemoteAgentTraceItem[]>([]);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [events, setEvents] = useState<EventLogEntry[]>([]);
-  const [tab, setTab] = useState<"events" | "parity" | "inspect">("events");
+  const [tab, setTab] = useState<"events" | "parity" | "multi" | "inspect">("events");
   const [parityPrompt, setParityPrompt] = useState<string>("请用一句话自我介绍，不要调用任何工具。");
   const [parityResults, setParityResults] = useState<ParityCheckResult[]>(() =>
     PARITY_CASES.map((c) => ({ id: c.id, name: c.name, status: "pending", detail: "" }))
@@ -277,10 +176,7 @@ export default function App() {
       const trimmed = raw.trim();
       if (!trimmed) return undefined;
       if (trimmed === "[]") return [];
-      return trimmed
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
+      return trimmed.split(",").map((s) => s.trim()).filter(Boolean);
     };
     optionsRef.current = {
       model: model !== "system" ? model : undefined,
@@ -333,6 +229,18 @@ export default function App() {
     }));
   }, []);
 
+  const handleMcpApp = useCallback((meta: McpAppMeta) => {
+    setMcpApps((prev) => ({ ...prev, [meta.toolCallId]: meta }));
+  }, []);
+
+  const handleSubagent = useCallback((item: SubagentTraceItem) => {
+    setSubagentTraces((prev) => [item, ...prev].slice(0, 100));
+  }, []);
+
+  const handleRemoteAgent = useCallback((item: RemoteAgentTraceItem) => {
+    setRemoteTraces((prev) => [item, ...prev].slice(0, 100));
+  }, []);
+
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -363,6 +271,9 @@ export default function App() {
     setReadyFiles([]);
     setTokenUsage({});
     setToolSummaries({});
+    setMcpApps({});
+    setSubagentTraces([]);
+    setRemoteTraces([]);
     setInspectData(null);
   };
 
@@ -407,14 +318,10 @@ export default function App() {
     <div className="layout">
       <header className="topbar">
         <span className="brand">debug-agui</span>
-        <span className="badge">CopilotKit v2 + AG-UI</span>
+        <span className="badge">CopilotKit v2 + Phase 1/2/3</span>
         <label className="ctrl">
           Thread
-          <input
-            value={threadId}
-            onChange={(e) => setThreadId(e.target.value)}
-            style={{ width: 170 }}
-          />
+          <input value={threadId} onChange={(e) => setThreadId(e.target.value)} style={{ width: 170 }} />
         </label>
         <select
           value=""
@@ -435,11 +342,7 @@ export default function App() {
         </button>
         <label className="ctrl">
           User
-          <input
-            value={userId}
-            onChange={(e) => setUserId(e.target.value)}
-            style={{ width: 100 }}
-          />
+          <input value={userId} onChange={(e) => setUserId(e.target.value)} style={{ width: 100 }} />
         </label>
         <label className="ctrl">
           Model
@@ -454,28 +357,13 @@ export default function App() {
         </label>
         <label className="ctrl">
           Skills
-          <input
-            placeholder="a,b 或 []"
-            value={skillsInput}
-            onChange={(e) => setSkillsInput(e.target.value)}
-            style={{ width: 88 }}
-          />
+          <input placeholder="a,b 或 []" value={skillsInput} onChange={(e) => setSkillsInput(e.target.value)} style={{ width: 88 }} />
         </label>
         <label className="ctrl">
           Tools
-          <input
-            placeholder="echo 或 []"
-            value={toolsInput}
-            onChange={(e) => setToolsInput(e.target.value)}
-            style={{ width: 88 }}
-          />
+          <input placeholder="echo 或 []" value={toolsInput} onChange={(e) => setToolsInput(e.target.value)} style={{ width: 88 }} />
         </label>
-        <input
-          ref={fileInputRef}
-          type="file"
-          style={{ display: "none" }}
-          onChange={handleUpload}
-        />
+        <input ref={fileInputRef} type="file" style={{ display: "none" }} onChange={handleUpload} />
         <button className="btn btn-ghost" onClick={() => fileInputRef.current?.click()}>
           上传附件
         </button>
@@ -500,11 +388,7 @@ export default function App() {
               {attachments.map((a) => (
                 <span key={a.file_id} className="chip">
                   📎 {a.file_name}
-                  <button
-                    onClick={() =>
-                      setAttachments((prev) => prev.filter((x) => x.file_id !== a.file_id))
-                    }
-                  >
+                  <button onClick={() => setAttachments((prev) => prev.filter((x) => x.file_id !== a.file_id))}>
                     ×
                   </button>
                 </span>
@@ -523,17 +407,23 @@ export default function App() {
             </div>
           )}
           <div className="chat-wrap">
-            <CopilotKitProvider
-              key={`${base}:${threadId}:${userId}`}
-              agents__unsafe_dev_only={{ default: agent }}
-            >
-              <ToolSummaryRenderer summaries={toolSummaries} />
-              <InterruptApprovalBridge />
+            <CopilotKitProvider key={`${base}:${threadId}:${userId}`} agents__unsafe_dev_only={{ default: agent }}>
+              <ToolAndMcpRenderer
+                base={base}
+                userId={userId}
+                threadId={threadId}
+                summaries={toolSummaries}
+                mcpApps={mcpApps}
+              />
+              <HitlApprovalBridge />
               <AgentEventBridge
                 onEvent={handleEvent}
                 onFileReady={handleFileReady}
                 onTokenUsage={setTokenUsage}
                 onToolSummary={handleToolSummary}
+                onMcpApp={handleMcpApp}
+                onSubagent={handleSubagent}
+                onRemoteAgent={handleRemoteAgent}
               />
               <CopilotChat
                 agentId="default"
@@ -549,32 +439,21 @@ export default function App() {
         <section className="pane">
           <div className="pane-header">
             <div className="tabs">
-              <button
-                className={`tab ${tab === "events" ? "active" : ""}`}
-                onClick={() => setTab("events")}
-              >
-                AG-UI 事件流 ({events.length})
+              <button className={`tab ${tab === "events" ? "active" : ""}`} onClick={() => setTab("events")}>
+                事件流 ({events.length})
               </button>
-              <button
-                className={`tab ${tab === "parity" ? "active" : ""}`}
-                onClick={() => setTab("parity")}
-              >
+              <button className={`tab ${tab === "parity" ? "active" : ""}`} onClick={() => setTab("parity")}>
                 对等验证 ({passCount}/{PARITY_CASES.length})
               </button>
-              <button
-                className={`tab ${tab === "inspect" ? "active" : ""}`}
-                onClick={handleInspect}
-              >
+              <button className={`tab ${tab === "multi" ? "active" : ""}`} onClick={() => setTab("multi")}>
+                多 Agent ({subagentTraces.length + remoteTraces.length})
+              </button>
+              <button className={`tab ${tab === "inspect" ? "active" : ""}`} onClick={handleInspect}>
                 跨面检查
               </button>
             </div>
-            <button
-              className="btn"
-              disabled={parityRunning}
-              onClick={handleRunParity}
-              data-testid="run-parity-btn"
-            >
-              {parityRunning ? "验证中..." : "一键全功能对等验证"}
+            <button className="btn" disabled={parityRunning} onClick={handleRunParity} data-testid="run-parity-btn">
+              {parityRunning ? "验证中..." : "一键对等验证"}
             </button>
           </div>
 
@@ -592,15 +471,11 @@ export default function App() {
                   events.map((ev) => (
                     <div key={ev.id} className="event-row">
                       <div className="event-head">
-                        <span className={`event-type ${ev.type.includes("ERROR") ? "err" : ""}`}>
-                          {ev.type}
-                        </span>
+                        <span className={`event-type ${ev.type.includes("ERROR") ? "err" : ""}`}>{ev.type}</span>
                         <span>{ev.ts}</span>
                       </div>
                       <div className="event-payload">
-                        {typeof ev.payload === "string"
-                          ? ev.payload
-                          : JSON.stringify(ev.payload)}
+                        {typeof ev.payload === "string" ? ev.payload : JSON.stringify(ev.payload)}
                       </div>
                     </div>
                   ))
@@ -614,14 +489,7 @@ export default function App() {
                   <input
                     value={parityPrompt}
                     onChange={(e) => setParityPrompt(e.target.value)}
-                    style={{
-                      flex: 1,
-                      height: 30,
-                      padding: "0 8px",
-                      borderRadius: 6,
-                      border: "1px solid #d5dce6",
-                      fontSize: 12,
-                    }}
+                    style={{ flex: 1, height: 30, padding: "0 8px", borderRadius: 6, border: "1px solid #d5dce6", fontSize: 12 }}
                   />
                 </div>
                 {parityResults.map((r) => (
@@ -639,6 +507,10 @@ export default function App() {
                   </div>
                 ))}
               </>
+            )}
+
+            {tab === "multi" && (
+              <SubagentAndRemotePanel subagentTraces={subagentTraces} remoteTraces={remoteTraces} />
             )}
 
             {tab === "inspect" && (

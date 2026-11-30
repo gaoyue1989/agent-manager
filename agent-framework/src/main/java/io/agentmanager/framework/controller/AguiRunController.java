@@ -132,6 +132,9 @@ public class AguiRunController {
     @Autowired(required = false)
     private io.agentmanager.framework.config.TurnStopSettings turnStopSettings;
 
+    @Autowired(required = false)
+    private io.agentmanager.framework.service.RemoteConfirmBridge remoteConfirmBridge;
+
     private final OrphanTurnWatchdog orphanTurnWatchdog = new OrphanTurnWatchdog();
 
     @jakarta.annotation.PreDestroy
@@ -565,6 +568,26 @@ public class AguiRunController {
                 return;
             }
 
+            String remoteConfirmKey = extractRemoteConfirmKey(resumes);
+            if (remoteConfirmKey != null) {
+                if (remoteConfirmBridge == null) {
+                    sink.next(runErrorSSE(threadId, runId, "remote_confirm_bridge_unavailable"));
+                    sink.complete();
+                    return;
+                }
+                try {
+                    var routed = remoteConfirmBridge.routeDecision(threadId, remoteConfirmKey, results);
+                    sink.next(customControlSSE(threadId, runId, "confirm_routed", routed));
+                    sink.next(runFinishedSSE(threadId, runId));
+                } catch (Exception e) {
+                    log.warn("[agui] remote confirm route failed (sid={}): {}", threadId, e.getMessage());
+                    sink.next(runErrorSSE(threadId, runId, e.getMessage() != null
+                        ? e.getMessage() : e.getClass().getSimpleName()));
+                }
+                sink.complete();
+                return;
+            }
+
             try {
                 runtimeService.checkConfirmAvailable(threadId);
             } catch (Exception e) {
@@ -818,9 +841,42 @@ public class AguiRunController {
                 "{\"type\":\"cancelled\",\"reason\":\"user_stopped\"}", paCancel);
         }
 
-        String pa = codec.encode(event, codecCtx);
         var payloadOverride = payloadForEvent(event);
+        String pa;
+        if (AgentEventSseSerializer.isRemoteForwarded(event)) {
+            String rawNative = payloadOverride != null ? payloadOverride : AgentEventSseSerializer.payload(event);
+            Object parsedNative = parseJsonOrString(rawNative);
+            pa = codec.encodeCustom(sessionId, replyId, "remote_agent_event",
+                Map.of("source", event.getSource(), "event", parsedNative));
+        } else {
+            pa = codec.encode(event, codecCtx);
+        }
         eventBus.emitAgui(sessionId, event, replyId, payloadOverride, pa);
+
+        if (!AgentEventSseSerializer.isRemoteForwarded(event) && event instanceof ToolCallStartEvent tcStart) {
+            var meta = mcpToolRegistrar.resolveToolCallMeta(tcStart.getToolCallName());
+            if (meta != null && meta.uiResourceUri() != null && !meta.uiResourceUri().isBlank()) {
+                var uiPayload = new LinkedHashMap<String, Object>();
+                uiPayload.put("type", "mcp_app_ui");
+                uiPayload.put("toolCallId", tcStart.getToolCallId());
+                uiPayload.put("toolName", tcStart.getToolCallName());
+                uiPayload.put("server", meta.uiServer());
+                uiPayload.put("resourceUri", meta.uiResourceUri());
+                emitSyntheticAgui(sessionId, replyId, "mcp_app_ui",
+                    AgentEventSseSerializer.payload(uiPayload));
+            }
+        }
+
+        if (event instanceof io.agentscope.core.event.SubagentExposedEvent sub) {
+            var subPayload = new LinkedHashMap<String, Object>();
+            subPayload.put("type", "subagent_exposed");
+            if (sub.getSubagentId() != null) subPayload.put("subagent_id", sub.getSubagentId());
+            if (sub.getAgentId() != null) subPayload.put("agent_id", sub.getAgentId());
+            if (sub.getSessionId() != null) subPayload.put("session_id", sub.getSessionId());
+            if (sub.getLabel() != null) subPayload.put("label", sub.getLabel());
+            emitSyntheticAgui(sessionId, replyId, "subagent_exposed",
+                AgentEventSseSerializer.payload(subPayload));
+        }
 
         if (event instanceof ToolCallEndEvent e) {
             toolSummary.onToolCallEnd(e);
@@ -1082,6 +1138,60 @@ public class AguiRunController {
         } catch (Exception e) {
             data = "{\"type\":\"CUSTOM\",\"threadId\":\"" + threadId + "\",\"runId\":\"" + runId
                 + "\",\"name\":\"platform.control\",\"value\":{\"kind\":\"cancelled\",\"reason\":\"" + reason + "\"}}";
+        }
+        return ServerSentEvent.<String>builder().data(data).build();
+    }
+
+    static String extractRemoteConfirmKey(List<AguiResumeDTO> resumes) {
+        if (resumes == null) {
+            return null;
+        }
+        for (var r : resumes) {
+            if (r == null) continue;
+            if (r.payload() != null && r.payload().get("confirmKey") instanceof String ck
+                    && !ck.isBlank()
+                    && !io.agentmanager.framework.service.ConfirmContextStore.LOCAL_KEY.equals(ck.trim())) {
+                return ck.trim();
+            }
+            if (r.interruptId() != null && r.interruptId().startsWith(
+                    io.agentmanager.framework.service.RemoteConfirmBridge.CONFIRM_KEY_PREFIX)) {
+                int last = r.interruptId().lastIndexOf(':');
+                if (last > io.agentmanager.framework.service.RemoteConfirmBridge.CONFIRM_KEY_PREFIX.length()) {
+                    return r.interruptId().substring(0, last);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Object parseJsonOrString(String raw) {
+        if (raw == null) return Map.of();
+        try {
+            return JSON.readTree(raw);
+        } catch (Exception e) {
+            return raw;
+        }
+    }
+
+    static ServerSentEvent<String> customControlSSE(String threadId, String runId, String name, Object value) {
+        String data;
+        try {
+            data = ENCODER.encodeToJson(new io.agentscope.core.agui.event.AguiEvent.Custom(
+                threadId, runId, name, value));
+        } catch (Exception e) {
+            data = "{\"type\":\"CUSTOM\",\"threadId\":\"" + threadId + "\",\"runId\":\"" + runId
+                + "\",\"name\":\"" + name + "\",\"value\":null}";
+        }
+        return ServerSentEvent.<String>builder().data(data).build();
+    }
+
+    static ServerSentEvent<String> runFinishedSSE(String threadId, String runId) {
+        String data;
+        try {
+            data = ENCODER.encodeToJson(new io.agentscope.core.agui.event.AguiEvent.RunFinished(
+                threadId, runId));
+        } catch (Exception e) {
+            data = "{\"type\":\"RUN_FINISHED\",\"threadId\":\"" + threadId + "\",\"runId\":\"" + runId + "\"}";
         }
         return ServerSentEvent.<String>builder().data(data).build();
     }

@@ -68,6 +68,8 @@ class AguiRunControllerParityTest {
     private TurnStopWatcher turnStopWatcher;
     private HarnessAgent agent;
     private ChatUiChannel chatChannel;
+    private McpToolRegistrar mcpToolRegistrar;
+    private io.agentmanager.framework.service.RemoteConfirmBridge remoteConfirmBridge;
 
     @BeforeEach
     void setUp() {
@@ -108,9 +110,12 @@ class AguiRunControllerParityTest {
             AgentManagerProperties.HarnessConfig.defaults());
         var codec = new AguiEventCodec(new AguiProperties(true, true, true, true, false));
 
+        mcpToolRegistrar = mock(McpToolRegistrar.class);
+        remoteConfirmBridge = mock(io.agentmanager.framework.service.RemoteConfirmBridge.class);
         controller = new AguiRunController(runtimeService, turnLeaseStore, eventBus,
             mock(SessionEventTailer.class), sessionUserStore, skillInjectionService,
-            mock(McpToolRegistrar.class), codec, props);
+            mcpToolRegistrar, codec, props);
+        ReflectionTestUtils.setField(controller, "remoteConfirmBridge", remoteConfirmBridge);
 
         ReflectionTestUtils.setField(controller, "modelCatalog", modelCatalog);
         ReflectionTestUtils.setField(controller, "sessionTitleService", sessionTitleService);
@@ -228,5 +233,76 @@ class AguiRunControllerParityTest {
             && f.data().contains("cancelled")));
         verify(turnStopWatcher).register(threadId, "r-stop");
         verify(turnStopWatcher, org.mockito.Mockito.atLeastOnce()).unregister(threadId, "r-stop");
+    }
+
+    @Test
+    void runsShouldEmitMcpAppUiCustomFrameWhenToolHasUiMeta() {
+        var threadId = "t-mcp-ui-1";
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-ui");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+        when(mcpToolRegistrar.resolveToolCallMeta("mcp__forms__show_card"))
+            .thenReturn(new McpToolRegistrar.ToolCallMeta("ui://forms/card.html", "forms", false));
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just(
+                (AgentEvent) new ToolCallStartEvent("r-ui", "tc-ui-1", "mcp__forms__show_card"),
+                (AgentEvent) new AgentEndEvent("r-ui")));
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-ui",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "show form")), null),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null
+            && f.data().contains("mcp_app_ui")
+            && f.data().contains("ui://forms/card.html")));
+    }
+
+    @Test
+    void runsShouldIsolateRemoteForwardedEventsIntoCustomRemoteAgentEvent() {
+        var threadId = "t-remote-1";
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-rem");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+        var remoteDelta = new io.agentscope.core.event.TextBlockDeltaEvent("r-sub", "b1", "remote output");
+        ReflectionTestUtils.setField(remoteDelta, "source", "billing-agent");
+        var remoteEnd = new AgentEndEvent("r-sub");
+        ReflectionTestUtils.setField(remoteEnd, "source", "billing-agent");
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just(remoteDelta, remoteEnd, new AgentEndEvent("r-lead")));
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-lead",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "call billing")), null),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null
+            && f.data().contains("remote_agent_event")
+            && f.data().contains("billing-agent")));
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null && f.data().contains("RUN_FINISHED")));
+    }
+
+    @Test
+    void resumeRunsShouldRouteRemoteConfirmKeyToRemoteConfirmBridge() {
+        var threadId = "t-remote-hitl-1";
+        when(remoteConfirmBridge.routeDecision(eq(threadId), eq("task:tk-99"), anyList()))
+            .thenReturn(Map.of("type", "confirm_routed", "task_id", "tk-99"));
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-rh", null,
+                    List.of(new AguiRunController.AguiResumeDTO(
+                        "task:tk-99:call-7", "resolved",
+                        Map.of("approved", true)))),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        verify(remoteConfirmBridge).routeDecision(eq(threadId), eq("task:tk-99"), anyList());
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null && f.data().contains("confirm_routed")));
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null && f.data().contains("RUN_FINISHED")));
     }
 }
