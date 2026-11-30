@@ -126,7 +126,7 @@ curl -s -X POST http://localhost:30080/api/v1/auth/login \
 | API Key（凭证） | `GET .../workspaces/:ws/api-keys`（支持 `?agentId=` 过滤）；`POST`（body `{name, agentId?, expiresInDays?}`）签发**明文仅返回一次**，格式 `ak-{8hex}-{24hex}`，列表只见 `keyPrefix`；`DELETE .../:id` 吊销 |
 | 成员 | `GET/POST .../workspaces/:ws/members`；`PATCH/DELETE .../members/:uid`；`GET .../invitable-users` |
 | 导出（跨集群） | Agent 侧：`GET/PUT .../agents/:id/export/package(/file)`、`POST .../export/package/mark`、`GET .../export/package/marks`、`GET .../export/preview`、`GET .../export/orders`（导出记录，#216）、`POST .../agents/:id/export`（创建导出单，201）；导出单侧（挂 `/console/exports`，仅 JWT 不需空间段）：`GET /console/exports/:id`、`GET /:id/values.yaml` 与 `/:id/manifest.json`（下载交付物）、`POST /:id/status`（owner/admin 人工推进 built→approving→approved→deploying→deployed） |
-| Skill 中心 | `GET/POST .../workspaces/:ws/skill-center`；`POST .../skill-center/upload`；`GET/PATCH/DELETE .../skill-center/:id`；`POST .../skill-center/:id/:action`（启用/停用等）；`GET/POST .../skill-center/:id/versions`；`POST .../skill-center/:id/versions/:vid/:action`；`GET .../skill-center/:id/versions/:vid/download` |
+| Skill 中心 | `GET/POST .../workspaces/:ws/skill-center`；`POST .../skill-center/upload`；`GET/PATCH/DELETE .../skill-center/:id`；`POST .../skill-center/:id/:action`（启用/停用等）；`GET/POST .../skill-center/:id/versions`；`POST .../skill-center/:id/versions/:vid/:action`；`GET .../skill-center/:id/versions/:vid/download`；`GET .../skill-center/:id/versions/:vid/content`（200 data.content；无角色门槛，member 可读，任意版本状态可读）；`PUT .../skill-center/:id/versions/:vid/content`（body {content, changelog?}；owner/admin，member 403）；`POST .../skill-center/:id/versions/:vid/upload`（multipart file 必填 + 可选 changelog，200 data:{version,warnings}）；PUT/upload 仅限 draft 版本，非 draft → 409 |
 
 ### 4.4 legacy 存量面（语义与拆分前一致）
 
@@ -229,10 +229,14 @@ curl -s -X POST $BASE/console/workspaces/<ws-id>/api-keys -H "Authorization: Bea
 - 并发包编辑保存（issue #172 修复后）：同一基础包并发 N 个 `POST /packages/:id/versions`（相同 `expectedBaseChecksum`）→ 全部成功时版本链严格串行（1.0.1/1.0.2/…），**不再出现重复 version**；显式指定已被占用的版本 → 409。同 slug+version 全局唯一（`(slug,version)` 唯一索引 + 启动时存量重复行自动加 `.fix{N}` 后缀归一），上传重复 slug+version → 409（原允许并存）。
 - 包编辑器保留目录名（issue #174 修复后）：upsert 根路径 `skills` / `mcp-configs` 文件 → 400 `reserved directory name`；上传含同名根文件的 zip → 400（曾 200 生成损坏包，`skills/AGENTS.md` 读取 500）。
 - 同名技能重复勾选（issue #173 修复后）：创建/编辑页候选池同名技能只展示一条（多来源时标注）；后端 `buildAgentFiles` 对 `form.Skills` 按 name 去重——生成包 frontmatter 只一条声明、`skills/` 目录只复制首个勾选来源，不再重复声明静默覆盖。
+- Skill 中心草稿版本内容编辑（4e8456e8 / #828 #839）：对 draft 版本 `PUT .../skill-center/:id/versions/:vid/content`，frontmatter name 非空且 ≠ 技能名 → 400 `invalid form: SKILL.md frontmatter name "x" does not match skill name "y"`；content 为空 → 400 `invalid form: content is required`；>256KB → 400 `invalid form: markdown content must be 1-256KB`；无 frontmatter 或 name 为空不报错。
+- Skill 中心正式版本不可变（#891/#882）：对 published/offline 版本 PUT content 或 POST upload → 409 `published version is immutable: only draft versions can be modified`（曾为 400；内容非法时同样 409，状态门槛先于内容校验）；随后 GET content / download 内容不变。
+- `PATCH .../skill-center/:id` 先校验后保存（#891/#882）：body 同带 `{description:"new", content:<frontmatter name 不匹配>}` → 400，再 `GET .../skill-center/:id` 的 description 仍为旧值。
+- 草稿 zip 覆盖上传（4e8456e8 / #828）：`POST .../versions/:vid/upload` 上传含 SKILL.md 的 zip → 200，data.version.contentJson 回显为 `{}`、storageDir 非空；zip 缺 SKILL.md → 400 `invalid form: zip must contain SKILL.md at root, <dir>/SKILL.md, or skills/<name>/SKILL.md`；缺 file 字段 → 400 `file required: …`；上传后 GET .../content 返回 zip 内 SKILL.md 正文。
 
 ## 7. 现成 e2e 套件（回归优先跑这些）
 
-套件位置 `e2e/console-split/`（按模块 m0–m12 一个脚本 + `run-all.sh` 聚合，静态清点 507 处 `assert_*` 断言调用——2026-11-17 静态清点、口径同前（模块脚本计数不含 `lib.sh`），实跑总数以 `run-all.sh` 全跑输出为准；2026-10-17 初版九模块全 PASS 实跑记录见 `docs/implementation/README.md`，2026-10-20 起扩至 11 模块、2026-11-04 起扩至 12 模块（m11 空间配置/跨集群导出）、2026-11-08 起扩至 13 模块（m12 沙箱管理面））：
+套件位置 `e2e/console-split/`（按模块 m0–m12 一个脚本 + `run-all.sh` 聚合，静态清点 578 处 `assert_*` 断言调用——2026-12-01 静态清点（HEAD 2a5b87d4；口径 `grep -cE 'assert_[a-z_]+' e2e/console-split/m*.sh` 逐文件求和，不含 `lib.sh`），实跑总数以 `run-all.sh` 全跑输出为准；2026-10-17 初版九模块全 PASS 实跑记录见 `docs/implementation/README.md`，2026-10-20 起扩至 11 模块、2026-11-04 起扩至 12 模块（m11 空间配置/跨集群导出）、2026-11-08 起扩至 13 模块（m12 沙箱管理面））：
 
 ```bash
 # 全量（顺序 m0→m12）
@@ -245,7 +249,7 @@ BASE=http://localhost:30080/api/v1 ./e2e/console-split/run-all.sh m0 m1
 BASE=http://localhost:30080/api/v1 ./e2e/console-split/run-all.sh m0
 ```
 
-模块与被测面对照：m0 认证与路由分层、m1 运维治理、m2 console 基础（概览/列表/切换器）、m3 创建/编辑主链路（含包契约与 SSE 热生效）、m4 详情六 Tab 与生命周期、m5 模型连接、m6 MCP 连接器、m7 集成、m8 API Key 与成员、m9 技能中心（技能资产/市场/版本管理）、m10 沙箱配置、m11 空间配置与跨集群导出（runtime-defaults 权限矩阵/掩码/导出单创建与失败闭环/交付物下载头）、m12 沙箱管理面（/settings 沙箱组模板 + admin 代理八端点 + console 只读过滤 + 501/401 故障注入 + 未配置 503 引导 + 池名-服务绑定契约正反断言（{服务k8s名}-pool））。原 M9 enforce 三态需独立网关环境改 `ROUTER_AUTH_MODE`、不在本套件（见 10-gateway-auth.md）。
+模块与被测面对照：m0 认证与路由分层、m1 运维治理、m2 console 基础（概览/列表/切换器）、m3 创建/编辑主链路（含包契约与 SSE 热生效）、m4 详情六 Tab 与生命周期、m5 模型连接、m6 MCP 连接器、m7 集成、m8 API Key 与成员、m9 技能中心（技能资产/市场/版本管理；版本内容 e2e 仅覆盖「GET content 200 / PUT frontmatter 不匹配 400 / PUT 合法 200」，409 不可变与 zip 覆盖用例未覆盖、黑盒需手工补测，当前仅单测覆盖）、m10 沙箱配置、m11 空间配置与跨集群导出（runtime-defaults 权限矩阵/掩码/导出单创建与失败闭环/交付物下载头）、m12 沙箱管理面（/settings 沙箱组模板 + admin 代理八端点 + console 只读过滤 + 501/401 故障注入 + 未配置 503 引导 + 池名-服务绑定契约正反断言（{服务k8s名}-pool））。原 M9 enforce 三态需独立网关环境改 `ROUTER_AUTH_MODE`、不在本套件（见 10-gateway-auth.md）。
 
 依赖：`curl`、`jq`、`python3`；m3/m4 涉及真实对话的断言需 LLM 可用（可选传 `LLM_API_KEY/LLM_BASE_URL/LLM_MODEL`，缺省自动从 release-agent env 读取）。
 
