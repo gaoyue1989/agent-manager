@@ -4,6 +4,7 @@ import {
   CopilotKitProvider,
   useAgent,
   useInterrupt,
+  useRenderTool,
 } from "@copilotkit/react-core/v2";
 import "@copilotkit/react-core/v2/styles.css";
 import {
@@ -51,6 +52,64 @@ interface ThreadSummary {
   session_id?: string;
   title?: string;
   updated_at?: string;
+}
+
+interface ToolSummaryMeta {
+  summary?: string;
+  preview?: string;
+}
+
+function ToolSummaryRenderer({
+  summaries,
+}: {
+  summaries: Record<string, ToolSummaryMeta>;
+}) {
+  useRenderTool(
+    {
+      name: "*",
+      group: true,
+      render: ({ name, toolCallId, parameters, status, result }) => {
+        const meta = toolCallId ? summaries[toolCallId] : undefined;
+        const label = meta?.summary || name || "tool";
+        const done = status === "complete";
+        return (
+          <div className="tool-summary-card" data-testid="agui-tool-summary">
+            <div className="tool-summary-head">
+              <span className={`tool-dot ${done ? "done" : "running"}`}>
+                {done ? "✓" : "⋯"}
+              </span>
+              <span className="tool-summary-title">{label}</span>
+              <span className="tool-summary-name">{name}</span>
+            </div>
+            {meta?.preview && (
+              <div className="tool-summary-preview" data-testid="agui-tool-preview">
+                {meta.preview}
+              </div>
+            )}
+            {(parameters != null || result != null) && (
+              <details className="tool-summary-details">
+                <summary>参数与返回</summary>
+                {parameters != null && (
+                  <pre className="tool-summary-pre">
+                    {typeof parameters === "string"
+                      ? parameters
+                      : JSON.stringify(parameters, null, 2)}
+                  </pre>
+                )}
+                {result != null && (
+                  <pre className="tool-summary-pre">
+                    {typeof result === "string" ? result : JSON.stringify(result, null, 2)}
+                  </pre>
+                )}
+              </details>
+            )}
+          </div>
+        );
+      },
+    },
+    [summaries]
+  );
+  return null;
 }
 
 function InterruptApprovalBridge() {
@@ -110,10 +169,12 @@ function AgentEventBridge({
   onEvent,
   onFileReady,
   onTokenUsage,
+  onToolSummary,
 }: {
   onEvent: (entry: EventLogEntry) => void;
   onFileReady: (file: FileReadyItem) => void;
   onTokenUsage: (usage: { input?: number; output?: number; total?: number }) => void;
+  onToolSummary: (toolCallId: string, patch: ToolSummaryMeta) => void;
 }) {
   const { agent } = useAgent({ agentId: "default" });
 
@@ -142,6 +203,18 @@ function AgentEventBridge({
       onToolCallResultEvent: ({ event }) => push("TOOL_CALL_RESULT", event),
       onCustomEvent: ({ event }) => {
         push(`CUSTOM:${event.name}`, event.value);
+        if (event.name === "tool_call_summary" && event.value && typeof event.value === "object") {
+          const v = event.value as Record<string, unknown>;
+          if (v.toolCallId && typeof v.summary === "string") {
+            onToolSummary(String(v.toolCallId), { summary: v.summary });
+          }
+        }
+        if (event.name === "tool_result_preview" && event.value && typeof event.value === "object") {
+          const v = event.value as Record<string, unknown>;
+          if (v.toolCallId && typeof v.preview === "string") {
+            onToolSummary(String(v.toolCallId), { preview: v.preview });
+          }
+        }
         if (event.name === "file_ready" && event.value && typeof event.value === "object") {
           const v = event.value as Record<string, unknown>;
           if (v.file_id) {
@@ -169,7 +242,7 @@ function AgentEventBridge({
     return () => {
       sub.unsubscribe();
     };
-  }, [agent, onEvent, onFileReady, onTokenUsage]);
+  }, [agent, onEvent, onFileReady, onTokenUsage, onToolSummary]);
 
   return null;
 }
@@ -184,6 +257,7 @@ export default function App() {
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
   const [readyFiles, setReadyFiles] = useState<FileReadyItem[]>([]);
   const [tokenUsage, setTokenUsage] = useState<{ input?: number; output?: number; total?: number }>({});
+  const [toolSummaries, setToolSummaries] = useState<Record<string, ToolSummaryMeta>>({});
   const [models, setModels] = useState<ModelOption[]>([]);
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [events, setEvents] = useState<EventLogEntry[]>([]);
@@ -252,6 +326,13 @@ export default function App() {
     );
   }, []);
 
+  const handleToolSummary = useCallback((toolCallId: string, patch: ToolSummaryMeta) => {
+    setToolSummaries((prev) => ({
+      ...prev,
+      [toolCallId]: { ...prev[toolCallId], ...patch },
+    }));
+  }, []);
+
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -281,6 +362,7 @@ export default function App() {
     setEvents([]);
     setReadyFiles([]);
     setTokenUsage({});
+    setToolSummaries({});
     setInspectData(null);
   };
 
@@ -445,11 +527,13 @@ export default function App() {
               key={`${base}:${threadId}:${userId}`}
               agents__unsafe_dev_only={{ default: agent }}
             >
+              <ToolSummaryRenderer summaries={toolSummaries} />
               <InterruptApprovalBridge />
               <AgentEventBridge
                 onEvent={handleEvent}
                 onFileReady={handleFileReady}
                 onTokenUsage={setTokenUsage}
+                onToolSummary={handleToolSummary}
               />
               <CopilotChat
                 agentId="default"
