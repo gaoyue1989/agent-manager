@@ -328,7 +328,7 @@ public class UserSkillController {
         if (invalid != null) {
             return invalid;
         }
-        if (!UserSkillService.isValidSkillName(name)) {
+        if (!UserSkillService.isDeletableSkillName(name)) {
             return err(HttpStatus.BAD_REQUEST, "invalid_name", "无效的 Skill 名称");
         }
         try {

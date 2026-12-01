@@ -305,4 +305,24 @@ class StageProgressTest {
         assertEquals(parsed.stages().get(0), emitted.get(0).get("text"));
         assertEquals(parsed.turnSummary(), emitted.get(1).get("summary"));
     }
+
+    @Test
+    void toRoleContentListStripsPersistedStageTurnWhenDisabledAndPreservesUntaggedTurn911() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var arr = mapper.readTree("""
+            [
+              {"role":"USER","content":[{"type":"text","text":"turn1"}],"metadata":{"agent_stage_progress":true}},
+              {"role":"ASSISTANT","content":[{"type":"text","text":"<stage>查询中</stage>\\n<summary>已完成</summary>\\n结果1"}]},
+              {"role":"USER","content":[{"type":"text","text":"turn2"}]},
+              {"role":"ASSISTANT","content":[{"type":"text","text":"<stage>原样保留</stage>正文2"}]}
+            ]
+            """);
+        var rows = StateDataParser.toRoleContentList(arr, 8000, false);
+        assertEquals(4, rows.size());
+        assertEquals("结果1", rows.get(1).get("content"));
+        assertEquals(List.of("查询中"), rows.get(1).get("stages"));
+        assertEquals("已完成", rows.get(1).get("turn_summary"));
+        assertEquals("<stage>原样保留</stage>正文2", rows.get(3).get("content"));
+        assertNull(rows.get(3).get("stages"));
+    }
 }

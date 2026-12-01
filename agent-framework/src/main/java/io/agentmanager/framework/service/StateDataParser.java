@@ -420,6 +420,7 @@ public final class StateDataParser {
         var resultsByCallId = collectToolResults(messagesArray, toolOutputMaxChars);
 
         var result = new ArrayList<Map<String, Object>>();
+        boolean turnStageEnabled = stageProgressEnabled;
         for (var m : messagesArray) {
             // SDK 合成提醒（后台子任务投递等）无用户/助手语义，跳过，防止冒充 user 上屏
             if (isSyntheticReminder(m)) {
@@ -430,6 +431,10 @@ public final class StateDataParser {
                 continue;
             }
             var role = extractRole(m);
+            if ("user".equals(role)) {
+                turnStageEnabled = stageProgressEnabled
+                    || m.path("metadata").path(StageProgressMiddleware.METADATA_STAGE_PROGRESS_KEY).asBoolean(false);
+            }
             // user 消息的可见文本只保留用户自己敲的内容：
             //  - /Skill 注入区块（整篇 SKILL.md）为模型上下文，展示层剥离
             //  - 上传文件的路径提示为框架自动追加，展示层剥离（文件卡片另经 files 字段下发）
@@ -443,7 +448,7 @@ public final class StateDataParser {
                 io.agentscope.core.message.GenerateReason.INTERRUPTED.name());
             boolean directReturn = generateReason.equals(
                 io.agentscope.core.message.GenerateReason.TOOL_RETURN_DIRECT.name());
-            boolean parseStages = stageProgressEnabled && "assistant".equals(role) && !directReturn;
+            boolean parseStages = turnStageEnabled && "assistant".equals(role) && !directReturn;
             StageProgressParser.ParsedContent stageParsed = parseStages
                 ? StageProgressParser.parse(rawContent)
                 : new StageProgressParser.ParsedContent(rawContent, List.of(), null);
@@ -488,7 +493,7 @@ public final class StateDataParser {
                 msg.put("turn_reply_id", turnReplyId);
             }
             List<String> resolvedStages = stageParsed.stages();
-            if (stageProgressEnabled && "assistant".equals(role) && !directReturn && resolvedStages.isEmpty() && !tools.isEmpty()) {
+            if (turnStageEnabled && "assistant".equals(role) && !directReturn && resolvedStages.isEmpty() && !tools.isEmpty()) {
                 List<String> names = new ArrayList<>(tools.size());
                 for (var t : tools) {
                     Object n = t.get("name");

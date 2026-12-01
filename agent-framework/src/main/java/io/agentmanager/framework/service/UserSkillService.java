@@ -203,6 +203,20 @@ public class UserSkillService {
         return SkillZipSupport.isShellSafeSegment(name);
     }
 
+    public static boolean isDeletableSkillName(String name) {
+        if (name == null || name.isBlank() || name.length() > 128
+                || name.startsWith("_") || name.startsWith(".") || name.contains("..")) {
+            return false;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c < 0x20 || c == 0x7F || c == '/' || c == '\\') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** 用户标识合法性：sanitize 幂等（命名空间与 SDK 一致）、禁路径穿越、长度受限 */
     public static boolean isValidUserId(String userId) {
         if (userId == null || userId.isBlank() || userId.length() > 64 || hasControlChar(userId)) {
@@ -767,6 +781,10 @@ public class UserSkillService {
                 throw new IllegalArgumentException("Zip 包中未找到 SKILL.md 文件");
             }
             var name = SkillZipSupport.extractSkillName(located.skillMd());
+            if (name != null && !name.isBlank() && !SkillZipSupport.isShellSafeSegment(name)) {
+                throw new IllegalArgumentException("SKILL.md frontmatter name '" + name
+                    + "' 包含不支持的字符（空白、路径分隔符或 shell 元字符）");
+            }
             if (name == null || name.isBlank()) {
                 // 降级：用包裹目录名或 zip 文件名
                 name = !located.skillRoot().equals(tmpDir)

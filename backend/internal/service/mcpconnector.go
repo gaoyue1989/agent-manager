@@ -31,9 +31,6 @@ type McpToolInfo struct {
 	Description string `json:"description"`
 }
 
-// validatePermissions 三态权限声明强校验：仅接受对象形态 {"tools":{<tool>:"allow|ask|deny"}}。
-// *json.RawMessage 捕获的是原始字节——双重编码的字符串 token 在此直接拒绝而非静默修复
-// （带引号入库会让 agentgen 解析失败，生成包静默丢失 permissions 段）。
 func normalizeToolScope(raw json.RawMessage) (string, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
@@ -54,6 +51,9 @@ func normalizeJSONObject(raw json.RawMessage) string {
 	return trimmed
 }
 
+// validatePermissions 三态权限声明强校验：仅接受对象形态 {"tools":{<tool>:"allow|ask|deny"}}。
+// *json.RawMessage 捕获的是原始字节——双重编码的字符串 token 在此直接拒绝而非静默修复
+// （带引号入库会让 agentgen 解析失败，生成包静默丢失 permissions 段）。
 func validatePermissions(raw json.RawMessage) error {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {

@@ -1092,6 +1092,40 @@ class DebugApiControllerTest {
         assertTrue(csv.contains("第二行"), "单元格内换行必须保留");
     }
 
+    @Test
+    void qaExportShouldNeutralizeCsvFormulaPrefixes905() throws Exception {
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(true, true, true, true, false);
+        when(rs.getLong("id")).thenReturn(1L, 2L, 3L, 4L);
+        when(rs.getString("business_sid")).thenReturn("s1", "s1", "s2", "s2");
+        when(rs.getString("user_id")).thenReturn("u1");
+        when(rs.getString("remark")).thenReturn("=HYPERLINK(\"https://evil\")", "\t@SUM(A1)");
+        when(rs.getString("role")).thenReturn("USER", "ASSISTANT", "USER", "ASSISTANT");
+        when(rs.getString("msg_data")).thenReturn(
+            "{\"id\":\"q1\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"+1+cmd|' /C calc'!A0\"}]}",
+            "{\"id\":\"a1\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"-2+3\"}]}",
+            "{\"id\":\"q2\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\"@evil\"}]}",
+            "{\"id\":\"a2\",\"role\":\"ASSISTANT\",\"content\":[{\"type\":\"text\",\"text\":\"＝1+1\"}]}");
+        when(rs.getTimestamp("created_at")).thenReturn(
+            java.sql.Timestamp.valueOf("2026-11-01 10:00:00"));
+
+        var result = mockMvc.perform(get("/debug/monitor/qa-export"))
+            .andExpect(status().isOk())
+            .andReturn();
+        var csv = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(csv.contains("\"'=HYPERLINK(\"\"https://evil\"\")\""));
+        assertTrue(csv.contains("\"'+1+cmd|' /C calc'!A0\""));
+        assertTrue(csv.contains("\"'-2+3\""));
+        assertTrue(csv.contains("\"'\t@SUM(A1)\""));
+        assertTrue(csv.contains("\"'@evil\""));
+        assertTrue(csv.contains("\"'＝1+1\""));
+    }
+
     /** 导出轮次上限：达到上限立即停止并置 truncated，前端据此提示缩小范围 */
     @Test
     void qaExportShouldCapTurnsAndReportTruncated() throws Exception {

@@ -167,12 +167,20 @@ public class RedisSandboxExecutionGuard implements SandboxExecutionGuard {
                 return;
             }
             String value = key.getValue();
+            ResolvedIdentity resolved = resolveUserIdentity(value);
+            if (resolved.degraded()) {
+                spec.setPendingSessionId("");
+                spec.setPendingUserKey("");
+                return;
+            }
             spec.setPendingSessionId(value != null ? value : "");
-            spec.setPendingUserKey(resolveUserLockValue(value));
+            spec.setPendingUserKey(resolved.userKey());
         } catch (Exception e) {
             log.debug("Lifecycle identity inject skipped (fail-soft): {}", e.getMessage());
         }
     }
+
+    private record ResolvedIdentity(String userKey, boolean degraded) {}
 
     /**
      * 锁键值翻译：USER 范围下 sessionGranularLocks=true 时直接用隔离键原值
@@ -194,14 +202,19 @@ public class RedisSandboxExecutionGuard implements SandboxExecutionGuard {
 
     /** USER 范围的键值翻译（包级可见供单测）：反查命中用真实用户，未命中/异常回退原值 */
     String resolveUserLockValue(String raw) {
+        return resolveUserIdentity(raw).userKey();
+    }
+
+    private ResolvedIdentity resolveUserIdentity(String raw) {
         if (raw == null || raw.isBlank() || SessionKeyNamespace.isUserIdentity(raw)) {
-            return raw;
+            return new ResolvedIdentity(raw, false);
         }
         long now = System.currentTimeMillis();
         Long cachedUidAt = userIdCache.get(raw);
         if (cachedUidAt != null && now - cachedUidAt < LOOKUP_CACHE_TTL_MS) {
-            return raw;
+            return new ResolvedIdentity(raw, false);
         }
+        boolean lookupFailed = false;
         try {
             if (sessionUserStore.existsAsUserId(raw)) {
                 userIdCache.put(raw, now);
@@ -209,27 +222,38 @@ public class RedisSandboxExecutionGuard implements SandboxExecutionGuard {
                 if (userIdCache.size() > 1024) {
                     userIdCache.entrySet().removeIf(e -> now - e.getValue() > 2 * LOOKUP_CACHE_TTL_MS);
                 }
-                return raw;
+                return new ResolvedIdentity(raw, false);
             }
         } catch (Exception e) {
+            lookupFailed = true;
             log.debug("Guard existsAsUserId lookup errored for {}: {}", raw, e.getMessage());
         }
         var cached = lookupCache.get(raw);
         if (cached != null && now - cached.at() < (cached.realUserId() != null
                 ? LOOKUP_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS)) {
-            return cached.realUserId() != null ? cached.realUserId() : raw;
+            if (cached.realUserId() != null) {
+                return new ResolvedIdentity(cached.realUserId(), false);
+            }
+            return new ResolvedIdentity(raw, lookupFailed);
         }
         String real = null;
         try {
             real = sessionUserStore.findUserIdBySession(raw);
         } catch (Exception e) {
+            lookupFailed = true;
             log.debug("Guard lock-value lookup errored for {}: {}", raw, e.getMessage());
+        }
+        if ("unknown".equalsIgnoreCase(real)) {
+            real = null;
+            lookupFailed = true;
         }
         lookupCache.put(raw, new CachedLookup(real, now));
         if (lookupCache.size() > 1024) {
             lookupCache.entrySet().removeIf(e -> now - e.getValue().at() > 2 * LOOKUP_CACHE_TTL_MS);
         }
-        return real != null && !real.isBlank() ? real : raw;
+        return real != null && !real.isBlank()
+            ? new ResolvedIdentity(real, false)
+            : new ResolvedIdentity(raw, lookupFailed);
     }
 
     /**

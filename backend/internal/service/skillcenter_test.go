@@ -787,3 +787,43 @@ func TestUpdateSkillDraftValidatesPureMarkdown839(t *testing.T) {
 		t.Fatalf("expected valid pure markdown update to succeed: %v", err)
 	}
 }
+
+func TestCreateSkillValidatesAndNormalizesFrontmatterName915(t *testing.T) {
+	c, _, cleanup := newTestCore(t)
+	defer cleanup()
+	ws := store.Workspace{Slug: "ws-sk-915", Name: "ws-sk-915"}
+	if err := c.DB.Create(&ws).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := c.CreateSkillFromMarkdown(ws.ID, 1, "target-skill", "Target", "desc", nil, "---\nname: other-skill\ndescription: desc\n---\n# body\n", false)
+	if !errors.Is(err, ErrInvalidForm) {
+		t.Fatalf("expected ErrInvalidForm for mismatched frontmatter name on markdown create, got %v", err)
+	}
+
+	zipBytes, err := buildZipBytes(map[string][]byte{
+		"SKILL.md": []byte("---\nname: weather\ndescription: weather desc\n---\n# weather\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := c.CreateSkillFromZip(ws.ID, 1, "weather.zip", bytes.NewReader(zipBytes), "weather-renamed", "Weather Renamed", "", nil, false)
+	if err != nil {
+		t.Fatalf("CreateSkillFromZip override name failed: %v", err)
+	}
+	vers, err := c.ListSkillVersions(ws.ID, s.ID)
+	if err != nil || len(vers) == 0 {
+		t.Fatalf("ListSkillVersions failed: %v", err)
+	}
+	content, err := c.GetSkillVersionContent(ws.ID, s.ID, vers[0].ID)
+	if err != nil {
+		t.Fatalf("GetSkillVersionContent failed: %v", err)
+	}
+	fmName, _, ok := parseSkillFrontmatter(content)
+	if !ok || fmName != "weather-renamed" {
+		t.Fatalf("expected rewritten frontmatter name weather-renamed, got ok=%v name=%q content=%q", ok, fmName, content)
+	}
+	if _, err := c.UpdateSkillVersionContent(ws.ID, s.ID, vers[0].ID, content+"\nmore\n", nil); err != nil {
+		t.Fatalf("expected editing normalized zip skill content to succeed, got %v", err)
+	}
+}
