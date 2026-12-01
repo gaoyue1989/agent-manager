@@ -341,10 +341,8 @@ public final class SkillZipSupport {
      * 同一规范名对齐，否则按提示词路径访问 404。
      *
      * <p>回落目录名：SKILL.md 缺失 / 无 frontmatter / 无 name / 解析抛异常（二进制 SKILL.md，
-     * {@link #extractSkillName} 契约）；以及规范名不是合法标识（含 {@code /}、{@code \}、
-     * 控制字符、空白，或以 {@code .} 开头、含 {@code ..}）——这是路径与标识安全底线，不是
-     * shell 字符白名单。规范名的 shell 安全性由消费端 {@link #isShellSafeSegment} 单独判定，
-     * 不再改写寻址键（issue #501 的回落会让中文标点名与目录名分裂，管理面寻址 404）。
+     * {@link #extractSkillName} 契约）；以及规范名不是合法 shell 安全标识（含 {@code /}、{@code \}、
+     * 控制字符、空白、shell 元字符，或以 {@code .} 开头、含 {@code ..}）。
      * 管理面禁用集与寻址键同为规范名口径（SkillManageService 读取时归一化，issue #480）。
      */
     public static String canonicalSkillName(Path skillDir) {
@@ -389,12 +387,12 @@ public final class SkillZipSupport {
         return isCanonicalName(name);
     }
 
-    /** 技能名安全化为单个路径段：仅替换路径分隔符与控制字符，其余字符（含中文标点）保留 */
     private static boolean isShellMetaChar(char c) {
         return c == '\'' || c == '"' || c == '|' || c == '&' || c == ';' || c == '$'
             || c == '`' || c == '<' || c == '>' || c == '\n' || c == '\r';
     }
 
+    /** 技能名安全化为单个 shell 安全路径段：替换路径分隔符、控制字符、空白与 shell 元字符 */
     public static String sanitizeSkillName(String name) {
         if (name == null || name.isBlank()) {
             return null;

@@ -41,7 +41,7 @@ class DebugAguiControllerTest {
 
     @Test
     void maliciousForwardedPrefixShouldFallBackToRelativeRedirect() throws Exception {
-        for (var evil : new String[] {"//evil.com", "http://evil.com"}) {
+        for (var evil : new String[] {"//evil.com", "/\\evil.com", "/\t/evil.com", "http://evil.com"}) {
             mockMvc.perform(get("/debug-agui").header("X-Forwarded-Prefix", evil))
                 .andExpect(status().isFound())
                 .andExpect(header().string("Location", "debug-agui/"));

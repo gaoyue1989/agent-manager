@@ -679,8 +679,10 @@ public class DebugApiController {
                         }
                         var rawMsgRole = rs.getString("role");
                         var rawContent = StateDataParser.extractContentText(node);
+                        boolean stageEnabled = stageProgressConfig == null || stageProgressConfig.enabled();
                         if ("assistant".equalsIgnoreCase(rawMsgRole)
-                                && (stageProgressConfig == null || stageProgressConfig.enabled())) {
+                                && (stageEnabled || isStageProgressTurnForArchivedMessage(
+                                    conn, rs.getString("session_id"), rs.getLong("id"), rawContent))) {
                             rawContent = io.agentmanager.framework.service.StageProgressParser.parse(rawContent).cleanText();
                         }
                         var content = normalizeMessageText(rawContent);
@@ -787,6 +789,7 @@ public class DebugApiController {
                     String groupUser = "";
                     String groupTitle = "";
                     boolean sessionDone = false;
+                    boolean turnStageEnabled = stageEnabled;
                     String qText = null;
                     String qTime = "";
                     String qTrace = "";
@@ -812,6 +815,7 @@ public class DebugApiController {
                             groupUser = rs.getString("user_id");
                             groupTitle = rs.getString("remark");
                             sessionDone = false;
+                            turnStageEnabled = stageEnabled;
                             qText = null;
                             qTime = "";
                             qTrace = "";
@@ -831,7 +835,12 @@ public class DebugApiController {
                             continue;
                         }
                         var rawContent = StateDataParser.extractContentText(node);
-                        if ("assistant".equalsIgnoreCase(role) && stageEnabled) {
+                        if ("USER".equalsIgnoreCase(role)) {
+                            turnStageEnabled = stageEnabled
+                                || node.path("metadata")
+                                    .path(io.agentmanager.framework.service.StageProgressMiddleware.METADATA_STAGE_PROGRESS_KEY)
+                                    .asBoolean(false);
+                        } else if ("assistant".equalsIgnoreCase(role) && turnStageEnabled) {
                             rawContent = io.agentmanager.framework.service.StageProgressParser
                                 .parse(rawContent).cleanText();
                         }
@@ -957,9 +966,56 @@ public class DebugApiController {
                 sb.append(',');
             }
             var v = cells[i] != null ? cells[i] : "";
+            if (needsCsvFormulaNeutralization(v)) {
+                v = "'" + v;
+            }
             sb.append('"').append(v.replace("\"", "\"\"")).append('"');
         }
         return sb.append("\r\n").toString();
+    }
+
+    private static boolean needsCsvFormulaNeutralization(String value) {
+        if (value.isEmpty()) {
+            return false;
+        }
+        char first = value.charAt(0);
+        if (first == '\t' || first == '\r' || first == '\n') {
+            return true;
+        }
+        var stripped = value.stripLeading();
+        if (stripped.isEmpty()) {
+            return false;
+        }
+        char lead = stripped.charAt(0);
+        return lead == '=' || lead == '+' || lead == '-' || lead == '@'
+            || lead == '＝' || lead == '＋' || lead == '－' || lead == '＠';
+    }
+
+    private static boolean isStageProgressTurnForArchivedMessage(
+            Connection conn, String sessionId, long msgId, String rawContent) {
+        if (rawContent == null || (!rawContent.contains("<stage>") && !rawContent.contains("<summary>"))) {
+            return false;
+        }
+        String sql = "SELECT msg_data FROM session_message "
+            + "WHERE session_id = ? AND role = 'USER' AND id < ? ORDER BY id DESC LIMIT 5";
+        try (var ps = conn.prepareStatement(sql)) {
+            ps.setString(1, sessionId);
+            ps.setLong(2, msgId);
+            try (var rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    var node = parseMonitorMessage(rs.getString("msg_data"));
+                    if (node == null || StateDataParser.isSyntheticReminder(node)
+                            || StateDataParser.isConfirmResume(node)) {
+                        continue;
+                    }
+                    return node.path("metadata")
+                        .path(io.agentmanager.framework.service.StageProgressMiddleware.METADATA_STAGE_PROGRESS_KEY)
+                        .asBoolean(false);
+                }
+            }
+        } catch (java.sql.SQLException ignored) {
+        }
+        return false;
     }
 
     /** 单条归档消息 JSON → 消息节点；解析失败返回 null（跳过，fail-soft） */
