@@ -98,7 +98,7 @@ class MissingToolCallGuardMiddlewareTest {
 
     @Test
     void shadowModeDoesNotBlockStreamEvenWhenJudgeIsSlow() {
-        GuardConfig.MissingToolGuardConfig cfg = GuardConfig.MissingToolGuardConfig.defaults();
+        GuardConfig.MissingToolGuardConfig cfg = new GuardConfig.MissingToolGuardConfig(true, "shadow", "mimo-v2.6-flash", 5000L, 128, 0.75, 2, false, 400, 16);
         MissingToolJudgeClient judgeClient = mock(MissingToolJudgeClient.class);
         when(judgeClient.evaluate(any())).thenReturn(
             Mono.delay(Duration.ofMillis(800))

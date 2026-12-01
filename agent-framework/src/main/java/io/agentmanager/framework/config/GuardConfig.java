@@ -70,7 +70,7 @@ public record GuardConfig(
     }
 
     public record MissingToolGuardConfig(
-        @DefaultValue("true") boolean enabled,
+        @DefaultValue("false") boolean enabled,
         @DefaultValue("shadow") String mode,
         @DefaultValue("mimo-v2.6-flash") String modelId,
         @DefaultValue("5000") long timeoutMs,
@@ -83,7 +83,7 @@ public record GuardConfig(
     ) {
         public static MissingToolGuardConfig defaults() {
             return new MissingToolGuardConfig(
-                true, "shadow", "mimo-v2.6-flash", 5000L, 128, 0.75, 2, false, 400, 16);
+                false, "shadow", "mimo-v2.6-flash", 5000L, 128, 0.75, 2, false, 400, 16);
         }
 
         public GuardMode resolvedMode() {

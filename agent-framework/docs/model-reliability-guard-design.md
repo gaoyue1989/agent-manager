@@ -201,7 +201,8 @@ agent:
       max-tool-loop-interventions: 2
 
     missing-tool:
-      enabled: true
+      # 默认关闭（避免污染 mock-LLM / E2E 断言）；生产/灰度按 AGENT_GUARD_MISSING_TOOL_ENABLED=true 显式开启
+      enabled: false
       # 首期默认 shadow，mimo-v2.6-flash 验证达标后切 enforce
       mode: shadow
       # 通过统一网关调用的裁判模型 ID（对应 model_config / 网关模型名）

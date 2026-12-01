@@ -277,7 +277,7 @@ agent:
       tool-consecutive-error-limit: ${AGENT_GUARD_LOOP_TOOL_CONSECUTIVE_ERROR_LIMIT:3}
       max-tool-loop-interventions: ${AGENT_GUARD_LOOP_MAX_TOOL_LOOP_INTERVENTIONS:2}
     missing-tool:
-      enabled: ${AGENT_GUARD_MISSING_TOOL_ENABLED:true}
+      enabled: ${AGENT_GUARD_MISSING_TOOL_ENABLED:false}
       mode: ${AGENT_GUARD_MISSING_TOOL_MODE:shadow}
       model-id: ${AGENT_GUARD_MISSING_TOOL_MODEL_ID:mimo-v2.6-flash}
       timeout-ms: ${AGENT_GUARD_MISSING_TOOL_TIMEOUT_MS:5000}
