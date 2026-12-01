@@ -130,6 +130,12 @@ public class HarnessAgentFactory {
     private io.agentmanager.framework.browser.BrowserControlService browserControlService;
 
     @Autowired(required = false)
+    private io.agentmanager.framework.config.GuardConfig guardConfig;
+
+    @Autowired(required = false)
+    private io.agentmanager.framework.guard.MissingToolJudgeClient missingToolJudgeClient;
+
+    @Autowired(required = false)
     private SessionContextStore sessionContextStore;
 
     @Autowired(required = false)
@@ -269,6 +275,9 @@ public class HarnessAgentFactory {
                 // 下游 LLM 记录/span/实际调用看到的都是会话生效模型
                 .middleware(new io.agentmanager.framework.service.SessionModelMiddleware(
                     sessionUserStore, modelCatalog))
+                .middleware(new io.agentmanager.framework.guard.ModelOutputLoopGuardMiddleware(
+                    guardConfig != null ? guardConfig.effectiveLoop() : null,
+                    meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null))
                 .middleware(new PresetAnswerMiddleware())
                 // OTel 链路追踪（SDK 内置，创建 span，order=1 默认值）
                 .middleware(new io.agentscope.core.tracing.OtelTracingMiddleware())
@@ -287,7 +296,14 @@ public class HarnessAgentFactory {
                 // 永远查不到（issue #44）
                 .middleware(new LlmLoggingMiddleware(llmLogger, sessionKeyResolver))
                 // ToolUseBlock 完整性校验（vLLM/Qwen3 流式输出畸形 tool call 防御）
+                .middleware(new io.agentmanager.framework.guard.MissingToolCallGuardMiddleware(
+                    guardConfig != null ? guardConfig.effectiveMissingTool() : null,
+                    missingToolJudgeClient,
+                    meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null))
                 .middleware(new ToolCallValidationMiddleware())
+                .middleware(new io.agentmanager.framework.guard.ToolCallLoopGuardMiddleware(
+                    guardConfig != null ? guardConfig.effectiveLoop() : null,
+                    meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null))
                 .middleware(new StageProgressMiddleware(stageProgressConfig == null || stageProgressConfig.enabled()))
                 // 会话级工具过滤（本轮 tools 声明，session-tool-list-design §4）：作用域限
                 // MCP+自定义，内置恒保留（内置启停走包级 deniedTools/tools.json）。
