@@ -8,72 +8,10 @@ import { memo, useState } from "react";
 import Markdown from "./Markdown";
 import type { ChatMsg } from "./types";
 import StageTimeline from "./StageTimeline";
-import { isSafeFileDownloadUrl, isSafeInlineImageUrl, toolStatus } from "@/lib/assistant-events";
-import { IconAlert, IconCheck, IconChevronDown, IconDownload, IconFileText, IconImage, IconLoader, IconMinus, IconShieldCheck, IconSparkles, IconX } from "./icons";
-
-
-// 工具步骤按运行时真实状态渲染：执行中/等待确认/成功/失败/被拒/中断；
-// 历史回放从 AgentState 取真实状态与结果输出（DB 权威来源），无状态时中性显示
-const STEP_TONE: Record<string, string> = {
-  running: "border-blue-200/80 bg-blue-50/70 text-gray-700 shadow-blue-100/60",
-  awaiting: "border-amber-200/80 bg-amber-50/70 text-gray-700 shadow-amber-100/60",
-  success: "border-gray-200/80 bg-white text-gray-600 shadow-gray-100/60",
-  error: "border-red-200/80 bg-red-50/60 text-gray-700 shadow-red-100/50",
-  denied: "border-amber-200/80 bg-amber-50/60 text-gray-700 shadow-amber-100/50",
-  interrupted: "border-amber-200/80 bg-amber-50/60 text-gray-700 shadow-amber-100/50",
-  unknown: "border-gray-200/70 bg-gray-50/70 text-gray-500 shadow-gray-100/50",
-};
-
-const STEP_LABEL: Record<string, string> = {
-  running: "执行中…", awaiting: "待确认", error: "执行失败", denied: "已被拒绝",
-  interrupted: "已中断", unknown: "无执行状态",
-};
-
-function ToolStep({ msg }: { msg: ChatMsg }) {
-  const status = toolStatus(msg);
-  const hasOutput = !!msg.output;
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="pl-10" data-testid="tool-step" data-status={status}>
-      <button type="button" disabled={!hasOutput} onClick={() => hasOutput && setOpen((v) => !v)}
-        aria-expanded={hasOutput ? open : undefined}
-        className={`inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1.5 text-xs shadow-sm ${STEP_TONE[status]} ${hasOutput ? "cursor-pointer transition hover:shadow" : "cursor-default"}`}>
-        {status === "running" ? (
-          <IconLoader className="size-3.5 shrink-0 animate-spin text-blue-500" />
-        ) : status === "awaiting" ? (
-          <IconShieldCheck className="size-3.5 shrink-0 text-amber-500" />
-        ) : status === "success" ? (
-          <IconCheck className="size-3.5 shrink-0 text-emerald-500" />
-        ) : status === "error" ? (
-          <IconX className="size-3.5 shrink-0 text-red-500" />
-        ) : status === "denied" || status === "interrupted" ? (
-          <IconAlert className="size-3.5 shrink-0 text-amber-500" />
-        ) : (
-          <IconMinus className="size-3.5 shrink-0 text-gray-400" />
-        )}
-        <span className={`truncate font-mono ${status === "running" ? "shimmer-text" : ""}`}>{msg.content}</span>
-        {STEP_LABEL[status] && (
-          <span className={`shrink-0 text-[11px] ${
-            status === "running" ? "text-blue-500/80"
-              : status === "error" ? "text-red-600"
-                : status === "unknown" ? "text-gray-400"
-                  : "text-amber-600"}`}>{STEP_LABEL[status]}</span>
-        )}
-        {hasOutput && <IconChevronDown className={`size-3 shrink-0 text-gray-400 transition-transform ${open ? "rotate-180" : ""}`} />}
-      </button>
-      {hasOutput && open && (
-        <div className="mt-1.5 max-w-2xl rounded-lg border border-gray-200 bg-gray-50/80 p-2.5">
-          <pre className="chat-scroll max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-gray-700">{msg.output}</pre>
-          {msg.output_truncated && (
-            <p className="mt-1.5 border-t border-gray-200 pt-1 text-[11px] text-gray-400">
-              内容已截断（完整 {msg.output_full_length?.toLocaleString() ?? "?"} 字符，可通过 AGENT_HISTORY_TOOL_OUTPUT_MAX_CHARS 调整上限）
-            </p>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
+import ToolStep from "./ToolStep";
+import { isSafeFileDownloadUrl, isSafeInlineImageUrl } from "@/lib/assistant-events";
+import { sameToolsList } from "@/lib/stage-progress";
+import { IconAlert, IconChevronDown, IconDownload, IconFileText, IconImage, IconSparkles } from "./icons";
 
 // 系统横幅：⚠️ 开头按警示渲染，其余为中性提示
 function SystemBanner({ content }: { content: string }) {
@@ -235,4 +173,8 @@ function MessageItem({ msg, agentBase = "/agent/release-agent", tools = [] }: { 
   );
 }
 
-export default memo(MessageItem);
+export default memo(MessageItem, (prev, next) =>
+  prev.msg === next.msg &&
+  prev.agentBase === next.agentBase &&
+  sameToolsList(prev.tools, next.tools),
+);

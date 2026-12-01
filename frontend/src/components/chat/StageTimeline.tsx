@@ -1,9 +1,9 @@
 "use client";
 import { useEffect, useState } from "react";
 import { resolveTimelineHeadline } from "@/lib/stage-progress";
-import { toolStatus } from "@/lib/assistant-events";
 import type { ChatMsg } from "./types";
-import { IconAlert, IconCheck, IconChevronDown, IconLoader, IconMinus, IconShieldCheck, IconX } from "./icons";
+import { IconChevronDown } from "./icons";
+import ToolStep from "./ToolStep";
 
 interface StageTimelineProps {
   stages: string[];
@@ -79,34 +79,9 @@ export default function StageTimeline({ stages, turnSummary, running, hasContent
               </button>
               {showTools && (
                 <div className="mt-2 space-y-1.5">
-                  {tools.map((t, i) => {
-                    const status = toolStatus(t);
-                    return (
-                      <div key={t.toolCallId ?? i} data-testid="tool-step" data-status={status} className="text-xs text-gray-500">
-                        <div className="inline-flex items-center gap-1.5 font-mono">
-                          {status === "running" ? (
-                            <IconLoader className="size-3 shrink-0 animate-spin text-blue-500" />
-                          ) : status === "awaiting" ? (
-                            <IconShieldCheck className="size-3 shrink-0 text-amber-500" />
-                          ) : status === "success" ? (
-                            <IconCheck className="size-3 shrink-0 text-emerald-500" />
-                          ) : status === "error" ? (
-                            <IconX className="size-3 shrink-0 text-red-500" />
-                          ) : status === "denied" || status === "interrupted" ? (
-                            <IconAlert className="size-3 shrink-0 text-amber-500" />
-                          ) : (
-                            <IconMinus className="size-3 shrink-0 text-gray-400" />
-                          )}
-                          <span className="truncate">{t.content}</span>
-                        </div>
-                        {t.output && (
-                          <pre className="chat-scroll mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-gray-50 p-2 font-mono text-[11px] text-gray-600">
-                            {t.output}
-                          </pre>
-                        )}
-                      </div>
-                    );
-                  })}
+                  {tools.map((t, i) => (
+                    <ToolStep key={t.toolCallId ?? i} msg={t} compact />
+                  ))}
                 </div>
               )}
             </div>
