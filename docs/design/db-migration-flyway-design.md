@@ -171,3 +171,10 @@ WHERE state_key = 'agent_state' AND NOT JSON_VALID(state_data);
 ```
 
 有结果则先人工修复/清理该批行再升级（非法 JSON 行对读路径本就不可解析——`StateDataParser` 读失败 fail-soft 放行，清理不损失任何"可读"数据）。后续新增迁移凡涉 JSON 守卫，按 §8.2 形态书写，禁止守卫与提取同层裸配。
+
+## 9. 时区统一（#899 / #908）不做 Flyway 自动回填的决策记录
+
+- **背景**：#899 起应用会话强制 `SET time_zone = '+00:00'`、`connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true`，展示侧统一按 `Asia/Shanghai` 格式化。MySQL `DATETIME` 列不携带时区元信息，运行时无法从表内容可靠反推历史行是按 UTC 还是 `+08:00` 墙钟写入。
+- **决策**：不新增自动 `-8h` 的 Flyway 数据迁移文件。若盲目回填，原本已是 UTC 的实例（含 kind 内置 `oaf-mysql`）所有时间戳都会被错误前移 8 小时。
+- **替代方案**：由运维在升级前运行预检 SQL `SELECT @@global.time_zone, @@system_time_zone, TIMESTAMPDIFF(HOUR, UTC_TIMESTAMP(), NOW());` 并结合旧运行时的 `TZ` / `-Duser.timezone` / JDBC `serverTimezone` 人工判定；确认为 `+08:00` 落库的外部实例在停写窗口备份后执行手工脚本 `docs/migrations/timezone-plus8-to-utc.sql`（升级步骤见 `docs/deployment.md` §三）。
+- **特例说明**：`tool_audit_log.created_at` 为全应用唯一经 Java `setTimestamp` 写入的时间列，在变更前默认 `serverTimezone=UTC` 下即使 MySQL 服务器时区为 `+08:00` 也已按 UTC 墙钟落库，因此脚本内默认注释，仅当旧 DSN 显式使用非 UTC `serverTimezone` 时执行；短 TTL 瞬态表（`turn_lease` / `turn_intent` / `turn_stop`）刻意跳过。

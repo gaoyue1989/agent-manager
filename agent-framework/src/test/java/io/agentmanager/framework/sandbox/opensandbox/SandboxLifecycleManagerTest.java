@@ -752,4 +752,17 @@ class SandboxLifecycleManagerTest {
         ));
         assertTrue(ex.getMessage().contains("owner mismatch"));
     }
+
+    @Test
+    void acquireLazyDeletesExpiredMismatchedBinding909() throws Exception {
+        var expiredRow = new SandboxBindingStore.BindingRow(1L, "sid-stale", "sid-stale", "sbx-old",
+            "2020-01-01T00:00:00Z", "2020-01-01T00:00:00Z", false);
+        when(store.findBySessionId("sid-stale")).thenReturn(Optional.of(expiredRow));
+        when(store.occupyQuota("real-user", "sid-stale", 5))
+            .thenReturn(new SandboxBindingStore.OccupyResult(SandboxBindingStore.OccupyStatus.OCCUPIED, "pending:1"));
+        var newlyCreated = created("sbx-new");
+        var res = manager.acquire("sid-stale", "real-user", connector, () -> newlyCreated, reuseWrapper);
+        org.junit.jupiter.api.Assertions.assertSame(newlyCreated.sandbox(), res);
+        verify(store).lazyDeleteOwned("sbx-old", "sid-stale");
+    }
 }

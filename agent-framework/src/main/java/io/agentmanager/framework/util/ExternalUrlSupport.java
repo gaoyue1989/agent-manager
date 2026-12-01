@@ -47,6 +47,12 @@ public final class ExternalUrlSupport {
         if (prefix == null || !prefix.startsWith("/") || prefix.startsWith("//")) {
             return null;
         }
+        for (int i = 0; i < prefix.length(); i++) {
+            char c = prefix.charAt(i);
+            if (c == '\\' || c <= 0x20 || c == 0x7F || Character.isWhitespace(c)) {
+                return null;
+            }
+        }
         return prefix;
     }
 

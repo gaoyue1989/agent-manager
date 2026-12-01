@@ -193,13 +193,25 @@ public class VikingSessionCommitStateStore implements AgentStateStore {
                 ids.clear(); // 容量护栏：长会话超限清空后重放 append（提取器按内容合并，可接受）
             }
             List<PendingAppend> batch = null;
+            boolean turnStageEnabled = stageProgressEnabled;
             for (var msg : context) {
-                if (msg == null || msg.getId() == null || msg.getId().isBlank() || !ids.add(msg.getId())) {
+                if (msg == null || msg.getId() == null || msg.getId().isBlank()) {
                     continue;
                 }
                 var role = msg.getRole() != null ? msg.getRole().name().toLowerCase() : "user";
+                if ("user".equals(role)) {
+                    var meta = msg.getMetadata();
+                    if (meta == null || (!Boolean.TRUE.equals(meta.get("agentscope_synthetic"))
+                            && !meta.containsKey("agentscope_confirm_results"))) {
+                        turnStageEnabled = stageProgressEnabled
+                            || (meta != null && Boolean.TRUE.equals(meta.get(StageProgressMiddleware.METADATA_STAGE_PROGRESS_KEY)));
+                    }
+                }
+                if (!ids.add(msg.getId())) {
+                    continue;
+                }
                 var text = msg.getTextContent();
-                if (stageProgressEnabled && "assistant".equals(role) && text != null) {
+                if (turnStageEnabled && "assistant".equals(role) && text != null) {
                     text = StageProgressParser.parse(text).cleanText();
                 }
                 if (text == null || text.isBlank()) {

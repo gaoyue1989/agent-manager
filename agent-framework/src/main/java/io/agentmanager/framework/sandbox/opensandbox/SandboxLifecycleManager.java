@@ -188,37 +188,51 @@ public class SandboxLifecycleManager {
             }
             if (existing != null) {
                 if (existing.userKey() != null && !existing.userKey().equals(userKey)) {
-                    log.warn("[sandbox-lifecycle] cross-user sandbox binding reuse blocked (sid={}, owner={}, requester={})",
-                        sessionId, existing.userKey(), userKey);
-                    throw new SandboxException(SandboxErrorCode.WORKSPACE_START_ERROR, "acquire",
-                        "sandbox binding owner mismatch (sid=" + sessionId + ")", null);
-                }
-                // 的乐观校验能感知本会话「在途复用」——只写 updated_at（终审 R2）
-                boolean touched = bindingStore.touchOnReuse(existing.id(), sessionId);
-                if (touched) {
-                    var probe = connector.probe(existing.sandboxId());
-                    if (probe.state() == SandboxLifecycleManager.ProbeResult.ProbeState.ALIVE) {
-                        registry.acquireRef(existing.sandboxId(), sessionId, ttlSeconds(),
-                            renewer(probe.handle()));
-                        emit("acquire_reuse", existing.sandboxId(), "sid=" + sessionId);
-                        return reuseWrapper.wrap(probe.handle(), existing.sandboxId());
+                    boolean stale = isBindingExpired(existing.expiresAt());
+                    if (!stale) {
+                        var probe = connector.probe(existing.sandboxId());
+                        stale = probe != null && probe.state() == SandboxLifecycleManager.ProbeResult.ProbeState.DEAD;
                     }
-                    if (probe.state() == SandboxLifecycleManager.ProbeResult.ProbeState.DEAD) {
-                        // probe 明确 404/410 → 本会话行懒剔除 + 计数递减 → 走 ② 重建（§4.4 到期重建语义）
-                        log.info("[sandbox-lifecycle] binding sandbox dead, lazy delete + rebuild (sid={}, sandbox={})",
-                            sessionId, existing.sandboxId());
+                    if (stale) {
+                        log.info("[sandbox-lifecycle] stale mismatched binding lazy deleted (sid={}, owner={}, requester={}, sandbox={})",
+                            sessionId, existing.userKey(), userKey, existing.sandboxId());
                         bindingStore.lazyDeleteOwned(existing.sandboxId(), sessionId);
-                        emit("lazy_delete", existing.sandboxId(), "sid=" + sessionId + " reason=probe_404");
+                        emit("lazy_delete", existing.sandboxId(), "sid=" + sessionId + " reason=stale_owner_mismatch");
                     } else {
-                        // 不可判定（网络异常）→ 保守视为活不删，但本尝试无法复用 → 报错（下轮重试）
-                        throw new SandboxException(SandboxErrorCode.WORKSPACE_START_ERROR, "probe",
-                            "sandbox probe unavailable (sid=" + sessionId + ", sandbox="
-                                + existing.sandboxId() + ")", null);
+                        log.warn("[sandbox-lifecycle] cross-user sandbox binding reuse blocked (sid={}, owner={}, requester={})",
+                            sessionId, existing.userKey(), userKey);
+                        throw new SandboxException(SandboxErrorCode.WORKSPACE_START_ERROR, "acquire",
+                            "sandbox binding owner mismatch (sid=" + sessionId + ")", null);
                     }
                 } else {
-                    // affected=0：绑定已被他副本改绑或懒剔除 → 放弃复用（不 connect），视同 miss 走 ②
-                    log.info("[sandbox-lifecycle] touch lost race, treat as miss (sid={})", sessionId);
-                    emit("touch_lost", existing.sandboxId(), "sid=" + sessionId);
+                    // touch 先行（终审 d2）：在 probe/connect 之前占住 updated_at，使他副本 ⑤c
+                    // 的乐观校验能感知本会话「在途复用」——只写 updated_at（终审 R2）
+                    boolean touched = bindingStore.touchOnReuse(existing.id(), sessionId);
+                    if (touched) {
+                        var probe = connector.probe(existing.sandboxId());
+                        if (probe.state() == SandboxLifecycleManager.ProbeResult.ProbeState.ALIVE) {
+                            registry.acquireRef(existing.sandboxId(), sessionId, ttlSeconds(),
+                                renewer(probe.handle()));
+                            emit("acquire_reuse", existing.sandboxId(), "sid=" + sessionId);
+                            return reuseWrapper.wrap(probe.handle(), existing.sandboxId());
+                        }
+                        if (probe.state() == SandboxLifecycleManager.ProbeResult.ProbeState.DEAD) {
+                            // probe 明确 404/410 → 本会话行懒剔除 + 计数递减 → 走 ② 重建（§4.4 到期重建语义）
+                            log.info("[sandbox-lifecycle] binding sandbox dead, lazy delete + rebuild (sid={}, sandbox={})",
+                                sessionId, existing.sandboxId());
+                            bindingStore.lazyDeleteOwned(existing.sandboxId(), sessionId);
+                            emit("lazy_delete", existing.sandboxId(), "sid=" + sessionId + " reason=probe_404");
+                        } else {
+                            // 不可判定（网络异常）→ 保守视为活不删，但本尝试无法复用 → 报错（下轮重试）
+                            throw new SandboxException(SandboxErrorCode.WORKSPACE_START_ERROR, "probe",
+                                "sandbox probe unavailable (sid=" + sessionId + ", sandbox="
+                                    + existing.sandboxId() + ")", null);
+                        }
+                    } else {
+                        // affected=0：绑定已被他副本改绑或懒剔除 → 放弃复用（不 connect），视同 miss 走 ②
+                        log.info("[sandbox-lifecycle] touch lost race, treat as miss (sid={})", sessionId);
+                        emit("touch_lost", existing.sandboxId(), "sid=" + sessionId);
+                    }
                 }
             }
 
@@ -710,5 +724,24 @@ public class SandboxLifecycleManager {
 
     public io.agentmanager.framework.config.SandboxLifecycleConfig config() {
         return config;
+    }
+
+    private static boolean isBindingExpired(String expiresAt) {
+        if (expiresAt == null || expiresAt.isBlank()) {
+            return false;
+        }
+        try {
+            return !Instant.parse(expiresAt.trim()).isAfter(Instant.now());
+        } catch (Exception ignored) {
+        }
+        try {
+            var normalized = expiresAt.trim().replace(' ', 'T');
+            if (!normalized.endsWith("Z")) {
+                normalized = normalized + "Z";
+            }
+            return !Instant.parse(normalized).isAfter(Instant.now());
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 }
