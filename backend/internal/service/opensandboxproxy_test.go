@@ -1502,3 +1502,28 @@ func TestAdminGetSandboxPoolAttachesConfig(t *testing.T) {
 		t.Fatalf("expected no config field for external pool, got %s", string(rawExt))
 	}
 }
+
+func TestAdminGetSandboxPoolNullPayloadReturnsError(t *testing.T) {
+	core, _, h, done := newProxyCore(t, nil)
+	defer done()
+	h.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`null`))
+	})
+
+	if err := core.DB.Create(&store.SandboxPoolConfigEntity{
+		Name:  "null-pool",
+		Image: "opensandbox/code-interpreter:v1.1.0",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := core.AdminGetSandboxPool("null-pool")
+	var upErr *SandboxUpstreamError
+	if !errors.As(err, &upErr) {
+		t.Fatalf("expected *SandboxUpstreamError, got %v", err)
+	}
+	if upErr.Status != http.StatusBadGateway {
+		t.Fatalf("expected 502 status, got %d", upErr.Status)
+	}
+}

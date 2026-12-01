@@ -118,3 +118,48 @@ func parseSkillFrontmatter(content string) (name, desc string, ok bool) {
 	}
 	return fm.Name, fm.Description, true
 }
+
+func rewriteSkillFrontmatterName(content []byte, targetName string) []byte {
+	raw := string(content)
+	bom := ""
+	if strings.HasPrefix(raw, "\ufeff") {
+		bom = "\ufeff"
+		raw = strings.TrimPrefix(raw, "\ufeff")
+	}
+	if !strings.HasPrefix(raw, "---") {
+		return content
+	}
+	parts := strings.SplitN(raw, "---", 3)
+	if len(parts) < 3 {
+		return content
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(parts[1]), &doc); err != nil || doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+		return content
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return content
+	}
+	updated := false
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == "name" {
+			if root.Content[i+1].Value == targetName {
+				return content
+			}
+			root.Content[i+1].Kind = yaml.ScalarNode
+			root.Content[i+1].Tag = "!!str"
+			root.Content[i+1].Value = targetName
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		return content
+	}
+	out, err := yaml.Marshal(root)
+	if err != nil {
+		return content
+	}
+	return []byte(bom + "---\n" + string(out) + "---" + parts[2])
+}

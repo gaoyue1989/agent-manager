@@ -482,6 +482,9 @@ func (c *Core) AdminGetSandboxPool(name string) (json.RawMessage, error) {
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, fmt.Errorf("parse pool response: %w", err)
 	}
+	if payload == nil {
+		return nil, &SandboxUpstreamError{Status: http.StatusBadGateway, Msg: "upstream returned empty pool payload"}
+	}
 	var row store.SandboxPoolConfigEntity
 	if err := c.DB.Where("name = ?", name).First(&row).Error; err == nil {
 		payload["config"] = sandboxPoolConfigView(row)
