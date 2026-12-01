@@ -565,4 +565,13 @@ class UserSkillControllerTest {
         // 不得落到用户技能读取上（那会把 name="content" 当个人技能处理）
         org.mockito.Mockito.verify(service, org.mockito.Mockito.never()).readSkill(any(), any(), any());
     }
+
+    @Test
+    void deleteShouldAllowLegacySkillNamesWithSpacesOrShellChars907() throws Exception {
+        when(service.deleteSkill(USER, "Code Review")).thenReturn(java.util.Optional.of(1));
+        when(service.hasPackageBaseline("Code Review")).thenReturn(false);
+        mvc.perform(delete("/skills/users/Code Review").header(HDR, USER))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.deletedFiles").value(1));
+    }
 }

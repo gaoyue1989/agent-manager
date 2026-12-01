@@ -100,13 +100,15 @@ kubectl -n agent-platform rollout status deployment --timeout=300s
 > 覆盖；控制台前端固定 Asia/Shanghai，不可配。
 > ③ **仅当**实例历史上以 +08:00 写入 DATETIME（agent-framework JVM 默认时区或 MySQL 会话时区曾为
 > Asia/Shanghai，典型为外部 MySQL）时，升级后历史时间戳才会整体显示晚 8 小时。处理：升级前先判定
-> （SELECT @@global.time_zone, @@system_time_zone，并确认旧运行时 TZ / -Duser.timezone），在**停写维护
-> 窗口、备份后**执行 docs/migrations/timezone-plus8-to-utc.sql（-8h）。原本即 UTC 的实例（kind 内置
-> oaf-mysql 即是）**必须跳过**——误跑会把数据改错 8 小时。脚本范围以文件为准：只调整 session_user /
-> session_message / tool_audit_log / confirm_context / agent_state(updated_at) / session_context 的时间列，
-> 并清空 sandbox_binding、sandbox_user.binding_count 归零；turn_intent / turn_lease / turn_stop /
-> remote_task_registry / model_config / agui_interrupt / file_asset / skill_state / ui_context / sandbox_user
-> 的时间列及平台库 oaf_platform 不在脚本内。
+> （`SELECT @@global.time_zone, @@system_time_zone, TIMESTAMPDIFF(HOUR, UTC_TIMESTAMP(), NOW());` 并确认旧运行时 `TZ` / `-Duser.timezone` / 旧 JDBC `serverTimezone`），在**停写维护
+> 窗口、备份后**执行 `docs/migrations/timezone-plus8-to-utc.sql`（-8h）。原本即 UTC 的实例（kind 内置
+> oaf-mysql 即是）**必须跳过**——误跑会把数据改错 8 小时。脚本覆盖全部持久化表的时间列（`session_user` /
+> `session_message` / `confirm_context` / `agent_state` / `session_context` / `file_asset` / `model_config` /
+> `ui_context` / `remote_task_registry` / `skill_state` / `agui_interrupt` / `sandbox_user`），并清空 `sandbox_binding`、
+> `sandbox_user.binding_count` 归零；`tool_audit_log.created_at` 经 Java `setTimestamp` 写入，在默认
+> `serverTimezone=UTC` 下原本即 UTC 墙钟，脚本中默认注释、仅当旧 DSN 使用非 UTC `serverTimezone` 时取消注释；
+> 短 TTL 瞬态表（`turn_intent` / `turn_lease` / `turn_stop`）与平台库 `oaf_platform` 不在脚本内。
+> 不做 Flyway 自动回填的设计决策记录见 `docs/design/db-migration-flyway-design.md`。
 
 ### 控制台拆分按功能 e2e（e2e/console-split/）
 

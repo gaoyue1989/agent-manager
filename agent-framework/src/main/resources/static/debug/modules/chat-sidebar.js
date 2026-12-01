@@ -106,7 +106,7 @@ export function createChatSidebar({ ctx, onSelectThread, onNewThread, onThreadDe
       const hasTitle = Boolean(t.title && t.title.trim());
       const label = hasTitle ? t.title.trim() : shortId(sid);
       const active = sid === activeSid ? ' active' : '';
-      const time = t.updated_at ? String(t.updated_at).substring(5, 16) : '';
+      const time = t.updated_at ? String(t.updated_at).substring(5, 16).replace('T', ' ') : '';
       const subParts = [];
       if (hasTitle) subParts.push(shortId(sid));
       if (t.model) subParts.push(t.model);
