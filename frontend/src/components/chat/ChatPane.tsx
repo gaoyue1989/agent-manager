@@ -8,7 +8,7 @@
 // UI：deer-flow 风格——工具事件渲染为时间线状态步骤、历史回放同构展示、欢迎态 Hero + 错峰建议；
 //     渲染层拆分至 ./components/*（MessageItem/Markdown/PermissionCard/icons/types），本文件只保留状态与流逻辑
 import { formatDateTime } from "@/lib/time";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { appendAssistantImageBlock, appendAssistantTextBlock, buildHistoryAssistantMessage, completeToolCall, createDirectReturnOrderTracker, markAwaitingConfirm, markDeniedWithoutResult, normalizeStoredSessionId, resolveInlineImageUrl, settlePendingToolCalls } from "@/lib/assistant-events";
 import { appendStageStep, groupRenderItems, setTurnSummary } from "@/lib/stage-progress";
 import { classifyConfirmFailure, createConfirmCard, type ConfirmCard, type ConfirmResult } from "@/lib/confirm-card";
@@ -748,6 +748,8 @@ export default function ChatPane({
     setMessages([{ role: "system", content: "已开启新会话。" }]);
   };
 
+  const renderItems = useMemo(() => groupRenderItems(messages), [messages]);
+
   // 欢迎态下除问候语外的系统提示（新会话/上传失败等）仍需展示，避免信息丢失
   const welcomeNotices = messages.filter((m) => m.role === "context" || (m.role === "system" && m.content !== GREETING));
 
@@ -908,7 +910,7 @@ export default function ChatPane({
           <>
             <div ref={listRef} className="chat-scroll relative mt-1 flex-1 overflow-y-auto">
               <div className="mx-auto max-w-3xl space-y-4 px-3 pb-4 pt-3">
-                {groupRenderItems(messages).map(({ key, msg: m, tools }, i) => (
+                {renderItems.map(({ key, msg: m, tools }, i) => (
                   <div key={key} className="animate-fade-in space-y-2">
                     <MessageItem msg={m} agentBase={agentBase} tools={tools} />
                     {m.confirm && (

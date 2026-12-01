@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { appendStageStep, groupRenderItems, resolveTimelineHeadline, setTurnSummary } from "./stage-progress.ts";
+import { appendStageStep, groupRenderItems, resolveTimelineHeadline, sameToolsList, setTurnSummary } from "./stage-progress.ts";
 
 describe("stage-progress", () => {
   it("appends deduplicated stage steps onto last assistant message", () => {
@@ -82,4 +82,18 @@ it("appendStageStep and setTurnSummary skip confirm and quota placeholder bubble
   const afterSum = setTurnSummary(afterStep, "已部署");
   assert.equal(afterSum[1].turnSummary, "已部署");
   assert.equal(afterSum[2].turnSummary, undefined);
+});
+
+it("groupRenderItems reuses empty tools ref and sameToolsList compares element references (#913)", () => {
+  const u1 = { role: "user", content: "hi" };
+  const t1 = { role: "tool", content: "list" };
+  const a1 = { role: "assistant", content: "done", stages: ["step1"] };
+  const u2 = { role: "user", content: "next" };
+  const g1 = groupRenderItems([u1, t1, a1, u2]);
+  const g2 = groupRenderItems([u1, t1, a1, u2, { role: "assistant", content: "streaming" }]);
+  assert.equal(g1[0].tools, g2[0].tools);
+  assert.equal(g1[2].tools, g2[2].tools);
+  assert.equal(sameToolsList(g1[1].tools, g2[1].tools), true);
+  assert.equal(sameToolsList(g1[1].tools, [{ role: "tool", content: "list" }]), false);
+  assert.equal(sameToolsList(undefined, []), true);
 });

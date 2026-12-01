@@ -46,6 +46,18 @@ export function setTurnSummary<T extends StageAwareMsg>(messages: T[], summary: 
   return messages;
 }
 
+const EMPTY_TOOLS: never[] = [];
+
+export function sameToolsList<T>(a?: readonly T[], b?: readonly T[]): boolean {
+  if (a === b) return true;
+  if (!a || !b) return (a?.length ?? 0) === 0 && (b?.length ?? 0) === 0;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!Object.is(a[i], b[i])) return false;
+  }
+  return true;
+}
+
 export function groupRenderItems<T extends StageAwareMsg>(messages: T[]): GroupedRenderItem<T>[] {
   const items: GroupedRenderItem<T>[] = [];
   let pendingTools: T[] = [];
@@ -58,18 +70,18 @@ export function groupRenderItems<T extends StageAwareMsg>(messages: T[]): Groupe
     }
     const stableKey = nonToolIdx++;
     if (m.role === "assistant" && (m.stages?.length || m.turnSummary)) {
-      items.push({ key: stableKey, msg: m, tools: pendingTools });
+      items.push({ key: stableKey, msg: m, tools: pendingTools.length > 0 ? pendingTools : EMPTY_TOOLS });
       pendingTools = [];
       continue;
     }
     for (let j = 0; j < pendingTools.length; j++) {
-      items.push({ key: (stableKey + 1) * 10000 + j, msg: pendingTools[j], tools: [] });
+      items.push({ key: (stableKey + 1) * 10000 + j, msg: pendingTools[j], tools: EMPTY_TOOLS });
     }
     pendingTools = [];
-    items.push({ key: stableKey, msg: m, tools: [] });
+    items.push({ key: stableKey, msg: m, tools: EMPTY_TOOLS });
   }
   for (let j = 0; j < pendingTools.length; j++) {
-    items.push({ key: (nonToolIdx + 1) * 10000 + j, msg: pendingTools[j], tools: [] });
+    items.push({ key: (nonToolIdx + 1) * 10000 + j, msg: pendingTools[j], tools: EMPTY_TOOLS });
   }
   return items;
 }
