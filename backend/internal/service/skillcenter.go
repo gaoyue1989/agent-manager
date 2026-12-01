@@ -208,8 +208,8 @@ func (c *Core) CreateSkillFromMarkdown(workspaceID, userID uint, name, displayNa
 		return nil, fmt.Errorf("%w: description must be 1-1000 chars", ErrInvalidForm)
 	}
 	content = strings.TrimLeft(content, "\ufeff\n ")
-	if content == "" || utf8.RuneCountInString(content) > 256<<10 {
-		return nil, fmt.Errorf("%w: markdown content must be 1-256KB", ErrInvalidForm)
+	if err := validateSkillMarkdownContent(name, content); err != nil {
+		return nil, err
 	}
 	var cnt int64
 	if err := c.DB.Model(&store.Skill{}).Where("workspace_id = ? AND name = ?", workspaceID, name).Count(&cnt).Error; err != nil {
@@ -291,6 +291,9 @@ func (c *Core) CreateSkillFromZip(workspaceID, userID uint, filename string, r i
 	// 归一化为 skills/<name>/<rel>（落 PVC 与生成包复制都依赖该结构）
 	files := map[string][]byte{}
 	for p, data := range rel {
+		if p == "SKILL.md" {
+			data = rewriteSkillFrontmatterName(data, name)
+		}
 		files["skills/"+name+"/"+p] = data
 	}
 	// 合规检查（warnings 宽松；与包上传 registerZipCore 同一实现同一口径）
@@ -598,7 +601,6 @@ type UpdateSkillInput struct {
 	Content     *string   `json:"content"` // Markdown 形态工作区正文
 }
 
-// UpdateSkillDraft 更新 Markdown 工作区草稿（draft 版本不存在则创建）。
 func validateSkillMarkdownContent(skillName, content string) error {
 	if strings.TrimSpace(content) == "" {
 		return fmt.Errorf("%w: content is required", ErrInvalidForm)
@@ -612,6 +614,7 @@ func validateSkillMarkdownContent(skillName, content string) error {
 	return nil
 }
 
+// UpdateSkillDraft 更新 Markdown 工作区草稿（draft 版本不存在则创建）。
 func (c *Core) UpdateSkillDraft(workspaceID, skillID uint, content string) error {
 	s, err := c.GetSkill(skillID)
 	if err != nil || s.WorkspaceID != workspaceID {
@@ -931,6 +934,9 @@ func (c *Core) UploadSkillVersionZip(workspaceID, skillID, versionID uint, filen
 	}
 	files := map[string][]byte{}
 	for fp, data := range rel {
+		if fp == "SKILL.md" {
+			data = rewriteSkillFrontmatterName(data, s.Name)
+		}
 		files["skills/"+s.Name+"/"+fp] = data
 	}
 	paths := make([]string, 0, len(files))
