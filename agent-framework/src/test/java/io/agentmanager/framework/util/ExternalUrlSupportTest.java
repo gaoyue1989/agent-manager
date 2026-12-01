@@ -116,7 +116,7 @@ class ExternalUrlSupportTest {
     @Test
     void safeLocationPrefixShouldRejectProtocolRelativeAndAbsoluteUrl() {
         // //evil.com 浏览器按协议相对解析 → 跨域开放重定向；http:// 绝对地址同理
-        for (var evil : new String[] {"//evil.com", "http://evil.com", "https://evil.com/x"}) {
+        for (var evil : new String[] {"//evil.com", "/\\evil.com", "/\t/evil.com", "/agent/\revil", "http://evil.com", "https://evil.com/x"}) {
             var req = req();
             req.addHeader("X-Forwarded-Prefix", evil);
             assertNull(ExternalUrlSupport.safeLocationPrefix(req), "应拒绝: " + evil);

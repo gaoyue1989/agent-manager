@@ -52,7 +52,7 @@ public class StageProgressMiddleware implements MiddlewareBase {
         boolean turnEnabled = enabled && input.tools() != null && !input.tools().isEmpty()
             && messages != null && isEnabledForTurn(messages);
         if (!turnEnabled) {
-            List<Msg> cleaned = stripHistoricalStageTags(messages);
+            List<Msg> cleaned = stripHistoricalStageTags(messages, enabled);
             if (cleaned != messages) {
                 return next.apply(new ReasoningInput(cleaned, input.tools(), input.options()));
             }
@@ -109,14 +109,23 @@ public class StageProgressMiddleware implements MiddlewareBase {
         return false;
     }
 
-    private static List<Msg> stripHistoricalStageTags(List<Msg> messages) {
+    private static List<Msg> stripHistoricalStageTags(List<Msg> messages, boolean stripAll) {
         if (messages == null || messages.isEmpty()) {
             return messages;
         }
         boolean anyChanged = false;
+        boolean turnStageEnabled = stripAll;
         List<Msg> out = new ArrayList<>(messages.size());
         for (Msg m : messages) {
-            if (m != null && m.getRole() == MsgRole.ASSISTANT && m.getContent() != null) {
+            if (m != null && m.getRole() == MsgRole.USER) {
+                Map<String, Object> meta = m.getMetadata();
+                if (meta == null || (!Boolean.TRUE.equals(meta.get(METADATA_SYNTHETIC)) && !meta.containsKey(METADATA_CONFIRM_RESULTS))) {
+                    turnStageEnabled = stripAll || (meta != null && Boolean.TRUE.equals(meta.get(METADATA_STAGE_PROGRESS_KEY)));
+                }
+                out.add(m);
+                continue;
+            }
+            if (turnStageEnabled && m != null && m.getRole() == MsgRole.ASSISTANT && m.getContent() != null) {
                 boolean msgChanged = false;
                 List<ContentBlock> blocks = new ArrayList<>(m.getContent().size());
                 for (ContentBlock b : m.getContent()) {
