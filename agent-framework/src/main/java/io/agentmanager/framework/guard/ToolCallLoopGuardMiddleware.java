@@ -1,0 +1,276 @@
+package io.agentmanager.framework.guard;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Function;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+
+import io.agentmanager.framework.config.GuardConfig;
+import io.agentscope.core.agent.Agent;
+import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.event.AgentEvent;
+import io.agentscope.core.event.ToolCallEndEvent;
+import io.agentscope.core.event.ToolCallStartEvent;
+import io.agentscope.core.event.ToolResultEndEvent;
+import io.agentscope.core.event.ToolResultStartEvent;
+import io.agentscope.core.event.ToolResultTextDeltaEvent;
+import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolResultState;
+import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.middleware.ActingInput;
+import io.agentscope.core.middleware.MiddlewareBase;
+import io.agentscope.core.state.AgentState;
+import io.agentscope.core.tool.ToolResultMessageBuilder;
+import io.micrometer.core.instrument.MeterRegistry;
+import reactor.core.publisher.Flux;
+
+public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
+
+    private static final Logger log = LoggerFactory.getLogger(ToolCallLoopGuardMiddleware.class);
+    private static final int MAX_HISTORY_SIZE = 12;
+
+    private static final ObjectMapper CANONICAL_MAPPER = new ObjectMapper()
+        .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
+
+    private final GuardConfig.LoopGuardConfig config;
+    private final MeterRegistry meterRegistry;
+
+    public ToolCallLoopGuardMiddleware(GuardConfig.LoopGuardConfig config, MeterRegistry meterRegistry) {
+        this.config = config != null ? config : GuardConfig.LoopGuardConfig.defaults();
+        this.meterRegistry = meterRegistry;
+    }
+
+    @Override
+    public Flux<AgentEvent> onActing(
+        Agent agent,
+        RuntimeContext ctx,
+        ActingInput input,
+        Function<ActingInput, Flux<AgentEvent>> next
+    ) {
+        GuardConfig.GuardMode mode = config.resolvedMode();
+        if (mode == GuardConfig.GuardMode.OFF || input == null || input.toolCalls() == null || input.toolCalls().isEmpty()) {
+            return next.apply(input);
+        }
+
+        TurnToolLoopState turnState = getOrCreateState(ctx);
+        List<ToolUseBlock> allowed = new ArrayList<>(input.toolCalls().size());
+        List<InterceptedCall> intercepted = new ArrayList<>();
+
+        for (ToolUseBlock tub : input.toolCalls()) {
+            String toolName = tub.getName() != null ? tub.getName() : "";
+            String fingerprint = computeFingerprint(toolName, tub);
+            String loopType = turnState.evaluateAndRecord(toolName, fingerprint, config);
+            if (loopType != null) {
+                if (mode == GuardConfig.GuardMode.SHADOW) {
+                    recordMetric(loopType, "shadow_logged");
+                    log.warn("[tool-loop-guard][shadow] loop detected (sid={}, tool={}, type={})",
+                        ctx != null ? ctx.getSessionId() : null, toolName, loopType);
+                    allowed.add(tub);
+                } else {
+                    int interventionCount = turnState.incrementIntervention();
+                    boolean hardStop = interventionCount > config.maxToolLoopInterventions();
+                    recordMetric(loopType, hardStop ? "tool_hard_stopped" : "tool_intercepted");
+                    log.warn("[tool-loop-guard][enforce] intercepting tool call (sid={}, tool={}, type={}, intervention={})",
+                        ctx != null ? ctx.getSessionId() : null, toolName, loopType, interventionCount);
+                    intercepted.add(new InterceptedCall(tub, buildInterventionMessage(toolName, loopType, hardStop)));
+                }
+            } else {
+                allowed.add(tub);
+            }
+        }
+
+        if (intercepted.isEmpty()) {
+            return observeErrors(next.apply(input), turnState);
+        }
+
+        AgentState agentState = RuntimeContext.resolveAgentState(ctx, agent);
+        if (agentState == null) {
+            return observeErrors(next.apply(input), turnState);
+        }
+
+        List<AgentEvent> syntheticEvents = new ArrayList<>(intercepted.size() * 5);
+        for (InterceptedCall ic : intercepted) {
+            emitInterception(agent, agentState, syntheticEvents, ic.tub(), ic.message());
+        }
+
+        if (allowed.isEmpty()) {
+            return Flux.fromIterable(syntheticEvents);
+        }
+        return Flux.concat(
+            Flux.fromIterable(syntheticEvents),
+            observeErrors(next.apply(new ActingInput(allowed)), turnState));
+    }
+
+    private Flux<AgentEvent> observeErrors(Flux<AgentEvent> stream, TurnToolLoopState turnState) {
+        return stream.doOnNext(event -> {
+            if (event instanceof ToolResultEndEvent e) {
+                turnState.recordOutcome(e.getToolCallName(), e.getState() == ToolResultState.ERROR);
+            }
+        });
+    }
+
+    private static TurnToolLoopState getOrCreateState(RuntimeContext ctx) {
+        if (ctx == null) {
+            return new TurnToolLoopState();
+        }
+        TurnToolLoopState existing = ctx.get(TurnToolLoopState.class);
+        if (existing != null) {
+            return existing;
+        }
+        TurnToolLoopState created = new TurnToolLoopState();
+        ctx.put(TurnToolLoopState.class, created);
+        return created;
+    }
+
+    static String computeFingerprint(String toolName, ToolUseBlock tub) {
+        String argsPayload;
+        try {
+            if (tub.getInput() != null && !tub.getInput().isEmpty()) {
+                argsPayload = CANONICAL_MAPPER.writeValueAsString(tub.getInput());
+            } else {
+                argsPayload = tub.getContent() != null ? tub.getContent().trim() : "";
+            }
+        } catch (Exception e) {
+            argsPayload = tub.getContent() != null ? tub.getContent().trim() : "";
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest((toolName + ":" + argsPayload).getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, 12);
+        } catch (Exception e) {
+            return toolName + ":" + argsPayload.hashCode();
+        }
+    }
+
+    private static String buildInterventionMessage(String toolName, String loopType, boolean hardStop) {
+        if (hardStop) {
+            return "[Guard] 工具 " + toolName + " 多次触发死循环拦截（" + loopType
+                + "），已达到本轮最大纠偏次数。请立即停止重试该工具，直接基于已有上下文向用户给出当前结论或说明阻塞原因。";
+        }
+        return "[Guard] 检测到工具 " + toolName + " 陷入重复调用循环（" + loopType
+            + "），本次调用已被拦截。请检查已有结果、更换参数或改用其他工具；若信息已足够或遇到外部阻塞，请直接向用户说明情况并结束本轮。";
+    }
+
+    private static void emitInterception(
+        Agent agent,
+        AgentState state,
+        List<AgentEvent> syntheticEvents,
+        ToolUseBlock tub,
+        String errorMsg
+    ) {
+        String toolId = tub.getId() != null && !tub.getId().isBlank()
+            ? tub.getId()
+            : "guard_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String toolName = tub.getName() != null ? tub.getName() : "_loop_blocked";
+        String replyId = UUID.randomUUID().toString().replace("-", "");
+
+        syntheticEvents.add(new ToolCallStartEvent(replyId, toolId, toolName));
+        syntheticEvents.add(new ToolCallEndEvent(replyId, toolId, toolName));
+        syntheticEvents.add(new ToolResultStartEvent(replyId, toolId, toolName));
+        syntheticEvents.add(new ToolResultTextDeltaEvent(replyId, toolId, toolName, errorMsg));
+        syntheticEvents.add(new ToolResultEndEvent(replyId, toolId, toolName, ToolResultState.ERROR));
+
+        ToolResultBlock errorResult = ToolResultBlock.builder()
+            .id(toolId)
+            .name(toolName)
+            .output(List.of(TextBlock.builder().text(errorMsg).build()))
+            .state(ToolResultState.ERROR)
+            .build();
+
+        Msg errorResultMsg = ToolResultMessageBuilder.buildToolResultMsg(errorResult, tub, agent.getName());
+        state.contextMutable().add(errorResultMsg);
+    }
+
+    private void recordMetric(String type, String action) {
+        if (meterRegistry != null) {
+            meterRegistry.counter("agent.guard.loop", "type", type, "action", action).increment();
+        }
+    }
+
+    private record InterceptedCall(ToolUseBlock tub, String message) {}
+
+    static final class TurnToolLoopState {
+        private final Deque<String> recentFingerprints = new ArrayDeque<>(MAX_HISTORY_SIZE + 1);
+        private final Map<String, Integer> totalFingerprintCounts = new HashMap<>();
+        private final Map<String, Integer> consecutiveErrorCounts = new HashMap<>();
+        private String lastFingerprint;
+        private int consecutiveSameCount;
+        private int interventionCount;
+
+        synchronized String evaluateAndRecord(String toolName, String fingerprint, GuardConfig.LoopGuardConfig cfg) {
+            if (fingerprint.equals(lastFingerprint)) {
+                consecutiveSameCount++;
+            } else {
+                lastFingerprint = fingerprint;
+                consecutiveSameCount = 1;
+            }
+            int total = totalFingerprintCounts.merge(fingerprint, 1, Integer::sum);
+
+            if (recentFingerprints.size() >= MAX_HISTORY_SIZE) {
+                recentFingerprints.pollFirst();
+            }
+            recentFingerprints.addLast(fingerprint);
+
+            if (consecutiveSameCount >= cfg.toolSameArgsConsecutiveLimit()) {
+                return "tool_same_args_consecutive";
+            }
+            if (total >= cfg.toolSameArgsTotalLimit()) {
+                return "tool_same_args_total";
+            }
+            if (consecutiveErrorCounts.getOrDefault(toolName, 0) >= cfg.toolConsecutiveErrorLimit()) {
+                return "tool_error_loop";
+            }
+            if (isPingPongCycle()) {
+                return "tool_ping_pong";
+            }
+            return null;
+        }
+
+        synchronized void recordOutcome(String toolName, boolean isError) {
+            if (toolName == null || toolName.isBlank()) {
+                return;
+            }
+            if (isError) {
+                consecutiveErrorCounts.merge(toolName, 1, Integer::sum);
+            } else {
+                consecutiveErrorCounts.remove(toolName);
+            }
+        }
+
+        synchronized int incrementIntervention() {
+            return ++interventionCount;
+        }
+
+        private boolean isPingPongCycle() {
+            if (recentFingerprints.size() < 6) {
+                return false;
+            }
+            List<String> list = new ArrayList<>(recentFingerprints);
+            int n = list.size();
+            String a = list.get(n - 6);
+            String b = list.get(n - 5);
+            if (a.equals(b)) {
+                return false;
+            }
+            return a.equals(list.get(n - 4))
+                && b.equals(list.get(n - 3))
+                && a.equals(list.get(n - 2))
+                && b.equals(list.get(n - 1));
+        }
+    }
+}
