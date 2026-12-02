@@ -184,7 +184,7 @@ config/                                  # AGENT_CONFIG_DIR（默认 /config）
 | `present_file(file_path, file_content_base64?)` | 工作区产物注册到平台供用户下载（结果由 SSE 层合成 `file_ready` 帧） |
 | `present_url(file_name, url, mime_type?, size?)` | 外部系统产物（http(s) URL，如平台 `create_oaf_zip` 的 download_url）登记为下载卡片；`/files/{id}` 服务端代理回源（前缀白名单 `FILE_EXTERNAL_URL_PREFIXES`） |
 
-注册方式：实现类声明为 Spring Bean，框架自动收集 `tool/` 包下所有 `@Tool` 方法并通过 `AgentScopeConfig.customTools` 注入 Toolkit。
+注册方式：实现类声明为 Spring Bean，框架自动收集 `tool/` 包下所有 `@Tool` 方法并经 `List<CustomTool>` 注入注册到 Toolkit。
 
 OAF 打包工具（`check_oaf_package` / `create_oaf_zip`）已迁至平台 backend 的 platform-publisher MCP（直建包 + 返回 packageId/download_url，发布助手经 `present_url` 交付），见 [../docs/design/oaf-tools-extraction-design.md](../docs/design/oaf-tools-extraction-design.md)。
 

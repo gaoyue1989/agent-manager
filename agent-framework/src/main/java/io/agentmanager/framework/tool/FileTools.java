@@ -421,7 +421,7 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
      * <p>为什么不复用基类方法签名：工具 JSON schema 由 {@code @ToolParam} 注解在注册期
      * 静态生成（Toolkit 反射 getDeclaredMethods），而沙箱开关注定于部署级
      * （{@code SandboxRuntime} 启动时三层裁决、进程内不变）——由
-     * {@code AgentScopeConfig#customTools} 按模式二选一注册。
+     * {@code AgentScopeConfig#fileTools} 按模式二选一注册。
      *
      * <p>移除该参数的原因：base64 回退要求 LLM 在 tool call 参数里复述文件全文
      * （1MB 文件 ≈ 1.37MB base64 文本），必然超过输出 token 上限被截断，解码失败后

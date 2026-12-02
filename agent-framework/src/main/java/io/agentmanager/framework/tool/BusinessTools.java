@@ -11,7 +11,7 @@ import io.agentscope.core.tool.ToolParam;
  * 自定义业务工具示例（阶段三：@Tool 注解注册机制）。
  *
  * <p>注册方式：将实现类声明为 Spring Bean（@Component 或 @Bean），
- * AgentScopeConfig 的 customTools 列表会自动收集并注册到 Toolkit。
+ * 由 {@code List<CustomTool>} 注入自动收集并注册到 Toolkit。
  *
  * <p>每个 @Tool 方法会通过反射自动生成 JSON Schema 暴露给 LLM，
  * 支持 RuntimeContext / AgentState 等框架参数自动注入。
