@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,8 +51,15 @@ public class TurnStopStore {
     public record StopRequest(String sessionId, String replyId) {}
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
 
     public TurnStopStore(DataSource dataSource) {
+        this(dataSource, DbTableNames.unprefixed());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public TurnStopStore(DataSource dataSource, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
     }
 
@@ -66,13 +74,13 @@ public class TurnStopStore {
         }
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement("""
-                 INSERT INTO turn_stop (session_id, reply_id, requested_by, requested_at)
+                 INSERT INTO __TBL_turn_stop__ (session_id, reply_id, requested_by, requested_at)
                  VALUES (?, ?, ?, NOW(3))
                  ON DUPLICATE KEY UPDATE
                      reply_id = VALUES(reply_id),
                      requested_by = VALUES(requested_by),
                      requested_at = VALUES(requested_at)
-                 """)) {
+                 """.replace("__TBL_turn_stop__", tableNames.turnStop()))) {
             ps.setString(1, sessionId);
             ps.setString(2, replyId);
             ps.setString(3, requestedBy);
@@ -97,10 +105,10 @@ public class TurnStopStore {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement("""
                  SELECT reply_id
-                   FROM turn_stop
+                   FROM __TBL_turn_stop__
                   WHERE session_id = ?
                     AND requested_at > DATE_SUB(NOW(3), INTERVAL ? SECOND)
-                 """)) {
+                 """.replace("__TBL_turn_stop__", tableNames.turnStop()))) {
             ps.setString(1, sessionId);
             ps.setLong(2, STALE_WINDOW_SECONDS);
             try (var rs = ps.executeQuery()) {
@@ -120,10 +128,10 @@ public class TurnStopStore {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement("""
                  SELECT session_id, reply_id
-                   FROM turn_stop
+                   FROM __TBL_turn_stop__
                   WHERE requested_at > DATE_SUB(NOW(3), INTERVAL ? SECOND)
                   LIMIT 5000
-                 """)) {
+                 """.replace("__TBL_turn_stop__", tableNames.turnStop()))) {
             ps.setLong(1, STALE_WINDOW_SECONDS);
             try (var rs = ps.executeQuery()) {
                 var rows = new ArrayList<StopRequest>();
@@ -149,7 +157,7 @@ public class TurnStopStore {
         }
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "DELETE FROM turn_stop WHERE session_id = ? AND reply_id = ?")) {
+                 "DELETE FROM " + tableNames.turnStop() + " WHERE session_id = ? AND reply_id = ?")) {
             ps.setString(1, sessionId);
             ps.setString(2, replyId);
             return ps.executeUpdate() == 1;
@@ -164,7 +172,7 @@ public class TurnStopStore {
     public int deleteBefore(Instant cutoff) {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "DELETE FROM turn_stop WHERE requested_at < ?")) {
+                 "DELETE FROM " + tableNames.turnStop() + " WHERE requested_at < ?")) {
             ps.setTimestamp(1, Timestamp.from(cutoff));
             return ps.executeUpdate();
         } catch (Exception e) {

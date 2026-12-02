@@ -235,6 +235,7 @@ public class AgentScopeConfig {
     @Bean
     public io.agentmanager.framework.sandbox.opensandbox.SandboxBindingStore sandboxBindingStore(
         DataSource dataSource,
+        DbTableNames tableNames,
         io.agentmanager.framework.service.SandboxRuntime sandboxRuntime,
         org.springframework.beans.factory.ObjectProvider<SandboxLifecycleConfig> lifecycleConfigProvider
     ) {
@@ -242,7 +243,7 @@ public class AgentScopeConfig {
         if (!sandboxRuntime.enabled() || !lifecycle.enabled()) {
             return null;
         }
-        return new io.agentmanager.framework.sandbox.opensandbox.SandboxBindingStore(dataSource);
+        return new io.agentmanager.framework.sandbox.opensandbox.SandboxBindingStore(dataSource, tableNames);
     }
 
     @Bean
@@ -415,6 +416,28 @@ public class AgentScopeConfig {
         return ds;
     }
 
+    @Bean
+    public DbTableNames dbTableNames(AgentManagerProperties props) {
+        var cp = props != null ? props.checkpoint() : null;
+        return DbTableNames.of(cp != null ? cp.tablePrefix() : "");
+    }
+
+    @Bean
+    public org.springframework.boot.autoconfigure.flyway.FlywayConfigurationCustomizer flywayTablePrefixCustomizer(
+            DbTableNames tableNames) {
+        return configuration -> {
+            configuration.placeholders(java.util.Map.of("table_prefix", tableNames.prefix()));
+            if (tableNames.isPrefixed()) {
+                configuration.table(tableNames.flywaySchemaHistory());
+                configuration.locations("classpath:db/migration-prefixed", "classpath:db/migration-common");
+                configuration.baselineOnMigrate(true);
+                configuration.baselineVersion("0");
+            } else {
+                configuration.locations("classpath:db/migration", "classpath:db/migration-common");
+            }
+        };
+    }
+
     static String ensureUtcJdbcUrl(String jdbcUrl) {
         if (jdbcUrl == null || !jdbcUrl.startsWith("jdbc:mysql:")) {
             return jdbcUrl;
@@ -529,6 +552,8 @@ public class AgentScopeConfig {
     @Bean
     @org.springframework.context.annotation.DependsOn("flywayInitializer")
     public DistributedStore distributedStore(DataSource dataSource, AgentManagerProperties props,
+            DbTableNames tableNames,
+            io.agentmanager.framework.service.SessionUserStore sessionUserStore,
             io.agentmanager.framework.service.SessionMessageStore sessionMessageStore,
             io.agentmanager.framework.config.HistoryConfig historyConfig,
             org.springframework.beans.factory.ObjectProvider<io.agentmanager.framework.service.VikingMemoryClient> vikingClientProvider,
@@ -547,14 +572,14 @@ public class AgentScopeConfig {
         //      input 的 JSON 字符串——修复 HITL 恢复时 ToolValidator 抛 'argument "content" is null'
         io.agentscope.core.state.AgentStateStore agentStateStore =
             new io.agentscope.extensions.mysql.state.MysqlAgentStateStore(
-                dataSource, dbName, "agent_state", true);
+                dataSource, dbName, tableNames.agentState(), true);
         var vikingCfg = vikingCfgProvider.getIfAvailable();
         var vikingClient = vikingClientProvider.getIfAvailable();
         if (vikingSessionCommitEnabled(vikingClient, vikingCfg, harness)) {
             var stageProgressCfg = stageProgressCfgProvider.getIfAvailable();
             agentStateStore = new io.agentmanager.framework.service.VikingSessionCommitStateStore(
                 agentStateStore, vikingClient,
-                new io.agentmanager.framework.service.SessionUserStore(dataSource),
+                sessionUserStore,
                 stageProgressCfg == null || stageProgressCfg.enabled());
         }
         if (historyConfig == null || historyConfig.archiveEnabled()) {
@@ -565,7 +590,7 @@ public class AgentScopeConfig {
             .agentStateStore(new io.agentmanager.framework.sandbox.opensandbox.AskingContentBackfillStateStore(
                 agentStateStore))
             .baseStore(JdbcStore.builder(dataSource)
-                .tableName("agent_fs")
+                .tableName(tableNames.agentFs())
                 .initializeSchema(true)
                 .build())
             .build();
@@ -716,37 +741,40 @@ public class AgentScopeConfig {
 
     @Bean
     public io.agentmanager.framework.service.ConfirmContextStore confirmContextStore(DataSource dataSource,
-            AgentManagerProperties props) {
+            AgentManagerProperties props, DbTableNames tableNames) {
         var cleanup = props.cleanup();
         var ttl = cleanup != null ? cleanup.confirmTtlMinutes() : 30;
         return new io.agentmanager.framework.service.ConfirmContextStore(dataSource,
-            java.time.Duration.ofMinutes(ttl));
+            java.time.Duration.ofMinutes(ttl),
+            tableNames);
     }
 
     @Bean
     public io.agentmanager.framework.service.TurnLeaseStore turnLeaseStore(DataSource dataSource,
-            AgentManagerProperties props) {
+            AgentManagerProperties props, DbTableNames tableNames) {
         var cleanup = props.cleanup();
         var ttl = cleanup != null ? cleanup.turnLeaseTtlSeconds() : 60;
         var renew = cleanup != null ? cleanup.turnLeaseRenewSeconds() : 20;
         return new io.agentmanager.framework.service.TurnLeaseStore(dataSource,
             java.time.Duration.ofSeconds(ttl),
-            java.time.Duration.ofSeconds(renew));
+            java.time.Duration.ofSeconds(renew),
+            tableNames);
     }
 
     @Bean
     public io.agentmanager.framework.service.ToolAuditStore toolAuditStore(DataSource dataSource,
-            AgentManagerProperties props) {
+            AgentManagerProperties props, DbTableNames tableNames) {
         var cleanup = props.cleanup();
         var retention = cleanup != null ? cleanup.auditRetentionDays() : 30;
-        return new io.agentmanager.framework.service.ToolAuditStore(dataSource, retention);
+        return new io.agentmanager.framework.service.ToolAuditStore(dataSource, retention, tableNames);
     }
 
     @Bean
     public io.agentmanager.framework.service.SessionContextStore sessionContextStore(DataSource dataSource,
-            io.agentmanager.framework.config.SessionContextConfig sessionContextConfig) {
+            io.agentmanager.framework.config.SessionContextConfig sessionContextConfig,
+            DbTableNames tableNames) {
         return new io.agentmanager.framework.service.SessionContextStore(dataSource,
-            sessionContextConfig.maxTotalChars());
+            sessionContextConfig.maxTotalChars(), tableNames);
     }
 
     /**

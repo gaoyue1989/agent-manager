@@ -7,6 +7,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,6 +40,13 @@ public class SessionCleanupService {
     private static final Logger log = LoggerFactory.getLogger(SessionCleanupService.class);
 
     private final DataSource dataSource;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DbTableNames tableNames;
+
+    private DbTableNames tableNames() {
+        return tableNames != null ? tableNames : DbTableNames.unprefixed();
+    }
+
     private final SessionManager sessionManager;
     private final TurnLeaseStore turnLeaseStore;
     private final ConfirmContextStore confirmContextStore;
@@ -183,7 +191,7 @@ public class SessionCleanupService {
             // user 配额；session 化后未绑定行也不注入——统一按保留期回收（与 injected 同口径）
             try (var conn = dataSource.getConnection();
                  var ps = conn.prepareStatement(
-                     "SELECT id, storage_key FROM file_asset WHERE origin = 'upload' "
+                     "SELECT id, storage_key FROM " + tableNames().fileAsset() + " WHERE origin = 'upload' "
                          + "AND created_at < ?")) {
                 ps.setTimestamp(1, java.sql.Timestamp.valueOf(cutoff));
                 try (var rs = ps.executeQuery()) {
@@ -198,7 +206,7 @@ public class SessionCleanupService {
                 var storageKey = parts.length > 1 ? parts[1] : null;
                 // 先删行
                 try (var conn = dataSource.getConnection();
-                     var ps = conn.prepareStatement("DELETE FROM file_asset WHERE id = ?")) {
+                     var ps = conn.prepareStatement("DELETE FROM " + tableNames().fileAsset() + " WHERE id = ?")) {
                     ps.setString(1, id);
                     ps.executeUpdate();
                 }
@@ -284,7 +292,7 @@ public class SessionCleanupService {
         if (!CLEANUP_TABLES.contains(table)) {
             throw new IllegalArgumentException("Table not in cleanup whitelist: " + table);
         }
-        String sql = "DELETE FROM " + table + " WHERE updated_at < ?";
+        String sql = "DELETE FROM " + tableNames().resolve(table) + " WHERE updated_at < ?";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setTimestamp(1, java.sql.Timestamp.from(cutoff));

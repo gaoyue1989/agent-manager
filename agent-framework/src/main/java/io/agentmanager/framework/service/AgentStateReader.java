@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,8 +30,15 @@ public class AgentStateReader {
     private static final Logger log = LoggerFactory.getLogger(AgentStateReader.class);
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
 
     public AgentStateReader(DataSource dataSource) {
+        this(dataSource, DbTableNames.unprefixed());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AgentStateReader(DataSource dataSource, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
     }
 
@@ -47,7 +55,7 @@ public class AgentStateReader {
         }
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "SELECT state_data FROM agent_state "
+                 "SELECT state_data FROM " + tableNames.agentState() + " "
                      + "WHERE (session_id = ? "
                      +   "OR session_id LIKE CONCAT(?, ':%') ESCAPE '!' "
                      +   "OR session_id LIKE CONCAT(?, '!_!_%') ESCAPE '!' "

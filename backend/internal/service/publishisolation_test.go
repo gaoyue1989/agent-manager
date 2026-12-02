@@ -234,3 +234,87 @@ func envJSONField(t *testing.T, raw, key string) string {
 	}
 	return env[key]
 }
+
+
+func TestDBTablePrefixFor(t *testing.T) {
+	if got := dbTablePrefixFor("oaf-demo-agent"); got != "oaf_demo_agent_" {
+		t.Fatalf("unexpected prefix: %q", got)
+	}
+	if got := dbTablePrefixFor("---"); got != "a_" {
+		t.Fatalf("unexpected fallback prefix: %q", got)
+	}
+	if got := dbTablePrefixFor("123-agent"); got != "a_123_agent_" {
+		t.Fatalf("expected leading letter prefix: %q", got)
+	}
+	longName := "oaf-very-long-service-name-exceeding-forty-characters-total-length"
+	gotLong := dbTablePrefixFor(longName)
+	if len(gotLong) > maxDBTablePrefixLen {
+		t.Fatalf("prefix too long (%d): %q", len(gotLong), gotLong)
+	}
+	if !strings.HasSuffix(gotLong, "_") {
+		t.Fatalf("prefix missing trailing underscore: %q", gotLong)
+	}
+	if gotLong != dbTablePrefixFor(longName) {
+		t.Fatalf("prefix not deterministic")
+	}
+}
+
+func TestApplyIsolationEnvTablePrefixMode(t *testing.T) {
+	t.Setenv(isolationDBModeEnvKey, isolationDBModeTablePrefix)
+	c, _, _ := newTestCore(t)
+	if err := c.DB.Create(&store.PlatformConfigEntity{
+		EnvKey: "CHECKPOINT_JDBC_URL",
+		Value:  "jdbc:mysql://oaf-mysql:3306/oaf_checkpoint",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	plain := map[string]string{}
+	secret := map[string]string{}
+	c.applyIsolationEnv("oaf-demo", plain, secret)
+	if plain["CHECKPOINT_JDBC_URL"] != "jdbc:mysql://oaf-mysql:3306/oaf_checkpoint" {
+		t.Fatalf("shared db url should not be rewritten in table_prefix mode: %q", plain["CHECKPOINT_JDBC_URL"])
+	}
+	if plain["AGENT_DB_TABLE_PREFIX"] != "oaf_demo_" {
+		t.Fatalf("expected derived table prefix oaf_demo_, got %q", plain["AGENT_DB_TABLE_PREFIX"])
+	}
+}
+
+func TestApplyIsolationEnvExplicitTablePrefixSkipsDBDerivation(t *testing.T) {
+	c, _, _ := newTestCore(t)
+	if err := c.DB.Create(&store.PlatformConfigEntity{
+		EnvKey: "CHECKPOINT_JDBC_URL",
+		Value:  "jdbc:mysql://oaf-mysql:3306/oaf_checkpoint",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	plain := map[string]string{
+		"CHECKPOINT_JDBC_URL":   "jdbc:mysql://oaf-mysql:3306/oaf_checkpoint",
+		"AGENT_DB_TABLE_PREFIX": "custom_agent_",
+	}
+	secret := map[string]string{}
+	c.applyIsolationEnv("oaf-demo", plain, secret)
+	if plain["CHECKPOINT_JDBC_URL"] != "jdbc:mysql://oaf-mysql:3306/oaf_checkpoint" {
+		t.Fatalf("explicit table prefix should preserve shared jdbc url, got %q", plain["CHECKPOINT_JDBC_URL"])
+	}
+	if plain["AGENT_DB_TABLE_PREFIX"] != "custom_agent_" {
+		t.Fatalf("explicit table prefix modified: %q", plain["AGENT_DB_TABLE_PREFIX"])
+	}
+}
+
+func TestApplyIsolationEnvExplicitTablePrefixFillsDefaultURL(t *testing.T) {
+	c, _, _ := newTestCore(t)
+	if err := c.DB.Create(&store.PlatformConfigEntity{
+		EnvKey: "CHECKPOINT_JDBC_URL",
+		Value:  "jdbc:mysql://oaf-mysql:3306/oaf_checkpoint",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	plain := map[string]string{
+		"AGENT_DB_TABLE_PREFIX": "custom_agent_",
+	}
+	secret := map[string]string{}
+	c.applyIsolationEnv("oaf-demo", plain, secret)
+	if plain["CHECKPOINT_JDBC_URL"] != "jdbc:mysql://oaf-mysql:3306/oaf_checkpoint" {
+		t.Fatalf("expected default shared jdbc url to be filled, got %q", plain["CHECKPOINT_JDBC_URL"])
+	}
+}

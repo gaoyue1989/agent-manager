@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -73,12 +74,23 @@ public class UserSkillService {
     private final WorkspaceReader workspaceReader;
     private final SkillManageService skillManageService;
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
     private final String agentName;
 
     public UserSkillService(WorkspaceReader workspaceReader,
                             SkillManageService skillManageService,
                             DataSource dataSource,
                             OafConfig oafConfig) {
+        this(workspaceReader, skillManageService, dataSource, oafConfig, DbTableNames.unprefixed());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public UserSkillService(WorkspaceReader workspaceReader,
+                            SkillManageService skillManageService,
+                            DataSource dataSource,
+                            OafConfig oafConfig,
+                            @org.springframework.beans.factory.annotation.Autowired(required = false) DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.workspaceReader = workspaceReader;
         this.skillManageService = skillManageService;
         this.dataSource = dataSource;
@@ -283,8 +295,8 @@ public class UserSkillService {
         }
         // namespace_path 前缀：agents<US>{agent}<US>users<US>（LIKE 通配符已转义）
         var prefix = "agents\u001F" + escapeLike(agentName) + "\u001Fusers\u001F";
-        var sql = "SELECT f.namespace_path, f.item_key, f.updated_at FROM agent_fs f "
-            + "JOIN (SELECT namespace_path FROM agent_fs WHERE namespace_path LIKE ? ESCAPE '\\\\' "
+        var sql = "SELECT f.namespace_path, f.item_key, f.updated_at FROM " + tableNames.agentFs() + " f "
+            + "JOIN (SELECT namespace_path FROM " + tableNames.agentFs() + " WHERE namespace_path LIKE ? ESCAPE '\\\\' "
             + "GROUP BY namespace_path ORDER BY namespace_path LIMIT ?) u "
             + "ON u.namespace_path = f.namespace_path "
             + "ORDER BY f.namespace_path, f.item_key LIMIT ?";
@@ -434,7 +446,7 @@ public class UserSkillService {
         }
         var safeUser = io.agentmanager.framework.util.PathSafe.sanitize(userId);
         var namespace = "agents\u001F" + agentName + "\u001Fusers\u001F" + safeUser + "\u001Fskills";
-        var sql = "SELECT item_key, updated_at FROM agent_fs WHERE namespace_path = ?";
+        var sql = "SELECT item_key, updated_at FROM " + tableNames.agentFs() + " WHERE namespace_path = ?";
         var maxAt = new LinkedHashMap<String, Long>();
         try (Connection conn = dataSource.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {

@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,8 +41,15 @@ public class RemoteTaskRegistryStore {
     public static final String STATUS_GIVEN_UP = "GIVEN_UP";
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
 
     public RemoteTaskRegistryStore(DataSource dataSource) {
+        this(dataSource, DbTableNames.unprefixed());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public RemoteTaskRegistryStore(DataSource dataSource, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
     }
 
@@ -58,10 +66,10 @@ public class RemoteTaskRegistryStore {
     public void register(String sessionId, String taskId, String service, String endpoint) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 INSERT IGNORE INTO remote_task_registry
+                 INSERT IGNORE INTO __TBL_remote_task_registry__
                    (session_id, task_id, service, endpoint, status, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?, NOW(3), NOW(3))
-                 """)) {
+                 """.replace("__TBL_remote_task_registry__", tableNames.remoteTaskRegistry()))) {
             stmt.setString(1, sessionId);
             stmt.setString(2, taskId);
             stmt.setString(3, service);
@@ -83,11 +91,11 @@ public class RemoteTaskRegistryStore {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
                  SELECT session_id, task_id, service, endpoint, status
-                 FROM remote_task_registry
+                 FROM __TBL_remote_task_registry__
                  WHERE status = ?
                  ORDER BY created_at ASC
                  LIMIT ?
-                 """)) {
+                 """.replace("__TBL_remote_task_registry__", tableNames.remoteTaskRegistry()))) {
             stmt.setString(1, STATUS_IN_FLIGHT);
             stmt.setInt(2, limit);
             var rs = stmt.executeQuery();
@@ -131,9 +139,9 @@ public class RemoteTaskRegistryStore {
         int affected;
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 UPDATE remote_task_registry SET status = ?, updated_at = NOW(3)
+                 UPDATE __TBL_remote_task_registry__ SET status = ?, updated_at = NOW(3)
                  WHERE session_id = ? AND task_id = ? AND status = ?
-                 """)) {
+                 """.replace("__TBL_remote_task_registry__", tableNames.remoteTaskRegistry()))) {
             stmt.setString(1, STATUS_TERMINAL);
             stmt.setString(2, sessionId);
             stmt.setString(3, taskId);
@@ -150,7 +158,7 @@ public class RemoteTaskRegistryStore {
         // affected=0：行不存在（未登记路径，降级进程内守卫）或已收口（幂等跳过）——复查区分
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "SELECT 1 FROM remote_task_registry WHERE session_id = ? AND task_id = ?")) {
+                 "SELECT 1 FROM " + tableNames.remoteTaskRegistry() + " WHERE session_id = ? AND task_id = ?")) {
             stmt.setString(1, sessionId);
             stmt.setString(2, taskId);
             return stmt.executeQuery().next() ? WakeClaim.CONTENTED : WakeClaim.ABSENT;
@@ -165,9 +173,9 @@ public class RemoteTaskRegistryStore {
     public void markTerminal(String sessionId, String taskId, boolean givenUp) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 UPDATE remote_task_registry SET status = ?, updated_at = NOW(3)
+                 UPDATE __TBL_remote_task_registry__ SET status = ?, updated_at = NOW(3)
                  WHERE session_id = ? AND task_id = ? AND status = ?
-                 """)) {
+                 """.replace("__TBL_remote_task_registry__", tableNames.remoteTaskRegistry()))) {
             stmt.setString(1, givenUp ? STATUS_GIVEN_UP : STATUS_TERMINAL);
             stmt.setString(2, sessionId);
             stmt.setString(3, taskId);
@@ -183,7 +191,7 @@ public class RemoteTaskRegistryStore {
     public Optional<String> findEndpoint(String sessionId, String taskId) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "SELECT endpoint FROM remote_task_registry WHERE session_id = ? AND task_id = ?")) {
+                 "SELECT endpoint FROM " + tableNames.remoteTaskRegistry() + " WHERE session_id = ? AND task_id = ?")) {
             stmt.setString(1, sessionId);
             stmt.setString(2, taskId);
             var rs = stmt.executeQuery();
@@ -205,9 +213,9 @@ public class RemoteTaskRegistryStore {
     public int deleteTerminalBefore(Timestamp cutoff) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 DELETE FROM remote_task_registry
+                 DELETE FROM __TBL_remote_task_registry__
                  WHERE status IN (?, ?) AND updated_at < ?
-                 """)) {
+                 """.replace("__TBL_remote_task_registry__", tableNames.remoteTaskRegistry()))) {
             stmt.setString(1, STATUS_TERMINAL);
             stmt.setString(2, STATUS_GIVEN_UP);
             stmt.setTimestamp(3, cutoff);

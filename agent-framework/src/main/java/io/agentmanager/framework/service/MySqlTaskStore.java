@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,8 +42,14 @@ public class MySqlTaskStore implements TaskStore {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
 
     public MySqlTaskStore(DataSource dataSource) {
+        this(dataSource, DbTableNames.unprefixed());
+    }
+
+    public MySqlTaskStore(DataSource dataSource, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
     }
 
@@ -59,7 +66,7 @@ public class MySqlTaskStore implements TaskStore {
         // SELECT state_data + updated_at FROM agent_state WHERE session_id = ? ORDER BY item_index DESC LIMIT 1
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "SELECT state_data, updated_at FROM agent_state "
+                 "SELECT state_data, updated_at FROM " + tableNames.agentState() + " "
                      + "WHERE session_id = ? ORDER BY item_index DESC LIMIT 1")) {
             stmt.setString(1, taskId);
             var rs = stmt.executeQuery();

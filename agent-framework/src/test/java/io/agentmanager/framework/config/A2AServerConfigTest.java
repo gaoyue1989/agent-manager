@@ -50,7 +50,7 @@ class A2AServerConfigTest {
         when(oaf.name()).thenReturn("agent-a");
         when(oaf.description()).thenReturn("desc");
 
-        var server = config.a2aServer(holder, oaf, dataSource, propsForTest());
+        var server = config.a2aServer(holder, oaf, dataSource, propsForTest(), DbTableNames.unprefixed());
         assertNotNull(server);
     }
 
@@ -83,7 +83,7 @@ class A2AServerConfigTest {
         when(oaf.name()).thenReturn("agent-b");
         when(oaf.description()).thenReturn(null);
 
-        var server = config.a2aServer(holder, oaf, dataSource, propsForTest());
+        var server = config.a2aServer(holder, oaf, dataSource, propsForTest(), DbTableNames.unprefixed());
         assertNotNull(server);
     }
 }

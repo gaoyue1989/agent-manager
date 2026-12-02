@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,6 +54,7 @@ public class ConfirmContextStore {
     static final Duration DEFAULT_REMOTE_TTL = Duration.ofHours(24);
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
     private final Duration ttl;
     private final Duration remoteTtl;
 
@@ -61,7 +63,11 @@ public class ConfirmContextStore {
     }
 
     public ConfirmContextStore(DataSource dataSource, Duration ttl) {
-        this(dataSource, ttl, remoteTtlFromEnv());
+        this(dataSource, ttl, remoteTtlFromEnv(), DbTableNames.unprefixed());
+    }
+
+    public ConfirmContextStore(DataSource dataSource, Duration ttl, DbTableNames tableNames) {
+        this(dataSource, ttl, remoteTtlFromEnv(), tableNames);
     }
 
     /**
@@ -84,6 +90,11 @@ public class ConfirmContextStore {
 
     /** 全参构造：本地 TTL 与远程行独立 TTL 分档（Bridge 超时治理与懒判断共用同一口径） */
     public ConfirmContextStore(DataSource dataSource, Duration ttl, Duration remoteTtl) {
+        this(dataSource, ttl, remoteTtl, DbTableNames.unprefixed());
+    }
+
+    public ConfirmContextStore(DataSource dataSource, Duration ttl, Duration remoteTtl, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
         this.ttl = ttl;
         this.remoteTtl = remoteTtl != null ? remoteTtl : DEFAULT_REMOTE_TTL;
@@ -137,7 +148,7 @@ public class ConfirmContextStore {
             sessionId, key, replyId, toolCalls.size(), runtimeSessionId, runtimeUserId, skills);
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 INSERT INTO confirm_context
+                 INSERT INTO __TBL_confirm_context__
                    (session_id, confirm_key, tool_calls_json, remote_task, reply_id,
                     runtime_session_id, runtime_user_id, skills_json, created_at, consumed)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(3), 0)
@@ -150,7 +161,7 @@ public class ConfirmContextStore {
                    skills_json = VALUES(skills_json),
                    created_at = NOW(3),
                    consumed = 0
-                 """)) {
+                 """.replace("__TBL_confirm_context__", tableNames.confirmContext()))) {
             stmt.setString(1, sessionId);
             stmt.setString(2, key);
             stmt.setString(3, toJson(toolCalls));
@@ -179,7 +190,7 @@ public class ConfirmContextStore {
         var key = normalizedKey(confirmKey);
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "SELECT created_at, consumed FROM confirm_context "
+                 "SELECT created_at, consumed FROM " + tableNames.confirmContext() + " "
                      + "WHERE session_id = ? AND confirm_key = ?")) {
             stmt.setString(1, sessionId);
             stmt.setString(2, key);
@@ -218,9 +229,9 @@ public class ConfirmContextStore {
         var key = normalizedKey(confirmKey);
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 UPDATE confirm_context SET consumed = 1
+                 UPDATE __TBL_confirm_context__ SET consumed = 1
                  WHERE session_id = ? AND confirm_key = ? AND consumed = 0
-                 """)) {
+                 """.replace("__TBL_confirm_context__", tableNames.confirmContext()))) {
             stmt.setString(1, sessionId);
             stmt.setString(2, key);
             if (stmt.executeUpdate() != 1) {
@@ -240,7 +251,7 @@ public class ConfirmContextStore {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
                  "SELECT tool_calls_json, remote_task, reply_id, runtime_session_id, runtime_user_id, "
-                     + "skills_json, created_at FROM confirm_context "
+                     + "skills_json, created_at FROM " + tableNames.confirmContext() + " "
                      + "WHERE session_id = ? AND confirm_key = ?")) {
             stmt.setString(1, sessionId);
             stmt.setString(2, key);
@@ -282,7 +293,7 @@ public class ConfirmContextStore {
              var stmt = conn.prepareStatement("""
                  SELECT session_id, confirm_key, tool_calls_json, remote_task, reply_id,
                         runtime_session_id, runtime_user_id, skills_json, created_at
-                 FROM confirm_context
+                 FROM __TBL_confirm_context__
                  WHERE (session_id = ?
                         OR RIGHT(session_id, CHAR_LENGTH(?) + 1) = CONCAT(':', ?)
                         OR RIGHT(session_id, CHAR_LENGTH(?) + 2) = CONCAT('__', ?))
@@ -291,7 +302,7 @@ public class ConfirmContextStore {
                    AND created_at > DATE_SUB(NOW(3), INTERVAL ? SECOND)
                  ORDER BY created_at ASC
                  LIMIT 1
-                 """)) {
+                 """.replace("__TBL_confirm_context__", tableNames.confirmContext()))) {
             stmt.setString(1, sessionId);
             stmt.setString(2, sessionId);
             stmt.setString(3, sessionId);
@@ -319,7 +330,7 @@ public class ConfirmContextStore {
         var key = normalizedKey(confirmKey);
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "UPDATE confirm_context SET consumed = 0 WHERE session_id = ? AND confirm_key = ? AND consumed = 1")) {
+                 "UPDATE " + tableNames.confirmContext() + " SET consumed = 0 WHERE session_id = ? AND confirm_key = ? AND consumed = 1")) {
             stmt.setString(1, sessionId);
             stmt.setString(2, key);
             int n = stmt.executeUpdate();
@@ -344,11 +355,11 @@ public class ConfirmContextStore {
              var stmt = conn.prepareStatement("""
                  SELECT session_id, confirm_key, tool_calls_json, remote_task, reply_id,
                         runtime_session_id, runtime_user_id, skills_json, created_at
-                 FROM confirm_context
+                 FROM __TBL_confirm_context__
                  WHERE session_id = ? AND confirm_key = ? AND consumed = 1
                  ORDER BY created_at DESC
                  LIMIT 1
-                 """)) {
+                 """.replace("__TBL_confirm_context__", tableNames.confirmContext()))) {
             stmt.setString(1, sessionId);
             stmt.setString(2, key);
             var rs = stmt.executeQuery();
@@ -377,7 +388,7 @@ public class ConfirmContextStore {
              var stmt = conn.prepareStatement("""
                  SELECT session_id, confirm_key, tool_calls_json, remote_task, reply_id,
                         runtime_session_id, runtime_user_id, skills_json, created_at
-                 FROM confirm_context
+                 FROM __TBL_confirm_context__
                  WHERE (session_id = ?
                         OR RIGHT(session_id, CHAR_LENGTH(?) + 1) = CONCAT(':', ?)
                         OR RIGHT(session_id, CHAR_LENGTH(?) + 2) = CONCAT('__', ?))
@@ -388,7 +399,7 @@ public class ConfirmContextStore {
                          AND created_at > DATE_SUB(NOW(3), INTERVAL ? SECOND)))
                  ORDER BY created_at ASC
                  LIMIT 1
-                 """)) {
+                 """.replace("__TBL_confirm_context__", tableNames.confirmContext()))) {
             stmt.setString(1, sessionId);
             stmt.setString(2, sessionId);
             stmt.setString(3, sessionId);
@@ -431,14 +442,14 @@ public class ConfirmContextStore {
         }
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 UPDATE confirm_context SET consumed = 1
+                 UPDATE __TBL_confirm_context__ SET consumed = 1
                  WHERE (session_id = ?
                         OR RIGHT(session_id, CHAR_LENGTH(?) + 1) = CONCAT(':', ?)
                         OR RIGHT(session_id, CHAR_LENGTH(?) + 2) = CONCAT('__', ?))
                    AND confirm_key = 'local'
                    AND consumed = 0
                    AND (%s)
-                 """.formatted(likePredicates))) {
+                 """.replace("__TBL_confirm_context__", tableNames.confirmContext()).formatted(likePredicates))) {
             int i = 1;
             for (int k = 0; k < 5; k++) {
                 stmt.setString(i++, sessionId);
@@ -463,7 +474,7 @@ public class ConfirmContextStore {
              var stmt = conn.prepareStatement("""
                  SELECT session_id, confirm_key, tool_calls_json, remote_task, reply_id,
                         runtime_session_id, runtime_user_id, skills_json, created_at
-                 FROM confirm_context
+                 FROM __TBL_confirm_context__
                  WHERE (session_id = ?
                         OR RIGHT(session_id, CHAR_LENGTH(?) + 1) = CONCAT(':', ?)
                         OR RIGHT(session_id, CHAR_LENGTH(?) + 2) = CONCAT('__', ?))
@@ -471,7 +482,7 @@ public class ConfirmContextStore {
                    AND consumed = 0
                    AND created_at > DATE_SUB(NOW(3), INTERVAL ? SECOND)
                  ORDER BY created_at ASC
-                 """)) {
+                 """.replace("__TBL_confirm_context__", tableNames.confirmContext()))) {
             stmt.setString(1, sessionId);
             stmt.setString(2, sessionId);
             stmt.setString(3, sessionId);
@@ -498,12 +509,12 @@ public class ConfirmContextStore {
              var stmt = conn.prepareStatement("""
                  SELECT session_id, confirm_key, tool_calls_json, remote_task, reply_id,
                         runtime_session_id, runtime_user_id, skills_json, created_at
-                 FROM confirm_context
+                 FROM __TBL_confirm_context__
                  WHERE confirm_key <> 'local'
                    AND consumed = 0
                    AND created_at < DATE_SUB(NOW(3), INTERVAL ? SECOND)
                  ORDER BY created_at ASC
-                 """)) {
+                 """.replace("__TBL_confirm_context__", tableNames.confirmContext()))) {
             stmt.setInt(1, (int) remoteTtl.toSeconds());
             var rs = stmt.executeQuery();
             while (rs.next()) {
@@ -555,7 +566,7 @@ public class ConfirmContextStore {
     /** 删除确认上下文（供清理/测试） */
     public void delete(String sessionId) {
         try (var conn = dataSource.getConnection();
-             var stmt = conn.prepareStatement("DELETE FROM confirm_context WHERE session_id = ?")) {
+             var stmt = conn.prepareStatement("DELETE FROM " + tableNames.confirmContext() + " WHERE session_id = ?")) {
             stmt.setString(1, sessionId);
             stmt.executeUpdate();
         } catch (Exception e) {
@@ -571,12 +582,12 @@ public class ConfirmContextStore {
     public void deleteExpired() {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 DELETE FROM confirm_context
+                 DELETE FROM __TBL_confirm_context__
                  WHERE (confirm_key = 'local'
                         AND created_at < DATE_SUB(NOW(3), INTERVAL ? SECOND))
                     OR (confirm_key <> 'local'
                         AND created_at < DATE_SUB(NOW(3), INTERVAL ? SECOND))
-                 """)) {
+                 """.replace("__TBL_confirm_context__", tableNames.confirmContext()))) {
             stmt.setInt(1, (int) ttl.toSeconds());
             stmt.setInt(2, (int) remoteTtl.toSeconds());
             var n = stmt.executeUpdate();

@@ -116,8 +116,17 @@ public record AgentManagerProperties(
         @DefaultValue("jdbc:mysql://127.0.0.1:3307/agent_manager_test") String jdbcUrl,
         @DefaultValue("agent_manager") String username,
         @DefaultValue("Agent@Manager2026") String password,
-        @DefaultValue("") String dbName
+        @DefaultValue("") String dbName,
+        @DefaultValue("") String tablePrefix
     ) {
+        @ConstructorBinding
+        public CheckpointConfig {
+            tablePrefix = tablePrefix == null ? "" : tablePrefix;
+        }
+
+        public CheckpointConfig(String jdbcUrl, String username, String password, String dbName) {
+            this(jdbcUrl, username, password, dbName, "");
+        }
         /**
          * 实际使用的数据库名：显式配置 CHECKPOINT_DB_NAME 时优先；
          * 未配置则从 CHECKPOINT_JDBC_URL 自动解析（去 query 参数，取最后一个 '/' 之后），

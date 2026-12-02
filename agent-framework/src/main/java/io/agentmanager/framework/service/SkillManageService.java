@@ -19,6 +19,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,16 +53,25 @@ public class SkillManageService {
 
     private final Path skillsDir;
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
     private final String agentSlug;
 
     public SkillManageService(AgentManagerProperties props) {
         this(props, null, null);
     }
 
+    public SkillManageService(AgentManagerProperties props,
+                              DataSource dataSource,
+                              OafConfig oafConfig) {
+        this(props, dataSource, oafConfig, DbTableNames.unprefixed());
+    }
+
     @Autowired
     public SkillManageService(AgentManagerProperties props,
                               @Autowired(required = false) DataSource dataSource,
-                              @Autowired(required = false) OafConfig oafConfig) {
+                              @Autowired(required = false) OafConfig oafConfig,
+                              @Autowired(required = false) DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.skillsDir = Path.of(props.resolvedConfigDir()).resolve("skills");
         this.dataSource = dataSource;
         String slug = oafConfig != null ? oafConfig.slug() : null;
@@ -422,7 +432,7 @@ public class SkillManageService {
         var out = new HashSet<String>();
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(
-                 "SELECT skill_name FROM skill_state WHERE agent_slug = ? AND disabled = TRUE")) {
+                 "SELECT skill_name FROM " + tableNames.skillState() + " WHERE agent_slug = ? AND disabled = TRUE")) {
             ps.setString(1, agentSlug);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -444,7 +454,7 @@ public class SkillManageService {
                 int deleted;
                 if (dirName != null && !dirName.equals(canonical)) {
                     try (PreparedStatement del = conn.prepareStatement(
-                            "DELETE FROM skill_state WHERE agent_slug = ? AND skill_name IN (?, ?)")) {
+                            "DELETE FROM " + tableNames.skillState() + " WHERE agent_slug = ? AND skill_name IN (?, ?)")) {
                         del.setString(1, agentSlug);
                         del.setString(2, canonical);
                         del.setString(3, dirName);
@@ -452,7 +462,7 @@ public class SkillManageService {
                     }
                 } else {
                     try (PreparedStatement del = conn.prepareStatement(
-                            "DELETE FROM skill_state WHERE agent_slug = ? AND skill_name = ?")) {
+                            "DELETE FROM " + tableNames.skillState() + " WHERE agent_slug = ? AND skill_name = ?")) {
                         del.setString(1, agentSlug);
                         del.setString(2, canonical);
                         deleted = del.executeUpdate();
@@ -463,7 +473,7 @@ public class SkillManageService {
                     return true;
                 }
                 try (PreparedStatement ins = conn.prepareStatement(
-                        "INSERT INTO skill_state (agent_slug, skill_name, disabled) VALUES (?, ?, TRUE)")) {
+                        "INSERT INTO " + tableNames.skillState() + " (agent_slug, skill_name, disabled) VALUES (?, ?, TRUE)")) {
                     ins.setString(1, agentSlug);
                     ins.setString(2, canonical);
                     ins.executeUpdate();

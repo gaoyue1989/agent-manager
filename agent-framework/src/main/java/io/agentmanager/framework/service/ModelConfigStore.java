@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Optional;
 
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -69,19 +70,26 @@ public class ModelConfigStore {
             + "context_length, enabled, created_at, updated_at";
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
 
     public ModelConfigStore(DataSource dataSource) {
+        this(dataSource, DbTableNames.unprefixed());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ModelConfigStore(DataSource dataSource, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
     }
 
     /** 全部托管模型（管理视图：含 disabled），按创建时间升序 */
     public List<ModelConfig> listAll() {
-        return list("SELECT " + COLUMNS + " FROM model_config ORDER BY created_at");
+        return list("SELECT " + COLUMNS + " FROM " + tableNames.modelConfig() + " ORDER BY created_at");
     }
 
     /** 启用的托管模型（会话可选列表：GET /models） */
     public List<ModelConfig> listEnabled() {
-        return list("SELECT " + COLUMNS + " FROM model_config WHERE enabled = 1 ORDER BY created_at");
+        return list("SELECT " + COLUMNS + " FROM " + tableNames.modelConfig() + " WHERE enabled = 1 ORDER BY created_at");
     }
 
     public Optional<ModelConfig> findById(String id) {
@@ -89,7 +97,7 @@ public class ModelConfigStore {
             return Optional.empty();
         }
         try (var conn = dataSource.getConnection();
-             var ps = conn.prepareStatement("SELECT " + COLUMNS + " FROM model_config WHERE id = ?")) {
+             var ps = conn.prepareStatement("SELECT " + COLUMNS + " FROM " + tableNames.modelConfig() + " WHERE id = ?")) {
             ps.setString(1, id);
             try (var rs = ps.executeQuery()) {
                 return rs.next() ? Optional.of(map(rs)) : Optional.empty();
@@ -106,7 +114,7 @@ public class ModelConfigStore {
     public Optional<String> findDefaultId() {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "SELECT id FROM model_config WHERE is_default = 1 AND enabled = 1 "
+                 "SELECT id FROM " + tableNames.modelConfig() + " WHERE is_default = 1 AND enabled = 1 "
                      + "ORDER BY updated_at DESC LIMIT 1");
              var rs = ps.executeQuery()) {
             return rs.next() ? Optional.of(rs.getString("id")) : Optional.empty();
@@ -122,7 +130,7 @@ public class ModelConfigStore {
     public void setDefault(String id) {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "UPDATE model_config SET is_default = CASE WHEN id = ? THEN 1 ELSE 0 END")) {
+                 "UPDATE " + tableNames.modelConfig() + " SET is_default = CASE WHEN id = ? THEN 1 ELSE 0 END")) {
             ps.setString(1, id);
             ps.executeUpdate();
             log.info("model_config default updated: id={}", id);
@@ -135,7 +143,7 @@ public class ModelConfigStore {
     /** 清除默认（回落系统模型） */
     public void clearDefault() {
         try (var conn = dataSource.getConnection();
-             var ps = conn.prepareStatement("UPDATE model_config SET is_default = 0 WHERE is_default = 1")) {
+             var ps = conn.prepareStatement("UPDATE " + tableNames.modelConfig() + " SET is_default = 0 WHERE is_default = 1")) {
             ps.executeUpdate();
             log.info("model_config default cleared (fallback to system model)");
         } catch (Exception e) {
@@ -150,7 +158,7 @@ public class ModelConfigStore {
     public Optional<String> findFallbackId() {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "SELECT id FROM model_config WHERE is_fallback = 1 AND enabled = 1 "
+                 "SELECT id FROM " + tableNames.modelConfig() + " WHERE is_fallback = 1 AND enabled = 1 "
                      + "ORDER BY updated_at DESC LIMIT 1");
              var rs = ps.executeQuery()) {
             return rs.next() ? Optional.of(rs.getString("id")) : Optional.empty();
@@ -166,7 +174,7 @@ public class ModelConfigStore {
     public void setFallback(String id) {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "UPDATE model_config SET is_fallback = CASE WHEN id = ? THEN 1 ELSE 0 END")) {
+                 "UPDATE " + tableNames.modelConfig() + " SET is_fallback = CASE WHEN id = ? THEN 1 ELSE 0 END")) {
             ps.setString(1, id);
             ps.executeUpdate();
             log.info("model_config fallback updated: id={}", id);
@@ -179,7 +187,7 @@ public class ModelConfigStore {
     /** 清除数据库备用覆盖（运行时可能回退到 LLM_FALLBACK_MODEL_ID） */
     public void clearFallback() {
         try (var conn = dataSource.getConnection();
-             var ps = conn.prepareStatement("UPDATE model_config SET is_fallback = 0 WHERE is_fallback = 1")) {
+             var ps = conn.prepareStatement("UPDATE " + tableNames.modelConfig() + " SET is_fallback = 0 WHERE is_fallback = 1")) {
             ps.executeUpdate();
             log.info("model_config fallback cleared (may fall back to LLM_FALLBACK_MODEL_ID)");
         } catch (Exception e) {
@@ -193,7 +201,7 @@ public class ModelConfigStore {
             return Optional.empty();
         }
         try (var conn = dataSource.getConnection();
-             var ps = conn.prepareStatement("SELECT " + COLUMNS + " FROM model_config WHERE name = ?")) {
+             var ps = conn.prepareStatement("SELECT " + COLUMNS + " FROM " + tableNames.modelConfig() + " WHERE name = ?")) {
             ps.setString(1, name);
             try (var rs = ps.executeQuery()) {
                 return rs.next() ? Optional.of(map(rs)) : Optional.empty();
@@ -206,11 +214,11 @@ public class ModelConfigStore {
     public void insert(ModelConfig cfg) {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement("""
-                 INSERT INTO model_config (id, name, provider, model_id, base_url, api_key, temperature,
+                 INSERT INTO __TBL_model_config__ (id, name, provider, model_id, base_url, api_key, temperature,
                      max_tokens, timeout_seconds, enable_thinking, reasoning_effort, frequency_penalty,
                      context_length, enabled, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
-                 """)) {
+                 """.replace("__TBL_model_config__", tableNames.modelConfig()))) {
             ps.setString(1, cfg.id());
             ps.setString(2, cfg.name());
             ps.setString(3, cfg.provider());
@@ -241,14 +249,14 @@ public class ModelConfigStore {
     public boolean update(ModelConfig cfg) {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement("""
-                 UPDATE model_config SET name = ?, provider = ?, model_id = ?, base_url = ?, api_key = ?,
+                 UPDATE __TBL_model_config__ SET name = ?, provider = ?, model_id = ?, base_url = ?, api_key = ?,
                      temperature = ?, max_tokens = ?, timeout_seconds = ?, enable_thinking = ?,
                      reasoning_effort = ?, frequency_penalty = ?, context_length = ?, enabled = ?,
                      is_default = CASE WHEN ? = 1 THEN is_default ELSE 0 END,
                      is_fallback = CASE WHEN ? = 1 THEN is_fallback ELSE 0 END,
                      updated_at = NOW(3)
                  WHERE id = ?
-                 """)) {
+                 """.replace("__TBL_model_config__", tableNames.modelConfig()))) {
             // 参数顺序与 bindAll 不同：UPDATE 以 name 起始，WHERE id 收尾
             ps.setString(1, cfg.name());
             ps.setString(2, cfg.provider());
@@ -284,7 +292,7 @@ public class ModelConfigStore {
 
     public boolean deleteById(String id) {
         try (var conn = dataSource.getConnection();
-             var ps = conn.prepareStatement("DELETE FROM model_config WHERE id = ?")) {
+             var ps = conn.prepareStatement("DELETE FROM " + tableNames.modelConfig() + " WHERE id = ?")) {
             ps.setString(1, id);
             var n = ps.executeUpdate() > 0;
             if (n) {
