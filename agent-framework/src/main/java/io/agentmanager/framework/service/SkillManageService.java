@@ -52,28 +52,40 @@ public class SkillManageService {
     private static final String STATES_FILE = ".skill-states.json";
 
     private final Path skillsDir;
+    private final Path workspaceBaseDir;
     private final DataSource dataSource;
     private final DbTableNames tableNames;
     private final String agentSlug;
+    private final S3SkillSyncService s3SkillSyncService;
 
     public SkillManageService(AgentManagerProperties props) {
-        this(props, null, null);
+        this(props, null, null, DbTableNames.unprefixed(), null);
     }
 
     public SkillManageService(AgentManagerProperties props,
                               DataSource dataSource,
                               OafConfig oafConfig) {
-        this(props, dataSource, oafConfig, DbTableNames.unprefixed());
+        this(props, dataSource, oafConfig, DbTableNames.unprefixed(), null);
+    }
+
+    public SkillManageService(AgentManagerProperties props,
+                              DataSource dataSource,
+                              OafConfig oafConfig,
+                              DbTableNames tableNames) {
+        this(props, dataSource, oafConfig, tableNames, null);
     }
 
     @Autowired
     public SkillManageService(AgentManagerProperties props,
                               @Autowired(required = false) DataSource dataSource,
                               @Autowired(required = false) OafConfig oafConfig,
-                              @Autowired(required = false) DbTableNames tableNames) {
+                              @Autowired(required = false) DbTableNames tableNames,
+                              @Autowired(required = false) S3SkillSyncService s3SkillSyncService) {
         this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.skillsDir = Path.of(props.resolvedConfigDir()).resolve("skills");
+        this.workspaceBaseDir = Path.of(props.resolvedWorkspaceBaseDir());
         this.dataSource = dataSource;
+        this.s3SkillSyncService = s3SkillSyncService;
         String slug = oafConfig != null ? oafConfig.slug() : null;
         this.agentSlug = (slug != null && !slug.isBlank()) ? slug.trim() : "default";
         try {
@@ -81,11 +93,18 @@ public class SkillManageService {
         } catch (IOException e) {
             log.warn("Failed to create skills dir: {}", e.getMessage());
         }
-        log.info("SkillManageService initialized (skillsDir: {}, readOnly: {}, sharedDb: {})",
-            skillsDir, isReadOnly(), dataSource != null);
+        log.info("SkillManageService initialized (skillsDir: {}, readOnly: {}, sharedDb: {}, s3Mode: {})",
+            skillsDir, isReadOnly(), dataSource != null, s3SkillSyncService != null);
+    }
+
+    public boolean isS3Mode() {
+        return s3SkillSyncService != null;
     }
 
     public boolean isToggleWritable() {
+        if (isS3Mode()) {
+            return dataSource != null;
+        }
         return isSkillsDirWritable() || dataSource != null;
     }
 
@@ -114,7 +133,7 @@ public class SkillManageService {
     }
 
     public boolean isReadOnly() {
-        return !isSkillsDirWritable();
+        return !isS3Mode() && !isSkillsDirWritable();
     }
 
     // ========== 上传 ==========
@@ -136,8 +155,14 @@ public class SkillManageService {
      * @throws IOException IO 异常
      */
     public String uploadSkill(InputStream zipInputStream, String zipFileName) throws IOException {
-        // 1. 解压到临时目录
-        var tmpDir = Files.createTempDirectory("skill-upload-");
+        Path tmpDir;
+        if (isS3Mode()) {
+            Path tmpRoot = workspaceBaseDir.resolve("tmp");
+            Files.createDirectories(tmpRoot);
+            tmpDir = Files.createTempDirectory(tmpRoot, "skill-upload-");
+        } else {
+            tmpDir = Files.createTempDirectory("skill-upload-");
+        }
         try {
             SkillZipSupport.extractZip(zipInputStream, tmpDir);
         } catch (Exception e) {
@@ -178,16 +203,25 @@ public class SkillManageService {
             }
 
             var targetDir = skillsDir.resolve(skillName);
+            var dirsToReplace = new ArrayList<String>();
             if (Files.isDirectory(skillsDir)) {
                 try (var stream = Files.list(skillsDir)) {
                     for (var existing : stream.filter(Files::isDirectory).toList()) {
                         var canonical = SkillZipSupport.canonicalSkillName(existing);
                         if (skillName.equals(canonical) || existing.equals(targetDir)) {
-                            log.info("Skill '{}' existing dir '{}' removed for update", skillName, existing.getFileName());
-                            SkillZipSupport.deleteRecursive(existing);
+                            dirsToReplace.add(existing.getFileName().toString());
                         }
                     }
                 }
+            }
+            if (isS3Mode()) {
+                s3SkillSyncService.uploadSkill(skillName, skillRoot, dirsToReplace);
+                log.info("Skill '{}' uploaded via S3 sync", skillName);
+                return skillName;
+            }
+            for (var dirName : dirsToReplace) {
+                log.info("Skill '{}' existing dir '{}' removed for update", skillName, dirName);
+                SkillZipSupport.deleteRecursive(skillsDir.resolve(dirName));
             }
             if (Files.exists(targetDir)) {
                 SkillZipSupport.deleteRecursive(targetDir);
@@ -274,6 +308,13 @@ public class SkillManageService {
             return false;
         }
         var canonical = SkillZipSupport.canonicalSkillName(dir);
+        if (isS3Mode()) {
+            String dirName = dir.getFileName().toString();
+            s3SkillSyncService.deleteSkill(dirName, canonical);
+            deleteSkillStateFromDb(canonical, dirName);
+            log.info("Skill '{}' deleted via S3 sync", name);
+            return true;
+        }
         var disabled = loadDisabledSet();
         disabled.remove(canonical);
         if (!SkillZipSupport.deleteRecursive(dir)) {
@@ -302,7 +343,7 @@ public class SkillManageService {
             throw new IllegalArgumentException("Skill '" + name + "' 不存在");
         }
         var canonical = SkillZipSupport.canonicalSkillName(dir);
-        if (!isSkillsDirWritable()) {
+        if (isS3Mode() || !isSkillsDirWritable()) {
             if (dataSource == null) {
                 throw new IOException("当前技能目录为只读挂载且未配置共享数据库，无法持久化启停状态");
             }
@@ -368,6 +409,11 @@ public class SkillManageService {
         var skillMd = dir.resolve("SKILL.md");
         if (!Files.isRegularFile(skillMd)) {
             throw new IllegalArgumentException("Skill '" + name + "' 的 SKILL.md 不存在");
+        }
+        if (isS3Mode()) {
+            s3SkillSyncService.writeSkillContent(dir.getFileName().toString(), content);
+            log.info("Skill '{}' content updated via S3 sync", name);
+            return;
         }
         Files.writeString(skillMd, content, StandardCharsets.UTF_8);
         log.info("Skill '{}' content updated", name);
@@ -497,8 +543,34 @@ public class SkillManageService {
         }
     }
 
+    private void deleteSkillStateFromDb(String canonical, String dirName) {
+        if (dataSource == null) {
+            return;
+        }
+        try (Connection conn = dataSource.getConnection()) {
+            if (dirName != null && !dirName.equals(canonical)) {
+                try (PreparedStatement del = conn.prepareStatement(
+                        "DELETE FROM " + tableNames.skillState() + " WHERE agent_slug = ? AND skill_name IN (?, ?)")) {
+                    del.setString(1, agentSlug);
+                    del.setString(2, canonical);
+                    del.setString(3, dirName);
+                    del.executeUpdate();
+                }
+            } else {
+                try (PreparedStatement del = conn.prepareStatement(
+                        "DELETE FROM " + tableNames.skillState() + " WHERE agent_slug = ? AND skill_name = ?")) {
+                    del.setString(1, agentSlug);
+                    del.setString(2, canonical);
+                    del.executeUpdate();
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Failed to cleanup skill state from db for '{}': {}", canonical, e.getMessage());
+        }
+    }
+
     private Set<String> loadDisabledSet() {
-        if (!isSkillsDirWritable() && dataSource != null) {
+        if ((isS3Mode() || !isSkillsDirWritable()) && dataSource != null) {
             return loadDisabledSetFromDb();
         }
         var stateFile = skillsDir.resolve(STATES_FILE);

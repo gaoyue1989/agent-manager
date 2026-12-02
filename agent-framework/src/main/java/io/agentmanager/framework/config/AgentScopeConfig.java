@@ -355,7 +355,10 @@ public class AgentScopeConfig {
     }
 
     @Bean
-    public OafConfig oafConfig(OafConfigLoader loader) {
+    public OafConfig oafConfig(
+            OafConfigLoader loader,
+            org.springframework.beans.factory.ObjectProvider<S3SkillSyncService> s3SkillSyncServiceProvider) {
+        s3SkillSyncServiceProvider.ifAvailable(S3SkillSyncService::syncOnStartup);
         var config = loader.load();
         log.info("Loaded OAF: {} v{}", config.name(), config.version());
         log.info("  Skills: {} - {}", config.skills().size(),
