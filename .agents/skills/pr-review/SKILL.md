@@ -136,8 +136,9 @@ spec 是普通 Markdown，用注释行分段，不需要转义：
 - head 变了行号会漂移。校验和发送用的是同一个 head，所以 spec 写完后不要再手工改行号，让脚本拦。
 - 默认 `event=COMMENT`。gh 账号与 PR 作者相同时不能 `REQUEST_CHANGES`。
 - JSON 经 stdin 交给 `gh api`，发布后回读 review 的评论数并打印链接。
+- review 发出去就撤不回。已提交的 review 不能删除（API 只能删 pending 的），正文可以改；行级评论可以删，走 GraphQL 的 `deletePullRequestReviewComment`，REST 的 `DELETE pulls/<N>/comments/<id>` 实测返回 404。所以把 spec 当最终稿写，发布前先 `--dry-run`。
 
-是否直接发：用户说「在 PR 评论」「重新 review」时直接发。用户只说「帮我看看」时，先把结论给用户，问一句再发。PR 评论是发出去就有人看的对外动作。
+是否直接发：用户说「在 PR 评论」「重新 review」时直接发。用户只说「帮我看看」时，先把结论给用户，问一句再发。PR 评论是发出去就有人看、也撤不回的对外动作。
 
 ## 6. 复核轮
 
