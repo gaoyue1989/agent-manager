@@ -269,6 +269,14 @@ func renderExportValues(in *exportRenderInput) (string, error) {
 		// router 模式：chart 以 pathPrefix 挂 ingress-nginx rewrite 注解（§6.3/§9-D9）
 		ingress["pathPrefix"] = "/agent/" + short
 	}
+	if strings.EqualFold(strings.TrimSpace(plain["SKILL_STORAGE_TYPE"]), "s3") {
+		if strings.TrimSpace(plain["OAF_PACKAGE_VERSION"]) == "" {
+			plain["OAF_PACKAGE_VERSION"] = "sha256:" + in.Mark.Checksum
+		}
+		if strings.TrimSpace(plain["SKILL_STORAGE_S3_PREFIX"]) == "" {
+			plain["SKILL_STORAGE_S3_PREFIX"] = "oaf-skills/" + in.Workspace.Slug + "/" + short
+		}
+	}
 	values := map[string]interface{}{
 		"fullnameOverride": short,
 		"image": map[string]string{
@@ -287,6 +295,9 @@ func renderExportValues(in *exportRenderInput) (string, error) {
 			"oaf.platform/export-id":        in.OrderNo,
 			"oaf.platform/package-checksum": "sha256:" + in.Mark.Checksum,
 		},
+	}
+	if strings.EqualFold(strings.TrimSpace(plain["SKILL_STORAGE_TYPE"]), "s3") {
+		values["skillsStorage"] = map[string]string{"type": "s3"}
 	}
 	if in.Req.Replicas > 0 {
 		values["replicas"] = in.Req.Replicas

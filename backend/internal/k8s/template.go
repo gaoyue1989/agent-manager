@@ -184,14 +184,28 @@ func validateDeployment(p ObjectParams, d *appsv1.Deployment) error {
 	if !ok || !cfgMount.ReadOnly || cfgMount.SubPath != p.SubPath {
 		return fmt.Errorf("/config read-only subPath mount (%s) missing", p.SubPath)
 	}
+	filesSubPath := FilesSubPath
+	if S3FilesEnabled(p.Env) {
+		filesSubPath = ""
+	}
 	for path, want := range map[string]struct{ subPath string }{
-		FilesMountPath:     {FilesSubPath},
+		FilesMountPath:     {filesSubPath},
 		ApplogMountPath:    {""},
 		WorkspaceMountPath: {""},
 	} {
 		vm, ok := mounts[path]
 		if !ok || vm.ReadOnly || vm.SubPath != want.subPath {
 			return fmt.Errorf("writable mount %s missing or altered", path)
+		}
+	}
+	if S3SkillsEnabled(p.Env) {
+		skillsMount, ok := mounts[SkillsCacheMountPath]
+		if !ok || skillsMount.ReadOnly || skillsMount.SubPath != "" {
+			return fmt.Errorf("writable mount %s missing or altered", SkillsCacheMountPath)
+		}
+		pkgMount, ok := mounts[OafPackageMountPath]
+		if !ok || !pkgMount.ReadOnly || pkgMount.SubPath != p.SubPath {
+			return fmt.Errorf("%s read-only subPath mount (%s) missing", OafPackageMountPath, p.SubPath)
 		}
 	}
 	// 保留键 env 必须存在（平台契约）
