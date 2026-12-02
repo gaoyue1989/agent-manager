@@ -45,6 +45,7 @@ rewrite-target `/$2` 统一生效；ingress-nginx 正则按长度降序，更长
 | `env` / `secretEnv` | 可空 map | 空时 CM/Secret 仍渲染（空对象），保 envFrom 引用不悬空；须含平台保留键 `AGENT_CONFIG_DIR=/config`、`AGENT_WORKSPACE_DIR=/workspace`、`SERVER_HOST=0.0.0.0`、`SERVER_PORT="8100"` |
 | `ingress.mode` | 缺省 host | `host` 需 `ingress.hostSuffix`（以 `.` 开头）；`router` 需 `ingress.pathPrefix` |
 | `mysql.createDatabase` | 缺省 false | true 时启用建库 hook Job（`mysql.jobImage` 缺省 `mysql:8.0`，离线环境改为内网引用）；建库目标从 env/secretEnv 的 `CHECKPOINT_JDBC_URL` 解析，账号取 `CHECKPOINT_USERNAME`/`CHECKPOINT_PASSWORD`（缺省 root） |
+| `skillsStorage.type` | 缺省 local | `local`（默认，`/config` 只读）或 `s3`（`/config/skills` 挂载可写 `emptyDir`，`initContainer` 同步包内技能到 `skillsStorage.stagingDir` 供策略 B 合并上传 S3；开启 `env.SKILL_STORAGE_TYPE=s3` 时必设） |
 | `imagePullSecrets` / `resources` / `replicas`（缺省 2）/ `podAnnotations` | 可选 | — |
 
 渲染期 `oaf-agent.validate` 守卫（缺值/非法值 `helm install` 直接失败）：fullname 格式与长度、镜像两必填、configInjection.mode、env.AGENT_CONFIG_DIR 与 configInjection.dir 一致、replicas ≥1、ingress 双模式参数（`ingress.mode=router` 禁止与 `ingress.tls.enabled=true` 同开，TLS 由共享 router 终止）、tls secretName、mysql 建库前提。
