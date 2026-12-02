@@ -95,6 +95,19 @@ public class ConfirmController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private io.agentmanager.framework.sandbox.opensandbox.SandboxLifecycleManager sandboxLifecycle;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.service.FileDeliveryService fileDeliveryService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.service.FileAssetStore fileAssetStore;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.service.SandboxOutputAutoPresenter sandboxOutputAutoPresenter;
+
+    private static final int TOOL_RESULT_BUFFER_MAX = 64 * 1024;
+    private static final com.fasterxml.jackson.databind.ObjectMapper FILE_JSON =
+        new com.fasterxml.jackson.databind.ObjectMapper();
+
     private final OrphanTurnWatchdog orphanTurnWatchdog = new OrphanTurnWatchdog();
 
     @jakarta.annotation.PreDestroy
@@ -303,6 +316,8 @@ public class ConfirmController {
         if (confirmUserId != null) {
             sessionUserStore.upsert(finalSessionId, confirmUserId);
         }
+        var forwardedPrefix = io.agentmanager.framework.util.ExternalUrlSupport.normalizePrefix(
+            requestHeaders != null ? requestHeaders.getFirst("X-Forwarded-Prefix") : null);
 
         return Flux.<ServerSentEvent<String>>create(sink -> {
             // ===== 1. 预检查确认可用性 =====
@@ -420,12 +435,16 @@ public class ConfirmController {
                     },
                     () -> sink.complete());
 
-            // ===== 5. 启动 agent 恢复执行 → 事件写入 EventBus =====
+            var toolNames = new java.util.concurrent.ConcurrentHashMap<String, String>();
+            var toolResultBuffers = new java.util.concurrent.ConcurrentHashMap<String, StringBuilder>();
+            var emittedFileIds = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+
             resumeFlux
                 .subscribe(
-                    event -> handleEventAndEmit(event, finalSessionId, replyId, lease, sink,
+                    event -> handleEventAndEmit(event, finalSessionId, replyId, confirmUserId, lease, sink,
                         turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, turnSkills,
-                        usage, directReturnSignal, directReturnJoiner, stageProgress),
+                        usage, directReturnSignal, directReturnJoiner, stageProgress,
+                        forwardedPrefix, toolNames, toolResultBuffers, emittedFileIds),
                     e -> {
                         log.warn("confirm-stream agent error (sid={}): {}",
                             finalSessionId, e.getMessage());
@@ -475,7 +494,7 @@ public class ConfirmController {
 
     /** 单帧处理：HITL 落库 + 事件写入 EventBus + 终态关闭 */
     private void handleEventAndEmit(io.agentscope.core.event.AgentEvent event,
-                                    String sessionId, String replyId, TurnLeaseGuard lease,
+                                    String sessionId, String replyId, String userId, TurnLeaseGuard lease,
                                     reactor.core.publisher.FluxSink<ServerSentEvent<String>> sink,
                                     java.util.concurrent.atomic.AtomicBoolean turnEnded,
                                     java.util.concurrent.atomic.AtomicLong turnStartedAt,
@@ -485,7 +504,11 @@ public class ConfirmController {
                                     io.agentmanager.framework.service.TurnUsageTracker usage,
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
                                     io.agentmanager.framework.service.DirectReturnDeltaJoiner directReturnJoiner,
-                                    io.agentmanager.framework.service.StageProgressTracker stageProgress) {
+                                    io.agentmanager.framework.service.StageProgressTracker stageProgress,
+                                    String forwardedPrefix,
+                                    java.util.concurrent.ConcurrentHashMap<String, String> toolNames,
+                                    java.util.concurrent.ConcurrentHashMap<String, StringBuilder> toolResultBuffers,
+                                    java.util.Set<String> emittedFileIds) {
         // 为何丢租约必须立刻停写、终态帧为何不落库：见 TurnFinalizer#stopIfLeaseLost
         if (TurnFinalizer.stopIfLeaseLost(eventBus, lease, sessionId, sink, "[confirm]")) {
             if (turnStopWatcher != null) {
@@ -531,13 +554,29 @@ public class ConfirmController {
             return;
         }
 
-        // 工具名登记 + 参数/结果累积（ToolCallStartEvent 是唯一携带真实工具名的事件）
         if (event instanceof io.agentscope.core.event.ToolCallStartEvent start) {
+            if (start.getToolCallId() != null && start.getToolCallName() != null) {
+                toolNames.put(start.getToolCallId(), start.getToolCallName());
+            }
             toolSummary.onToolCallStart(start);
         } else if (event instanceof io.agentscope.core.event.ToolCallDeltaEvent d) {
             toolSummary.onToolCallDelta(d);
         } else if (event instanceof io.agentscope.core.event.ToolResultTextDeltaEvent r) {
             toolSummary.onToolResultDelta(r);
+            if (r.getToolCallId() != null && !AgentEventSseSerializer.isRemoteForwarded(event)) {
+                var tName = toolNames.getOrDefault(r.getToolCallId(), r.getToolCallName());
+                boolean explicit = "present_file".equals(tName) || "present_files".equals(tName) || "present_url".equals(tName);
+                if (explicit || (fileDeliveryService != null && fileDeliveryService.hasExternalUrlAllowlist())) {
+                    var buf = toolResultBuffers.computeIfAbsent(r.getToolCallId(), k -> new StringBuilder());
+                    synchronized (buf) {
+                        var delta = String.valueOf(r.getDelta());
+                        int room = TOOL_RESULT_BUFFER_MAX - buf.length();
+                        if (room > 0) {
+                            buf.append(delta.length() > room ? delta.substring(0, room) : delta);
+                        }
+                    }
+                }
+            }
         }
 
         // 本轮模型用量累积（chat-trace-observability-design §2.3）
@@ -552,10 +591,23 @@ public class ConfirmController {
             }
         }
 
-        if (stopRequested && event.getType() == io.agentscope.core.event.AgentEventType.AGENT_END
+        if (event.getType() == io.agentscope.core.event.AgentEventType.AGENT_END
                 && !AgentEventSseSerializer.isRemoteForwarded(event)) {
-            eventBus.emitSynthetic(sessionId, replyId, "cancelled",
-                "{\"type\":\"cancelled\",\"reason\":\"user_stopped\"}");
+            if (stopRequested) {
+                eventBus.emitSynthetic(sessionId, replyId, "cancelled",
+                    "{\"type\":\"cancelled\",\"reason\":\"user_stopped\"}");
+            } else if (sandboxOutputAutoPresenter != null
+                    && fileDeliveryService != null
+                    && runtimeService.findPendingConfirm(sessionId) == null) {
+                for (var asset : sandboxOutputAutoPresenter.collectUnpresentedOutputs(sessionId, userId)) {
+                    if (emittedFileIds.add(asset.id())) {
+                        eventBus.emitSynthetic(sessionId, replyId, "file_ready",
+                            AgentEventSseSerializer.payload(
+                                fileDeliveryService.buildFileReadyPayload(asset, forwardedPrefix)));
+                        fileDeliveryService.bindToSessionIfUnowned(asset, sessionId, replyId);
+                    }
+                }
+            }
         }
 
         // ★ 核心变化：事件写入 EventBus（而非直接写入 FluxSink）；
@@ -579,8 +631,30 @@ public class ConfirmController {
             log.debug("tool summary synthesis failed (sid={}): {}", sessionId, e.getMessage());
         }
 
-        // AGENT_END（仅 lead 自身事件）→ 关闭 EventBus：远程子 agent 转发的 AGENT_END
-        // 是 spawn 调用进行中的子任务终点，不终结 turn（同 ChatStreamController 收尾 guard）
+        if (event instanceof io.agentscope.core.event.ToolResultEndEvent tre
+                && tre.getToolCallId() != null
+                && !AgentEventSseSerializer.isRemoteForwarded(event)) {
+            var buf = toolResultBuffers.remove(tre.getToolCallId());
+            if (buf != null && (tre.getState() == null
+                    || tre.getState() == io.agentscope.core.message.ToolResultState.SUCCESS)) {
+                String raw;
+                synchronized (buf) { raw = buf.toString(); }
+                var tName = toolNames.getOrDefault(tre.getToolCallId(), tre.getToolCallName());
+                if ("present_file".equals(tName) || "present_files".equals(tName) || "present_url".equals(tName)) {
+                    emitConfirmExplicitFileReady(sessionId, replyId, raw, forwardedPrefix, emittedFileIds);
+                } else if (fileDeliveryService != null && fileDeliveryService.hasExternalUrlAllowlist()) {
+                    for (var asset : fileDeliveryService.captureExternalUrls(userId, raw)) {
+                        if (emittedFileIds.add(asset.id())) {
+                            eventBus.emitSynthetic(sessionId, replyId, "file_ready",
+                                AgentEventSseSerializer.payload(
+                                    fileDeliveryService.buildFileReadyPayload(asset, forwardedPrefix)));
+                            fileDeliveryService.bindToSessionIfUnowned(asset, sessionId, replyId);
+                        }
+                    }
+                }
+            }
+        }
+
         if (event.getType() == io.agentscope.core.event.AgentEventType.AGENT_END
                 && !AgentEventSseSerializer.isRemoteForwarded(event)) {
             endTurnAndLifecycle(eventBus, lease, sessionId, replyId, turnEnded);
@@ -610,9 +684,67 @@ public class ConfirmController {
      * 终态（错误回调/正常完成/AGENT_END 三入口经此汇聚），不挂 per-call stop()。
      * 首胜同时注销停止监视并清理本轮意图行（confirm 恢复段在租约到手前登记意图）。
      */
+    private void emitConfirmExplicitFileReady(String sessionId, String replyId, String raw,
+                                              String forwardedPrefix, java.util.Set<String> emittedFileIds) {
+        try {
+            var node = FILE_JSON.readTree(raw);
+            if (node != null && node.isTextual()) {
+                node = FILE_JSON.readTree(node.asText());
+            }
+            if (node == null || !node.isObject() || node.has("error")) {
+                return;
+            }
+            if (node.has("files") && node.get("files").isArray()) {
+                for (var item : node.get("files")) {
+                    emitConfirmSingleNode(item, sessionId, replyId, forwardedPrefix, emittedFileIds);
+                }
+                return;
+            }
+            emitConfirmSingleNode(node, sessionId, replyId, forwardedPrefix, emittedFileIds);
+        } catch (Exception e) {
+            log.warn("[confirm] file_ready synthesis failed: {}", e.getMessage());
+        }
+    }
+
+    private void emitConfirmSingleNode(com.fasterxml.jackson.databind.JsonNode node,
+                                       String sessionId, String replyId,
+                                       String forwardedPrefix, java.util.Set<String> emittedFileIds) {
+        if (node == null || !node.has("file_id")) {
+            return;
+        }
+        var fileId = node.get("file_id").asText();
+        if (!emittedFileIds.add(fileId)) {
+            return;
+        }
+        var fileName = node.has("file_name") && !node.get("file_name").isNull()
+            ? node.get("file_name").asText() : "file";
+        var mimeType = node.has("mime_type") && !node.get("mime_type").isNull()
+            ? node.get("mime_type").asText() : null;
+        long size = node.has("size") ? node.get("size").asLong() : 0;
+        var payload = fileDeliveryService != null
+            ? fileDeliveryService.buildFileReadyPayload(fileId, fileName, mimeType, size, forwardedPrefix)
+            : new LinkedHashMap<String, Object>(java.util.Map.of(
+                "type", "file_ready", "file_id", fileId, "file_name", fileName,
+                "size", size, "download_url", (forwardedPrefix == null ? "" : forwardedPrefix) + "/files/" + fileId));
+        eventBus.emitSynthetic(sessionId, replyId, "file_ready", AgentEventSseSerializer.payload(payload));
+        if (fileAssetStore != null) {
+            fileAssetStore.updateReplyId(fileId, replyId);
+            fileAssetStore.updateSessionId(fileId, sessionId);
+            if (sandboxOutputAutoPresenter != null) {
+                fileAssetStore.get(fileId).ifPresent(a ->
+                    sandboxOutputAutoPresenter.markPresented(sessionId, a.workspacePath()));
+            }
+        }
+    }
+
+
+
     private void endTurnAndLifecycle(SessionEventBus eventBus, TurnLeaseGuard lease,
                                      String sessionId, String replyId,
                                      java.util.concurrent.atomic.AtomicBoolean turnEnded) {
+        if (sandboxOutputAutoPresenter != null && runtimeService.findPendingConfirm(sessionId) == null) {
+            sandboxOutputAutoPresenter.clearTurn(sessionId);
+        }
         if (!TurnFinalizer.endTurn(eventBus, lease, sessionId, turnEnded)) {
             return;
         }

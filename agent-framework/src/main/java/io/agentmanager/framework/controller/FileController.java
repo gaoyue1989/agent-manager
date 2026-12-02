@@ -172,11 +172,15 @@ public class FileController {
         return ResponseEntity.ok(resp);
     }
 
-    /** 下载/预览：file_asset 元数据 + FileStorage 流式转发 */
+    public ResponseEntity<StreamingResponseBody> download(String fileId, int inline) {
+        return download(fileId, inline, null);
+    }
+
     @GetMapping("/{fileId}")
     public ResponseEntity<StreamingResponseBody> download(
             @PathVariable String fileId,
-            @RequestParam(value = "inline", required = false, defaultValue = "0") int inline) {
+            @RequestParam(value = "inline", required = false, defaultValue = "0") int inline,
+            @RequestHeader(value = "Range", required = false) String rangeHeader) {
         var cfg = props.file();
         if (!cfg.downloadEnabled()) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
@@ -205,22 +209,44 @@ public class FileController {
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
         }
 
-        // 响应头：Content-Type/Content-Length/Content-Disposition（inline 仅 image/text）
         var headers = new HttpHeaders();
         headers.setContentType(MediaType.parseMediaType(asset.mimeType()));
-        headers.setContentLength(asset.size());
-        boolean forceInline = inline == 1
-            && (asset.mimeType().startsWith("image/") || asset.mimeType().startsWith("text/"));
+        headers.set(HttpHeaders.ACCEPT_RANGES, "bytes");
+        boolean forceInline = inline == 1 && isInlinePreviewable(asset.mimeType());
         String disposition = forceInline ? "inline" : "attachment";
         headers.set(HttpHeaders.CONTENT_DISPOSITION, disposition
             + "; filename*=UTF-8''" + urlEncode(asset.fileName()));
         headers.set("X-Content-Type-Options", "nosniff");
         if (forceInline && needsCspSandbox(asset.mimeType())) {
-            // 存储型 XSS 阻断（issue #224）：可执行文档内联时隔离为不透明源并禁脚本
             headers.set("Content-Security-Policy", "sandbox");
         }
 
         var key = asset.storageKey();
+        long totalSize = asset.size();
+        if (rangeHeader != null && !rangeHeader.isBlank()) {
+            var parsed = parseSingleByteRange(rangeHeader, totalSize);
+            if (parsed == null) {
+                var rangeErrHeaders = new HttpHeaders();
+                rangeErrHeaders.set(HttpHeaders.ACCEPT_RANGES, "bytes");
+                rangeErrHeaders.set(HttpHeaders.CONTENT_RANGE, "bytes */" + totalSize);
+                return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    .headers(rangeErrHeaders).build();
+            }
+            long start = parsed[0];
+            long end = parsed[1];
+            long length = end - start + 1;
+            headers.setContentLength(length);
+            headers.set(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + totalSize);
+            StreamingResponseBody rangedBody = out -> {
+                try (InputStream in = fileStorage.read(key)) {
+                    in.skipNBytes(start);
+                    copyBounded(in, out, length);
+                }
+            };
+            return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT).headers(headers).body(rangedBody);
+        }
+
+        headers.setContentLength(totalSize);
         StreamingResponseBody body = out -> {
             try (InputStream in = fileStorage.read(key)) {
                 in.transferTo(out);
@@ -235,12 +261,83 @@ public class FileController {
      * 与 SVG 的预览需求）。text/html 与 mhtml 两别名为 2026-10-22 上传白名单新放行；
      * image/svg+xml 为存量同类暴露（SVG 顶层导航即执行脚本），一并纳入。
      */
+    private static final int RANGE_COPY_BUFFER_BYTES = 8192;
+
     private static boolean needsCspSandbox(String mime) {
-        String m = mime.toLowerCase();
+        if (mime == null) {
+            return false;
+        }
+        String m = mime.toLowerCase(Locale.ROOT);
         return m.startsWith("text/html")
+            || m.startsWith("text/xml")
+            || m.startsWith("application/xml")
+            || m.contains("+xml")
             || m.startsWith("multipart/related")
             || m.equals("application/x-mimearchive")
             || m.startsWith("image/svg");
+    }
+
+    private static boolean isInlinePreviewable(String mime) {
+        if (mime == null) {
+            return false;
+        }
+        String m = mime.toLowerCase(Locale.ROOT);
+        return m.startsWith("image/")
+            || m.startsWith("text/")
+            || m.startsWith("application/pdf")
+            || m.startsWith("application/json")
+            || m.startsWith("application/xml");
+    }
+
+    static long[] parseSingleByteRange(String header, long totalSize) {
+        if (totalSize <= 0 || header == null || header.contains(",")) {
+            return null;
+        }
+        var trimmed = header.trim();
+        if (!trimmed.toLowerCase(Locale.ROOT).startsWith("bytes=")) {
+            return null;
+        }
+        var spec = trimmed.substring("bytes=".length()).trim();
+        int dash = spec.indexOf('-');
+        if (dash < 0) {
+            return null;
+        }
+        var startStr = spec.substring(0, dash).trim();
+        var endStr = spec.substring(dash + 1).trim();
+        try {
+            long start;
+            long end;
+            if (startStr.isEmpty()) {
+                long suffix = Long.parseLong(endStr);
+                if (suffix <= 0) {
+                    return null;
+                }
+                start = Math.max(0L, totalSize - suffix);
+                end = totalSize - 1;
+            } else {
+                start = Long.parseLong(startStr);
+                end = endStr.isEmpty() ? totalSize - 1 : Math.min(Long.parseLong(endStr), totalSize - 1);
+            }
+            if (start < 0 || start >= totalSize || end < start) {
+                return null;
+            }
+            return new long[] { start, end };
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static void copyBounded(InputStream in, java.io.OutputStream out, long length) throws IOException {
+        long remaining = length;
+        byte[] buf = new byte[RANGE_COPY_BUFFER_BYTES];
+        while (remaining > 0) {
+            int read = in.read(buf, 0, (int) Math.min(buf.length, remaining));
+            if (read == -1) {
+                throw new java.io.EOFException("unexpected EOF before range length satisfied");
+            }
+            out.write(buf, 0, read);
+            remaining -= read;
+        }
     }
 
     /** 外部交付物代理下载客户端（连接池共享；超时收敛防慢端点拖死容器线程；重定向禁自动跟随） */
@@ -323,8 +420,7 @@ public class FileController {
         }
         upstream.headers().firstValue("Content-Length").map(Long::parseLong)
             .ifPresent(headers::setContentLength);
-        boolean forceInline = inline == 1
-            && (contentType.startsWith("image/") || contentType.startsWith("text/"));
+        boolean forceInline = inline == 1 && isInlinePreviewable(contentType);
         headers.set(HttpHeaders.CONTENT_DISPOSITION, (forceInline ? "inline" : "attachment")
             + "; filename*=UTF-8''" + urlEncode(asset.fileName()));
         headers.set("X-Content-Type-Options", "nosniff");

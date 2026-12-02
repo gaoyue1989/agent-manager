@@ -1737,6 +1737,80 @@ public class OpenSandbox extends AbstractBaseSandbox
         return osbSandbox.files().readStream(relPath);
     }
 
+    private static final int MAX_OUTPUT_SCAN_DEPTH = 3;
+    private static final int MAX_OUTPUT_SCAN_FILES = 100;
+
+    public record OutputFileStamp(long size, long mtimeSeconds) {
+    }
+
+    public java.util.Map<String, OutputFileStamp> snapshotOutputsDir(String outputsDir) {
+        var result = new java.util.LinkedHashMap<String, OutputFileStamp>();
+        if (outputsDir == null || outputsDir.isBlank()) {
+            return result;
+        }
+        var root = normalizeRel(outputsDir).replaceAll("/+$", "");
+        if (root.isBlank() || root.contains("..")) {
+            return result;
+        }
+        collectOutputsRecursive(root, root, 0, result);
+        return result;
+    }
+
+    private void collectOutputsRecursive(String root, String dir, int depth, java.util.Map<String, OutputFileStamp> out) {
+        if (depth > MAX_OUTPUT_SCAN_DEPTH || out.size() >= MAX_OUTPUT_SCAN_FILES) {
+            return;
+        }
+        List<com.alibaba.opensandbox.sandbox.domain.models.execd.filesystem.EntryInfo> entries;
+        try {
+            entries = osbSandbox.files().listDirectory(dir);
+        } catch (SandboxApiException e) {
+            if (!isPathMissing(e)) {
+                log.debug("[sandbox-open] snapshotOutputsDir list failed ({}): {}", dir, e.getMessage());
+            }
+            return;
+        } catch (Exception e) {
+            log.debug("[sandbox-open] snapshotOutputsDir list failed ({}): {}", dir, e.getMessage());
+            return;
+        }
+        if (entries == null) {
+            return;
+        }
+        for (var e : entries) {
+            if (out.size() >= MAX_OUTPUT_SCAN_FILES) {
+                break;
+            }
+            if (e == null) {
+                continue;
+            }
+            var typeStr = e.getType() != null ? e.getType().toLowerCase(java.util.Locale.ROOT) : "";
+            if (typeStr.contains("link")) {
+                continue;
+            }
+            var rawPath = e.getPath();
+            if (rawPath == null || rawPath.isBlank()) {
+                continue;
+            }
+            var norm = normalizeRel(rawPath).replaceAll("/+$", "");
+            if (norm.isBlank() || norm.contains("..") || (!norm.equals(root) && !norm.startsWith(root + "/"))) {
+                continue;
+            }
+            int slash = norm.lastIndexOf('/');
+            var name = slash >= 0 ? norm.substring(slash + 1) : norm;
+            if (name.isBlank() || name.startsWith(".")) {
+                continue;
+            }
+            if ("directory".equals(typeStr) || "dir".equals(typeStr)) {
+                collectOutputsRecursive(root, norm, depth + 1, out);
+            } else if (typeStr.isEmpty() || "file".equals(typeStr) || "regular".equals(typeStr)) {
+                var lower = name.toLowerCase(java.util.Locale.ROOT);
+                if (lower.endsWith(".tmp") || lower.endsWith(".part") || lower.endsWith(".swp")) {
+                    continue;
+                }
+                out.put(norm, new OutputFileStamp(e.getSize(), epochSeconds(e)));
+            }
+        }
+    }
+
     public OpenSandboxState getOsbState() {
         return state;
     }

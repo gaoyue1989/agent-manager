@@ -717,4 +717,24 @@ class FileToolsTest {
         verify(sandbox, never()).statWorkspaceFile(anyString());
         verify(sandbox, never()).openWorkspaceStream(anyString());
     }
+
+    @Test
+    void presentFilesHandlesBatchDeduplicationPartialErrorAndCap() throws Exception {
+        var workspaceReader = mock(io.agentmanager.framework.service.WorkspaceReader.class);
+        when(workspaceReader.readWorkspaceFile("alice", "outputs/a.txt")).thenReturn("aa".getBytes());
+        when(workspaceReader.readWorkspaceFile("alice", "outputs/b.pdf")).thenReturn("bb".getBytes());
+        when(workspaceReader.readWorkspaceFile("alice", "outputs/missing.txt")).thenReturn(null);
+        var batchTools = new FileTools(fileAssetStore, fileStorage, io.agentmanager.framework.controller.FileControllerTest.testProps(), sandboxRuntime, workspaceReader);
+        var ctx = RuntimeContext.builder().userId("alice").sessionId("s1").build();
+
+        var res = batchTools.presentFiles(ctx, java.util.List.of(
+            "outputs/a.txt", "outputs/a.txt", "outputs/b.pdf", "outputs/missing.txt"));
+        var node = new com.fasterxml.jackson.databind.ObjectMapper().readTree(res);
+        assertEquals(2, node.get("files").size());
+        assertEquals(1, node.get("errors").size());
+
+        var tooMany = java.util.stream.IntStream.range(0, 21).mapToObj(i -> "outputs/f" + i + ".txt").toList();
+        var capRes = batchTools.presentFiles(ctx, tooMany);
+        assertTrue(capRes.contains("exceeds 20 files limit"));
+    }
 }
