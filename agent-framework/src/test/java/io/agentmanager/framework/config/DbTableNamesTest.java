@@ -111,7 +111,7 @@ class DbTableNamesTest {
     }
 
     @Test
-    void storesEmitPrefixedTableNamesInSql() throws Exception {
+    void storesEmitPrefixedTableNamesInSql(@org.junit.jupiter.api.io.TempDir Path tempDir) throws Exception {
         var ds = mock(DataSource.class);
         var conn = mock(Connection.class);
         var ps = mock(PreparedStatement.class);
@@ -142,7 +142,7 @@ class DbTableNamesTest {
         var s3Props = new SkillStorageProperties("s3", "", "v1", "", "", "", "b", "p", 0L, "merge");
         var s3Sync = new io.agentmanager.framework.service.S3SkillSyncService(
             mock(io.agentmanager.framework.service.storage.S3SkillStore.class),
-            ds, names, s3Props, Path.of("/tmp/s3-prefix-test"), null, null);
+            ds, names, s3Props, tempDir.resolve("s3-prefix-test"), null, null);
         s3Sync.pollAndSync();
         try {
             s3Sync.writeSkillContent("alpha", "body");

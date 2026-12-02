@@ -463,9 +463,7 @@ public class SkillManageService {
         boolean directChild = direct.getParent() != null && direct.getParent().equals(root)
             && !name.startsWith(".") && Files.isDirectory(direct);
         try (var stream = Files.list(skillsDir)) {
-            var matched = SkillZipSupport.canonicalDirIndex(stream.filter(Files::isDirectory)
-                    .filter(p -> !p.getFileName().toString().startsWith("."))
-                    .toList())
+            var matched = SkillZipSupport.canonicalDirIndex(stream.filter(Files::isDirectory).toList())
                 .get(name);
             if (matched != null) {
                 return matched;

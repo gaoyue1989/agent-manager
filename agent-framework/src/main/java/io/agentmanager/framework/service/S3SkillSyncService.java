@@ -55,7 +55,6 @@ public class S3SkillSyncService {
     private final SkillStorageProperties storageProps;
     private final Path skillsDir;
     private final Path stagingDir;
-    private final Path syncTempRoot;
     private final ObjectProvider<SkillBundleService> bundleServiceProvider;
     private final AtomicLong appliedRevision = new AtomicLong(-1L);
     private final AtomicBoolean bootstrapped = new AtomicBoolean(false);
@@ -78,7 +77,6 @@ public class S3SkillSyncService {
             Path.of(agentProps.resolvedConfigDir()).resolve("skills"),
             storageProps.stagingDir() != null && !storageProps.stagingDir().isBlank()
                 ? Path.of(storageProps.stagingDir()) : null,
-            Path.of(agentProps.resolvedWorkspaceBaseDir()).resolve("tmp").resolve("skills-sync"),
             bundleServiceProvider
         );
     }
@@ -90,27 +88,6 @@ public class S3SkillSyncService {
             SkillStorageProperties storageProps,
             Path skillsDir,
             Path stagingDir,
-            ObjectProvider<SkillBundleService> bundleServiceProvider) {
-        this(
-            s3Store,
-            dataSource,
-            tableNames,
-            storageProps,
-            skillsDir,
-            stagingDir,
-            skillsDir.toAbsolutePath().normalize().getParent().resolve(".skills-sync-tmp"),
-            bundleServiceProvider
-        );
-    }
-
-    public S3SkillSyncService(
-            S3SkillStore s3Store,
-            DataSource dataSource,
-            DbTableNames tableNames,
-            SkillStorageProperties storageProps,
-            Path skillsDir,
-            Path stagingDir,
-            Path syncTempRoot,
             ObjectProvider<SkillBundleService> bundleServiceProvider) {
         this.s3Store = s3Store;
         this.dataSource = dataSource;
@@ -118,7 +95,6 @@ public class S3SkillSyncService {
         this.storageProps = storageProps;
         this.skillsDir = skillsDir;
         this.stagingDir = stagingDir;
-        this.syncTempRoot = syncTempRoot;
         this.bundleServiceProvider = bundleServiceProvider;
     }
 
@@ -140,7 +116,11 @@ public class S3SkillSyncService {
 
     private void startBackgroundPolling() {
         long intervalMs = storageProps.syncIntervalMs();
-        if (intervalMs <= 0 || pollExecutor != null) {
+        if (intervalMs <= 0) {
+            log.warn("S3SkillSyncService background polling disabled because SKILL_SYNC_INTERVAL_MS={} (<= 0)", intervalMs);
+            return;
+        }
+        if (pollExecutor != null) {
             return;
         }
         ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -156,7 +136,15 @@ public class S3SkillSyncService {
     public void shutdown() {
         ScheduledExecutorService exec = this.pollExecutor;
         if (exec != null) {
-            exec.shutdownNow();
+            exec.shutdown();
+            try {
+                if (!exec.awaitTermination(5, TimeUnit.SECONDS)) {
+                    exec.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                exec.shutdownNow();
+            }
         }
     }
 
@@ -173,6 +161,9 @@ public class S3SkillSyncService {
         } catch (Exception e) {
             log.warn("S3SkillSyncService poll failed (keeping current revision {}): {}",
                 appliedRevision.get(), e.getMessage());
+        } catch (Throwable t) {
+            log.error("S3SkillSyncService poll encountered fatal error (keeping current revision {}): {}",
+                appliedRevision.get(), t.getMessage(), t);
         }
     }
 
@@ -301,8 +292,7 @@ public class S3SkillSyncService {
                 return;
             }
             Files.createDirectories(skillsDir);
-            Files.createDirectories(syncTempRoot);
-            tmpDir = syncTempRoot.resolve("sync-" + targetRevision + "-" + UUID.randomUUID().toString().substring(0, 8));
+            tmpDir = skillsDir.resolve(".sync-" + targetRevision + "-" + UUID.randomUUID().toString().substring(0, 8));
             Files.createDirectories(tmpDir);
             s3Store.downloadAllSkills(tmpDir, targetRevision);
 

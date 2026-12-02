@@ -215,6 +215,45 @@ class S3SkillSyncServiceTest {
 
         assertEquals("---\nname: alpha\ndescription: v2\n---\nalpha-v2",
             Files.readString(cfgB.resolve("skills/alpha/SKILL.md")));
+        assertEquals("[]", fakeDb.deletedSkillsJson("bucket/ow-svc"));
+    }
+
+    @Test
+    void fingerprintAndSdkRepositoryIgnoreHiddenSyncTempDir() throws Exception {
+        Path skillsDir = tempDir.resolve("hidden-check/skills");
+        writeSkill(skillsDir, "alpha", "---\nname: alpha\ndescription: demo\n---\nbody", false);
+        Files.writeString(skillsDir.resolve("alpha/.env.example"), "K=V\n", StandardCharsets.UTF_8);
+
+        String fpBefore = io.agentmanager.framework.sandbox.opensandbox.PackageSourceFingerprint.of(skillsDir);
+
+        Path hiddenSync = skillsDir.resolve(".sync-99-abcdef12");
+        writeSkill(hiddenSync, "beta", "---\nname: beta\ndescription: temp\n---\ntemp", false);
+
+        String fpDuring = io.agentmanager.framework.sandbox.opensandbox.PackageSourceFingerprint.of(skillsDir);
+        assertEquals(fpBefore, fpDuring);
+
+        var repo = new io.agentscope.core.skill.repository.FileSystemSkillRepository(skillsDir, false);
+        assertEquals(java.util.List.of("alpha"), repo.getAllSkillNames());
+    }
+
+    @Test
+    void pollAndSyncSurvivesErrorThrowable() throws Exception {
+        var fakeS3 = new InMemoryS3SkillStore();
+        var fakeDb = new InMemorySyncDb();
+        Path cfg = tempDir.resolve("err-cfg");
+        var props = new SkillStorageProperties("s3", "", "v1", "", "", "", "bucket", "err-svc", 0L, "merge");
+        var sync = new S3SkillSyncService(fakeS3, fakeDb.dataSource(), DbTableNames.unprefixed(), props,
+            cfg.resolve("skills"), null, providerOf(null));
+        sync.syncOnStartup();
+
+        DataSource flakyDs = mock(DataSource.class);
+        when(flakyDs.getConnection()).thenThrow(new NoClassDefFoundError("simulated"));
+        var flakySync = new S3SkillSyncService(fakeS3, flakyDs, DbTableNames.unprefixed(), props,
+            cfg.resolve("skills"), null, providerOf(null));
+        var bootstrappedField = S3SkillSyncService.class.getDeclaredField("bootstrapped");
+        bootstrappedField.setAccessible(true);
+        ((java.util.concurrent.atomic.AtomicBoolean) bootstrappedField.get(flakySync)).set(true);
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(flakySync::pollAndSync);
     }
 
     private static void writeSkill(Path root, String name, String skillMd, boolean withExecScript) throws IOException {
@@ -421,6 +460,11 @@ class S3SkillSyncServiceTest {
                 return conn;
             });
             return ds;
+        }
+
+        String deletedSkillsJson(String key) {
+            Row row = syncRows.get(key);
+            return row != null ? row.deletedSkillsJson : null;
         }
 
         private static final class Row {
