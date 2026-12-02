@@ -155,6 +155,7 @@ public class AguiRunController {
         new java.util.concurrent.ConcurrentHashMap<>();
 
     private static final int PRESENT_FILE_BUFFER_MAX = 64 * 1024;
+    private volatile io.agentmanager.framework.service.FileDeliveryService cachedFileDelivery;
 
     public AguiRunController(AgentRuntimeService runtimeService,
                              TurnLeaseStore turnLeaseStore,
@@ -459,6 +460,7 @@ public class AguiRunController {
                 : null;
             var renderer = new AguiTailRenderer(threadId, runId);
             var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+            var emittedFileIds = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
             var busSub = new java.util.concurrent.atomic.AtomicReference<reactor.core.Disposable>();
 
             try {
@@ -534,7 +536,7 @@ public class AguiRunController {
                     .subscribe(
                         event -> handleEventAndEmit(event, threadId, runId, userId, lease, sink,
                             turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, codecCtx,
-                            turnBucketKeys, skills, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
+                            turnBucketKeys, emittedFileIds, skills, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
                         e -> {
                             log.warn("[agui] run stream error (sid={}): {}", threadId, e.getMessage());
                             emitStreamError(threadId, runId, lease, e);
@@ -659,6 +661,7 @@ public class AguiRunController {
                 : null;
             var renderer = new AguiTailRenderer(threadId, runId);
             var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+            var emittedFileIds = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
 
             var pending = runtimeService.findPendingConfirm(threadId);
             if (pending != null) {
@@ -713,7 +716,7 @@ public class AguiRunController {
             resumeFlux.subscribe(
                 event -> handleEventAndEmit(event, threadId, runId, userId, lease, sink,
                     turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, codecCtx,
-                    turnBucketKeys, turnSkills, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
+                    turnBucketKeys, emittedFileIds, turnSkills, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
                 e -> {
                     log.warn("[agui] resume stream error (sid={}): {}", threadId, e.getMessage());
                     emitStreamError(threadId, runId, lease, e);
@@ -788,6 +791,7 @@ public class AguiRunController {
                                     TurnToolSummaryTracker toolSummary,
                                     AguiStreamContext codecCtx,
                                     java.util.Set<String> turnBucketKeys,
+                                    java.util.Set<String> emittedFileIds,
                                     java.util.List<String> turnSkills,
                                     String forwardedPrefix,
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
@@ -851,10 +855,14 @@ public class AguiRunController {
         }
 
         if (event instanceof ToolResultTextDeltaEvent trd
-                && (isTool(trd.getToolCallId(), "present_file", trd.getToolCallName())
-                    || isTool(trd.getToolCallId(), "present_url", trd.getToolCallName()))) {
-            turnBucketKeys.add(trd.getToolCallId());
-            accumulatePresentFile(trd.getToolCallId(), String.valueOf(trd.getDelta()));
+                && trd.getToolCallId() != null
+                && !AgentEventSseSerializer.isRemoteForwarded(event)) {
+            boolean explicitFileTool = isTool(trd.getToolCallId(), "present_file", trd.getToolCallName())
+                || isTool(trd.getToolCallId(), "present_url", trd.getToolCallName());
+            if (explicitFileTool || fileDelivery().hasExternalUrlAllowlist()) {
+                turnBucketKeys.add(trd.getToolCallId());
+                accumulatePresentFile(trd.getToolCallId(), String.valueOf(trd.getDelta()));
+            }
         }
 
         if (event instanceof ToolCallStartEvent start) {
@@ -926,9 +934,16 @@ public class AguiRunController {
         }
 
         if (event instanceof ToolResultEndEvent tre
-                && ("present_file".equals(tre.getToolCallName())
-                    || "present_url".equals(tre.getToolCallName()))) {
-            emitFileReady(sessionId, replyId, tre.getToolCallId(), forwardedPrefix);
+                && tre.getToolCallId() != null
+                && !AgentEventSseSerializer.isRemoteForwarded(event)) {
+            if (tre.getState() != null && tre.getState() != io.agentscope.core.message.ToolResultState.SUCCESS) {
+                presentFileBuffers.remove(tre.getToolCallId());
+            } else if (isTool(tre.getToolCallId(), "present_file", tre.getToolCallName())
+                    || isTool(tre.getToolCallId(), "present_url", tre.getToolCallName())) {
+                emitFileReady(sessionId, replyId, tre.getToolCallId(), forwardedPrefix, emittedFileIds);
+            } else if (fileDelivery().hasExternalUrlAllowlist()) {
+                captureAndEmitExternalUrls(sessionId, replyId, userId, tre.getToolCallId(), forwardedPrefix, emittedFileIds);
+            }
         }
 
         if (event.getType() == AgentEventType.AGENT_END
@@ -1023,8 +1038,37 @@ public class AguiRunController {
         eventBus.emitSyntheticAgui(sessionId, replyId, type, payload, pa);
     }
 
+    private io.agentmanager.framework.service.FileDeliveryService fileDelivery() {
+        var cached = cachedFileDelivery;
+        if (cached == null) {
+            cached = new io.agentmanager.framework.service.FileDeliveryService(fileAssetStore, props);
+            cachedFileDelivery = cached;
+        }
+        return cached;
+    }
+
+    private void captureAndEmitExternalUrls(String sessionId, String replyId, String userId,
+                                            String toolCallId, String forwardedPrefix,
+                                            java.util.Set<String> emittedFileIds) {
+        var buf = presentFileBuffers.remove(toolCallId);
+        if (buf == null) return;
+        String raw;
+        synchronized (buf) { raw = buf.toString(); }
+        var delivery = fileDelivery();
+        for (var asset : delivery.captureExternalUrls(userId, raw)) {
+            if (emittedFileIds != null && !emittedFileIds.add(asset.id())) {
+                continue;
+            }
+            var payload = delivery.buildFileReadyPayload(asset, forwardedPrefix);
+            emitSyntheticAgui(sessionId, replyId, "file_ready",
+                AgentEventSseSerializer.payload(payload));
+            delivery.bindToSessionIfUnowned(asset, sessionId, replyId);
+            log.info("[agui] auto file_ready emitted for {} (sid={})", asset.fileName(), sessionId);
+        }
+    }
+
     private void emitFileReady(String sessionId, String replyId, String toolCallId,
-                               String forwardedPrefix) {
+                               String forwardedPrefix, java.util.Set<String> emittedFileIds) {
         var buf = presentFileBuffers.remove(toolCallId);
         if (buf == null) return;
         String json;
@@ -1034,20 +1078,23 @@ public class AguiRunController {
             if (node != null && node.isTextual()) {
                 node = JSON.readTree(node.asText());
             }
+            if (node != null && node.has("error")) {
+                return;
+            }
             if (node == null || !node.isObject() || !node.has("file_id")) {
                 log.warn("[agui] file tool result missing file_id, skip file_ready (sid={})", sessionId);
                 return;
             }
             var fileId = node.get("file_id").asText();
-            var payload = new LinkedHashMap<String, Object>();
-            payload.put("type", "file_ready");
-            payload.put("file_id", fileId);
-            payload.put("file_name", node.has("file_name") && !node.get("file_name").isNull()
-                ? node.get("file_name").asText() : "file");
-            payload.put("mime_type", node.has("mime_type") && !node.get("mime_type").isNull()
-                ? node.get("mime_type").asText() : null);
-            payload.put("size", node.has("size") ? node.get("size").asLong() : 0);
-            payload.put("download_url", (forwardedPrefix == null ? "" : forwardedPrefix) + "/files/" + fileId);
+            if (emittedFileIds != null && !emittedFileIds.add(fileId)) {
+                return;
+            }
+            var fileName = node.has("file_name") && !node.get("file_name").isNull()
+                ? node.get("file_name").asText() : "file";
+            var mimeType = node.has("mime_type") && !node.get("mime_type").isNull()
+                ? node.get("mime_type").asText() : null;
+            long size = node.has("size") ? node.get("size").asLong() : 0;
+            var payload = fileDelivery().buildFileReadyPayload(fileId, fileName, mimeType, size, forwardedPrefix);
             emitSyntheticAgui(sessionId, replyId, "file_ready",
                 AgentEventSseSerializer.payload(payload));
             if (fileAssetStore != null) {
