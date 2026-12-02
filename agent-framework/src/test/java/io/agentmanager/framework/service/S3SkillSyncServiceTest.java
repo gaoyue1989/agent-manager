@@ -256,6 +256,23 @@ class S3SkillSyncServiceTest {
         org.junit.jupiter.api.Assertions.assertDoesNotThrow(flakySync::pollAndSync);
     }
 
+    @Test
+    void startupCleansStaleSyncDirs() throws Exception {
+        var fakeS3 = new InMemoryS3SkillStore();
+        var fakeDb = new InMemorySyncDb();
+        Path skillsDir = tempDir.resolve("stale-cfg/skills");
+        Path stale = skillsDir.resolve(".sync-12-deadbeef");
+        writeSkill(stale, "leftover", "---\nname: leftover\ndescription: x\n---\nx", false);
+        assertTrue(Files.isDirectory(stale));
+
+        var props = new SkillStorageProperties("s3", "", "v1", "", "", "", "bucket", "stale-svc", 0L, "merge");
+        var sync = new S3SkillSyncService(fakeS3, fakeDb.dataSource(), DbTableNames.unprefixed(), props,
+            skillsDir, null, providerOf(null));
+        sync.syncOnStartup();
+
+        assertFalse(Files.exists(stale));
+    }
+
     private static void writeSkill(Path root, String name, String skillMd, boolean withExecScript) throws IOException {
         Path dir = root.resolve(name);
         Files.createDirectories(dir);

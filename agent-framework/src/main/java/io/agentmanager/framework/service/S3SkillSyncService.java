@@ -103,6 +103,7 @@ public class S3SkillSyncService {
             return;
         }
         try {
+            cleanupStaleSyncDirs();
             long rev = seedPackageSkillsIfNewVersion();
             syncFromS3ToLocal(rev, false);
             startBackgroundPolling();
@@ -111,6 +112,21 @@ public class S3SkillSyncService {
         } catch (Exception e) {
             bootstrapped.set(false);
             throw new IllegalStateException("S3 skill startup sync failed: " + e.getMessage(), e);
+        }
+    }
+
+    private void cleanupStaleSyncDirs() {
+        if (!Files.isDirectory(skillsDir)) {
+            return;
+        }
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(skillsDir, ".sync-*")) {
+            for (Path entry : stream) {
+                if (Files.isDirectory(entry)) {
+                    SkillZipSupport.deleteRecursive(entry);
+                }
+            }
+        } catch (IOException e) {
+            log.warn("S3SkillSyncService failed to clean stale .sync-* dirs: {}", e.getMessage());
         }
     }
 
