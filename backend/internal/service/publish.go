@@ -576,9 +576,9 @@ func (c *Core) UpdateEnv(id uint, env map[string]string, secretKeys []string) (*
 	rollback := func(cause error) {
 		c.rollbackProvision(VikingAccountID(svc.K8sName), created, cause)
 	}
-	oldParams := c.params(svc.K8sName, svc.Image, oldPlain, int32(svc.Replicas), c.pkgDir(svc.PackageID))
+	oldParams := applySpec(c.params(svc.K8sName, svc.Image, oldPlain, int32(svc.Replicas), c.pkgDir(svc.PackageID)), svc.Spec)
 	oldParams.EnvSecret = oldSecret
-	params := c.params(svc.K8sName, svc.Image, plain, int32(svc.Replicas), c.pkgDir(svc.PackageID))
+	params := applySpec(c.params(svc.K8sName, svc.Image, plain, int32(svc.Replicas), c.pkgDir(svc.PackageID)), svc.Spec)
 	params.EnvSecret = secret
 	if err := c.applyServiceEnvObjects(params); err != nil {
 		if restoreErr := c.applyServiceEnvObjects(oldParams); restoreErr != nil {
@@ -591,7 +591,19 @@ func (c *Core) UpdateEnv(id uint, env map[string]string, secretKeys []string) (*
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := c.K8s.RestartDeployment(ctx, c.Cfg.Namespace, svc.K8sName); err != nil {
+	if storageLayoutChanged(oldPlain, plain) {
+		dep, err := c.deployBuilder().Build(params)
+		if err != nil {
+			_ = c.applyServiceEnvObjects(oldParams)
+			rollback(err)
+			return nil, fmt.Errorf("deployment: %w", err)
+		}
+		if err := c.K8s.EnsureDeployment(dep); err != nil {
+			_ = c.applyServiceEnvObjects(oldParams)
+			rollback(err)
+			return nil, err
+		}
+	} else if err := c.K8s.RestartDeployment(ctx, c.Cfg.Namespace, svc.K8sName); err != nil {
 		if restoreErr := c.applyServiceEnvObjects(oldParams); restoreErr != nil {
 			log.Printf("[openviking] ERROR: K8s env rollback failed for svc=%s (account=%s): %v; keeping OpenViking account",
 				svc.K8sName, VikingAccountID(svc.K8sName), restoreErr)
@@ -906,6 +918,22 @@ func (c *Core) Delete(id uint) error {
 }
 
 // ---- 内部工具 ----
+
+func storageLayoutChanged(oldEnv, newEnv map[string]string) bool {
+	if k8s.S3SkillsEnabled(oldEnv) != k8s.S3SkillsEnabled(newEnv) ||
+		k8s.S3FilesEnabled(oldEnv) != k8s.S3FilesEnabled(newEnv) {
+		return true
+	}
+	if !k8s.S3SkillsEnabled(newEnv) {
+		return false
+	}
+	for _, k := range []string{"SKILL_STAGING_DIR", "OAF_PACKAGE_VERSION", "SKILL_STORAGE_S3_PREFIX"} {
+		if strings.TrimSpace(oldEnv[k]) != strings.TrimSpace(newEnv[k]) {
+			return true
+		}
+	}
+	return false
+}
 
 func (c *Core) params(k8sName, image string, env map[string]string, replicas int32, subPath string) k8s.ObjectParams {
 	return k8s.ObjectParams{

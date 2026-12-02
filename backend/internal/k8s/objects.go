@@ -40,9 +40,13 @@ const (
 	PVCName             = "platform-data"
 	// 文件存储可写挂载（file-upload-download-plan §13 P1 跨模块）：
 	// platform-data PVC subPath "files/" 挂 /data/files，业务 agent 文件上传/产出落此处。
-	FilesVolumeName = "agent-files"
-	FilesSubPath    = "files"
-	FilesMountPath  = "/data/files"
+	FilesVolumeName         = "agent-files"
+	FilesEmptyDirVolumeName = "agent-files-local"
+	FilesSubPath            = "files"
+	FilesMountPath          = "/data/files"
+	SkillsCacheVolumeName   = "skills-cache"
+	SkillsCacheMountPath    = "/config/skills"
+	OafPackageMountPath     = "/oaf-package"
 	// 日志规范挂载：/applog/${HOST_NAME}/trace.log 为容器云日志采集唯一来源，logback 写入该目录
 	ApplogVolumeName = "applog"
 	ApplogMountPath  = "/applog"
@@ -158,12 +162,22 @@ func stringMapToBytes(m map[string]string) map[string][]byte {
 	return out
 }
 
+func S3SkillsEnabled(env map[string]string) bool {
+	return strings.EqualFold(strings.TrimSpace(env["SKILL_STORAGE_TYPE"]), "s3")
+}
+
+func S3FilesEnabled(env map[string]string) bool {
+	return strings.EqualFold(strings.TrimSpace(env["FILE_STORAGE_TYPE"]), "s3")
+}
+
 // Deployment 构造业务 Deployment（固定注入保留键 + PVC subPath 挂载 /config）。
 func Deployment(p ObjectParams) *appsv1.Deployment {
 	replicas := p.Replicas
 	if replicas < 1 {
 		replicas = 1
 	}
+	s3Skills := S3SkillsEnabled(p.Env)
+	s3Files := S3FilesEnabled(p.Env)
 	fixedEnv := []corev1.EnvVar{
 		{Name: "AGENT_CONFIG_DIR", Value: "/config"},
 		{Name: "AGENT_WORKSPACE_DIR", Value: "/workspace"},
@@ -172,6 +186,49 @@ func Deployment(p ObjectParams) *appsv1.Deployment {
 		// 日志规范：HOST_NAME=Pod Name（downward API），logback 据此拼日志路径 /applog/${HOST_NAME}
 		// 与日志内容 [HOST_NAME] 字段；APP_NAME 不注入，由业务 env 可选指定，缺省 agent-framework
 		{Name: "HOST_NAME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}},
+	}
+	if s3Skills {
+		if strings.TrimSpace(p.Env["SKILL_STAGING_DIR"]) == "" {
+			fixedEnv = append(fixedEnv, corev1.EnvVar{Name: "SKILL_STAGING_DIR", Value: OafPackageMountPath + "/skills"})
+		}
+		if strings.TrimSpace(p.Env["OAF_PACKAGE_VERSION"]) == "" && p.SubPath != "" {
+			fixedEnv = append(fixedEnv, corev1.EnvVar{Name: "OAF_PACKAGE_VERSION", Value: p.SubPath})
+		}
+		if strings.TrimSpace(p.Env["SKILL_STORAGE_S3_PREFIX"]) == "" {
+			fixedEnv = append(fixedEnv, corev1.EnvVar{Name: "SKILL_STORAGE_S3_PREFIX", Value: "oaf-skills/" + p.K8sName})
+		}
+	}
+	volumeMounts := []corev1.VolumeMount{
+		{Name: FilesVolumeName, MountPath: "/config", SubPath: p.SubPath, ReadOnly: true},
+		{Name: WorkspaceVolumeName, MountPath: WorkspaceMountPath},
+	}
+	if s3Files {
+		volumeMounts = append(volumeMounts, corev1.VolumeMount{Name: FilesEmptyDirVolumeName, MountPath: FilesMountPath})
+	} else {
+		volumeMounts = append(volumeMounts, corev1.VolumeMount{Name: FilesVolumeName, MountPath: FilesMountPath, SubPath: FilesSubPath})
+	}
+	volumeMounts = append(volumeMounts, corev1.VolumeMount{Name: ApplogVolumeName, MountPath: ApplogMountPath})
+	if s3Skills {
+		volumeMounts = append(volumeMounts,
+			corev1.VolumeMount{Name: SkillsCacheVolumeName, MountPath: SkillsCacheMountPath},
+			corev1.VolumeMount{Name: FilesVolumeName, MountPath: OafPackageMountPath, SubPath: p.SubPath, ReadOnly: true},
+		)
+	}
+	volumes := []corev1.Volume{
+		{
+			Name: FilesVolumeName,
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: orDefault(p.PVCName, PVCName)},
+			},
+		},
+		{Name: WorkspaceVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		{Name: ApplogVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+	}
+	if s3Files {
+		volumes = append(volumes, corev1.Volume{Name: FilesEmptyDirVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	}
+	if s3Skills {
+		volumes = append(volumes, corev1.Volume{Name: SkillsCacheVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	}
 	probe := &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
@@ -210,17 +267,8 @@ func Deployment(p ObjectParams) *appsv1.Deployment {
 							{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: EnvSecretName(p.K8sName)}}},
 							{ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: p.K8sName + "-env"}}},
 						},
-						Env: fixedEnv,
-						VolumeMounts: []corev1.VolumeMount{
-							// OAF 包只读挂载到 /config（同一可写卷的只读 subPath）；工作区为独立可写空目录
-							{Name: FilesVolumeName, MountPath: "/config", SubPath: p.SubPath, ReadOnly: true},
-							{Name: WorkspaceVolumeName, MountPath: WorkspaceMountPath},
-							// 文件存储可写挂载：platform-data subPath files/ → /data/files（FILE_STORAGE_LOCAL_DIR）
-							// 与 /config 共用同一卷（agent-files）——避免同 PVC 双 volume 引用
-							{Name: FilesVolumeName, MountPath: FilesMountPath, SubPath: FilesSubPath},
-							// 日志规范：/applog/${HOST_NAME}/trace.log 为容器云日志采集唯一来源
-							{Name: ApplogVolumeName, MountPath: ApplogMountPath},
-						},
+						Env:            fixedEnv,
+						VolumeMounts:   volumeMounts,
 						ReadinessProbe: withDelay(probe, 15, 5),
 						LivenessProbe:  withDelay(probe, 60, 15),
 						Resources: corev1.ResourceRequirements{
@@ -234,20 +282,7 @@ func Deployment(p ObjectParams) *appsv1.Deployment {
 							},
 						},
 					}},
-					Volumes: []corev1.Volume{
-						{
-							// 单一可写卷（agent-files）：/config 与 /data/files 均挂载其上
-							// （/config 为只读 subPath，/data/files 为可写 subPath）。
-							// 不设 ForceReadOnly——同一 PVC 不可同时以 ro/rw 双 volume 引用
-							Name: FilesVolumeName,
-							VolumeSource: corev1.VolumeSource{
-								PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: orDefault(p.PVCName, PVCName)},
-							},
-						},
-						{Name: WorkspaceVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-						// 日志目录卷（emptyDir，同 workspace 模式，非 root appuser 可写）
-						{Name: ApplogVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-					},
+					Volumes: volumes,
 				},
 			},
 		},

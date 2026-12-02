@@ -15,7 +15,9 @@ import { classifyConfirmFailure, createConfirmCard, type ConfirmCard, type Confi
 import { isQuotaError, makeQuotaError, parseQuota409, quotaFromSseError, stopThreadUrl } from "@/lib/sandbox-quota";
 import { contextMessagesFromHistory, isWelcomeState } from "@/lib/session-context";
 import { readSseStream } from "@/lib/sse";
+import ArtifactDrawer from "./ArtifactDrawer";
 import MessageItem from "./MessageItem";
+import { buildArchiveUrl } from "@/lib/artifact-preview";
 import PermissionCard from "./PermissionCard";
 import QuotaErrorCard from "./QuotaErrorCard";
 import type { AttachItem, ChatMsg, FileCard, ModelOption, ThreadItem } from "./types";
@@ -90,6 +92,9 @@ export default function ChatPane({
   const [messages, setMessages] = useState<ChatMsg[]>([{ role: "system", content: GREETING }]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
+  const [activeSessionId, setActiveSessionId] = useState("");
   const confirmInFlight = useRef(false);
   // 刷新续传的订阅句柄（AbortController）：卸载时中断订阅
   const resumeRef = useRef<AbortController | null>(null);
@@ -555,8 +560,11 @@ export default function ChatPane({
     sessionLoading.current = true;
     setAttachments([]);
     setInput("");
+    setDrawerOpen(false);
+    setActiveArtifactId(null);
     persistSessionId(persistKey, item.peer, persistCookie);
     sessionId.current = item.peer;
+    setActiveSessionId(item.peer);
     // 回显该会话绑定的模型（无绑定/已被删除 → 系统默认）
     setModelId(item.model && item.model.trim() ? item.model : "system");
     setHistoryLoading(true);
@@ -587,6 +595,9 @@ export default function ChatPane({
     // 新建残留 sid，正文与回放目标错配且污染调试 Tab 恢复点
     if (initialSessionId) persistSessionId(persistKey, sid, persistCookie);
     sessionId.current = sid;
+    setActiveSessionId(sid);
+    setDrawerOpen(false);
+    setActiveArtifactId(null);
     let cancelled = false;
     setHistoryLoading(true);
     loadHistory(sid).then((msgs) => {
@@ -750,13 +761,37 @@ export default function ChatPane({
     if (sessionLocked || sessionLoading.current || confirmInFlight.current) return;
     setAttachments([]);
     setInput("");
+    setDrawerOpen(false);
+    setActiveArtifactId(null);
     const sid = `webui-${uid()}`;
     persistSessionId(persistKey, sid, persistCookie);
     sessionId.current = sid;
+    setActiveSessionId(sid);
     setMessages([{ role: "system", content: "已开启新会话。" }]);
   };
 
   const renderItems = useMemo(() => groupRenderItems(messages), [messages]);
+
+  const sessionArtifacts = useMemo(() => {
+    const seen = new Set<string>();
+    const out: FileCard[] = [];
+    for (const m of messages) {
+      if (!m.files?.length) continue;
+      for (const f of m.files) {
+        if (!f.file_id || seen.has(f.file_id)) continue;
+        seen.add(f.file_id);
+        out.push(f);
+      }
+    }
+    return out;
+  }, [messages]);
+
+  const handlePreviewFile = useCallback((file: FileCard) => {
+    setActiveArtifactId(file.file_id);
+    setDrawerOpen(true);
+  }, []);
+
+  const sessionArchiveUrl = buildArchiveUrl(agentBase, activeSessionId);
 
   // 欢迎态下除问候语外的系统提示（新会话/上传失败等）仍需展示，避免信息丢失
   const welcomeNotices = messages.filter((m) => m.role === "context" || (m.role === "system" && m.content !== GREETING));
@@ -850,8 +885,8 @@ export default function ChatPane({
                   <button onClick={() => selectSession(t)} disabled={sessionLocked}
                     data-testid="history-item"
                     className={`w-full rounded-lg px-2.5 py-2 text-left transition disabled:opacity-50 ${
-                      sessionId.current === t.peer ? "bg-blue-50 ring-1 ring-blue-100" : "hover:bg-gray-100/70"}`}>
-                    <span className={`block truncate text-xs ${sessionId.current === t.peer ? "font-medium text-blue-700" : "text-gray-600"}`}>
+                      activeSessionId === t.peer ? "bg-blue-50 ring-1 ring-blue-100" : "hover:bg-gray-100/70"}`}>
+                    <span className={`block truncate text-xs ${activeSessionId === t.peer ? "font-medium text-blue-700" : "text-gray-600"}`}>
                       {t.title || t.peer}
                     </span>
                     <span className="mt-0.5 block truncate text-[11px] text-gray-400">
@@ -876,8 +911,24 @@ export default function ChatPane({
         {!historyLoading && !welcome && (
           <div className="relative flex items-center gap-2 border-b border-gray-100/80 px-5 py-2.5">
             <span className="size-1.5 shrink-0 rounded-full bg-emerald-400" />
-            <span className="truncate font-mono text-xs text-gray-400">{sessionId.current}</span>
-            {busy && <span className="ml-auto shrink-0 text-[11px] text-blue-500">处理中…</span>}
+            <span className="truncate font-mono text-xs text-gray-400">{activeSessionId}</span>
+            <div className="ml-auto flex items-center gap-2">
+              {busy && <span className="shrink-0 text-[11px] text-blue-500">处理中…</span>}
+              {sessionArtifacts.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="artifact-drawer-toggle"
+                  onClick={() => setDrawerOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition ${
+                    drawerOpen
+                      ? "border-blue-300 bg-blue-50 text-blue-700"
+                      : "border-gray-200 bg-white text-gray-600 hover:border-blue-300 hover:text-blue-600"
+                  }`}
+                >
+                  产物 ({sessionArtifacts.length})
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -920,7 +971,7 @@ export default function ChatPane({
               <div className="mx-auto max-w-3xl space-y-4 px-3 pb-4 pt-3">
                 {renderItems.map(({ key, msg: m, tools }, i) => (
                   <div key={key} className="animate-fade-in space-y-2">
-                    <MessageItem msg={m} agentBase={agentBase} tools={tools} />
+                    <MessageItem msg={m} agentBase={agentBase} tools={tools} onPreviewFile={handlePreviewFile} archiveUrl={sessionArchiveUrl} />
                     {m.confirm && (
                       <div className="pl-10">
                         <PermissionCard card={m.confirm} disabled={sessionLocked} onSubmit={(results) => sendConfirm(m.confirm!, results)} />
@@ -941,6 +992,16 @@ export default function ChatPane({
           </>
         )}
       </div>
+      {drawerOpen && sessionArtifacts.length > 0 && (
+        <ArtifactDrawer
+          files={sessionArtifacts}
+          activeFileId={activeArtifactId}
+          agentBase={agentBase}
+          sessionId={activeSessionId}
+          onSelectFile={setActiveArtifactId}
+          onClose={() => setDrawerOpen(false)}
+        />
+      )}
     </div>
   );
 }

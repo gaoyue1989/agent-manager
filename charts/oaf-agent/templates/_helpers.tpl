@@ -35,6 +35,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- or (index . "env" $key) (index . "secretEnv" $key) | default "" -}}
 {{- end -}}
 
+{{- define "oaf-agent.skillsStorageType" -}}
+{{- $t := "local" -}}
+{{- if .Values.skillsStorage -}}
+{{- $t = (.Values.skillsStorage.type | default "local") | trim | lower -}}
+{{- end -}}
+{{- $t -}}
+{{- end -}}
+
 {{/* ---------- 渲染期校验（fail 早于装出 CrashLoop；先例 oaf-platform _helpers.tpl oaf.validate） ---------- */}}
 
 {{- define "oaf-agent.validate" -}}
@@ -59,6 +67,35 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $configDir := include "oaf-agent.envValue" (dict "key" "AGENT_CONFIG_DIR" "env" .Values.env "secretEnv" .Values.secretEnv) -}}
 {{- if and $configDir (ne $configDir .Values.configInjection.dir) -}}
 {{- fail (printf "env.AGENT_CONFIG_DIR=%s 与 configInjection.dir=%s 不一致：二者必须同值（/config 挂载即包内容目录）" $configDir .Values.configInjection.dir) -}}
+{{- end -}}
+{{- $skillsType := include "oaf-agent.skillsStorageType" . | trim -}}
+{{- if and (ne $skillsType "local") (ne $skillsType "s3") -}}
+{{- fail (printf "skillsStorage.type=%q 非法：仅支持 local 或 s3" $skillsType) -}}
+{{- end -}}
+{{- $envSkillType := include "oaf-agent.envValue" (dict "key" "SKILL_STORAGE_TYPE" "env" .Values.env "secretEnv" .Values.secretEnv) | trim | lower -}}
+{{- if and (eq $envSkillType "s3") (ne $skillsType "s3") -}}
+{{- fail "env.SKILL_STORAGE_TYPE=s3 时必须同时设置 skillsStorage.type=s3" -}}
+{{- end -}}
+{{- if and (eq $skillsType "s3") (ne $envSkillType "s3") -}}
+{{- fail "skillsStorage.type=s3 时必须同时设置 env.SKILL_STORAGE_TYPE=s3" -}}
+{{- end -}}
+{{- if eq $skillsType "s3" -}}
+{{- $stagingDir := "/oaf-skills-staging" -}}
+{{- if and .Values.skillsStorage .Values.skillsStorage.stagingDir -}}
+{{- $stagingDir = .Values.skillsStorage.stagingDir -}}
+{{- end -}}
+{{- $envStagingDir := include "oaf-agent.envValue" (dict "key" "SKILL_STAGING_DIR" "env" .Values.env "secretEnv" .Values.secretEnv) | trim -}}
+{{- if and $envStagingDir (ne $envStagingDir $stagingDir) -}}
+{{- fail (printf "env.SKILL_STAGING_DIR=%s 与 skillsStorage.stagingDir=%s 不一致" $envStagingDir $stagingDir) -}}
+{{- end -}}
+{{- $pkgVer := include "oaf-agent.envValue" (dict "key" "OAF_PACKAGE_VERSION" "env" .Values.env "secretEnv" .Values.secretEnv) | trim -}}
+{{- if not $pkgVer -}}
+{{- fail "skillsStorage.type=s3 时 env.OAF_PACKAGE_VERSION 必填" -}}
+{{- end -}}
+{{- $s3Prefix := include "oaf-agent.envValue" (dict "key" "SKILL_STORAGE_S3_PREFIX" "env" .Values.env "secretEnv" .Values.secretEnv) | trim -}}
+{{- if not $s3Prefix -}}
+{{- fail "skillsStorage.type=s3 时 env.SKILL_STORAGE_S3_PREFIX 必填" -}}
+{{- end -}}
 {{- end -}}
 {{- if lt (int .Values.replicas) 1 -}}
 {{- fail (printf "replicas=%v 非法：须 ≥1（缺省 2，多副本横向扩展语义与单集群一致）" .Values.replicas) -}}

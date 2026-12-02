@@ -38,6 +38,10 @@ configInjection:
   mode: initContainer   # v1 仅支持 initContainer（validate 校验）
   dir: /config          # 包内容挂载目录；须与 env.AGENT_CONFIG_DIR 一致（validate 校验）
 
+skillsStorage:
+  type: local
+  stagingDir: /oaf-skills-staging
+
 # ---------- 运行时 env（L1 工作空间默认 ∪ L2 导出覆盖 ∪ L3 平台派生，见设计 §7） ----------
 # 非敏感键写 env（渲染进 {fullname}-env ConfigMap），敏感键写 secretEnv（渲染进 {fullname}-env-secret
 # Secret.stringData）；渲染时空值键剔除（对齐平台 EnvSecret「空值不进入」语义，防 Spring 占位符

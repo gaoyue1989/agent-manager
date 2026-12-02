@@ -1,4 +1,9 @@
 {{- $fullname := include "oaf-agent.fullname" . -}}
+{{- $s3Skills := eq (include "oaf-agent.skillsStorageType" . | trim) "s3" -}}
+{{- $stagingDir := "/oaf-skills-staging" -}}
+{{- if and .Values.skillsStorage .Values.skillsStorage.stagingDir -}}
+{{- $stagingDir = .Values.skillsStorage.stagingDir -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -35,10 +40,18 @@ spec:
         - name: inject-oaf
           image: {{ include "oaf-agent.imageOaf" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if $s3Skills }}
+          command: ["sh", "-c", "cp -a /oaf/. {{ .Values.configInjection.dir }}/ && mkdir -p {{ $stagingDir }} && if [ -d /oaf/skills ]; then cp -a /oaf/skills/. {{ $stagingDir }}/; fi"]
+          {{- else }}
           command: ["sh", "-c", "cp -a /oaf/. {{ .Values.configInjection.dir }}/"]
+          {{- end }}
           volumeMounts:
             - name: config
               mountPath: {{ .Values.configInjection.dir }}
+            {{- if $s3Skills }}
+            - name: skills-staging
+              mountPath: {{ $stagingDir }}
+            {{- end }}
       containers:
         - name: agent
           image: {{ include "oaf-agent.imageBase" . }}
@@ -59,6 +72,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+            {{- if $s3Skills }}
+            - name: SKILL_STAGING_DIR
+              value: {{ $stagingDir | quote }}
+            {{- end }}
           volumeMounts:
             # OAF 包只读挂载（initContainer 已拷入）；工作区/日志目录为 Pod 本地 emptyDir
             # （可丢弃/可重建；跨副本文件不共享为 v1 已知边界，见 chart README）。
@@ -67,6 +84,13 @@ spec:
             - name: config
               mountPath: {{ .Values.configInjection.dir }}
               readOnly: true
+            {{- if $s3Skills }}
+            - name: skills-cache
+              mountPath: {{ .Values.configInjection.dir }}/skills
+            - name: skills-staging
+              mountPath: {{ $stagingDir }}
+              readOnly: true
+            {{- end }}
             - name: agent-workspace
               mountPath: /workspace
             - name: agent-files
@@ -90,6 +114,12 @@ spec:
       volumes:
         - name: config
           emptyDir: {}
+        {{- if $s3Skills }}
+        - name: skills-cache
+          emptyDir: {}
+        - name: skills-staging
+          emptyDir: {}
+        {{- end }}
         - name: agent-workspace
           emptyDir: {}
         - name: agent-files

@@ -183,6 +183,18 @@ agent:
     # writeBounded spool 目录（s3 后端；空=回落 {workspaceBase}/tmp/file-transfer——
     # 业务 Pod /tmp 不可写实测，故默认不落 /tmp）
     spool-dir: ${FILE_SPOOL_DIR:}
+  skills:
+    storage:
+      type: ${SKILL_STORAGE_TYPE:local}
+      staging-dir: ${SKILL_STAGING_DIR:/oaf-skills-staging}
+      package-version: ${OAF_PACKAGE_VERSION:}
+      s3-endpoint: ${SKILL_STORAGE_S3_ENDPOINT:${FILE_STORAGE_S3_ENDPOINT:}}
+      s3-access-key: ${SKILL_STORAGE_S3_ACCESS_KEY:${FILE_STORAGE_S3_ACCESS_KEY:}}
+      s3-secret-key: ${SKILL_STORAGE_S3_SECRET_KEY:${FILE_STORAGE_S3_SECRET_KEY:}}
+      s3-bucket: ${SKILL_STORAGE_S3_BUCKET:${FILE_STORAGE_S3_BUCKET:agent-files}}
+      s3-prefix: ${SKILL_STORAGE_S3_PREFIX:}
+      sync-interval-ms: ${SKILL_SYNC_INTERVAL_MS:5000}
+      upgrade-policy: ${SKILL_UPGRADE_POLICY:merge}
   # durable-sse-plan §3.3：SSE 可靠传输配置
   sse:
     heartbeat-seconds: ${AGENT_SSE_HEARTBEAT_SECONDS:20}

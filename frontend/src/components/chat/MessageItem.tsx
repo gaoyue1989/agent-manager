@@ -6,7 +6,7 @@
 import { formatShortDateTime } from "@/lib/time";
 import { memo, useState } from "react";
 import Markdown from "./Markdown";
-import type { ChatMsg } from "./types";
+import type { ChatMsg, FileCard } from "./types";
 import StageTimeline from "./StageTimeline";
 import ToolStep from "./ToolStep";
 import { isSafeFileDownloadUrl, isSafeInlineImageUrl } from "@/lib/assistant-events";
@@ -43,9 +43,32 @@ function Thinking() {
 }
 
 // 产出文件卡片：图片内联预览；普通文件给下载按钮
-function FileCards({ files, agentBase }: { files: NonNullable<ChatMsg["files"]>; agentBase: string }) {
+function FileCards({
+  files,
+  agentBase,
+  onPreviewFile,
+  archiveUrl,
+}: {
+  files: NonNullable<ChatMsg["files"]>;
+  agentBase: string;
+  onPreviewFile?: (file: FileCard) => void;
+  archiveUrl?: string | null;
+}) {
   return (
     <div className="space-y-2">
+      {files.length >= 2 && archiveUrl && (
+        <div className="flex items-center">
+          <a
+            href={archiveUrl}
+            download
+            data-testid="files-archive-download"
+            className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-[11px] font-medium text-blue-700 transition hover:bg-blue-100"
+          >
+            <IconDownload className="size-3" />
+            打包下载会话产物
+          </a>
+        </div>
+      )}
       {files.map((f, i) => {
         const isImage = f.mime_type?.startsWith("image/");
         const trimmedUrl = (f.download_url ?? "").trim();
@@ -58,12 +81,35 @@ function FileCards({ files, agentBase }: { files: NonNullable<ChatMsg["files"]>;
               <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-blue-100 bg-white text-blue-600">
                 {isImage ? <IconImage className="size-[18px]" /> : <IconFileText className="size-[18px]" />}
               </span>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-gray-800">{f.file_name}</p>
-                <p className="text-[11px] text-gray-500">
-                  {f.size > 0 ? `${(f.size / 1024).toFixed(1)} KB · ` : ""}{f.mime_type}
-                </p>
-              </div>
+              {onPreviewFile && (canDownload || inlinePreview) ? (
+                <button
+                  type="button"
+                  onClick={() => onPreviewFile(f)}
+                  className="min-w-0 flex-1 text-left"
+                >
+                  <p className="truncate text-sm font-medium text-gray-800 hover:text-blue-700">{f.file_name}</p>
+                  <p className="text-[11px] text-gray-500">
+                    {f.size > 0 ? `${(f.size / 1024).toFixed(1)} KB · ` : ""}{f.mime_type}
+                  </p>
+                </button>
+              ) : (
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-gray-800">{f.file_name}</p>
+                  <p className="text-[11px] text-gray-500">
+                    {f.size > 0 ? `${(f.size / 1024).toFixed(1)} KB · ` : ""}{f.mime_type}
+                  </p>
+                </div>
+              )}
+              {onPreviewFile && canDownload && (
+                <button
+                  type="button"
+                  onClick={() => onPreviewFile(f)}
+                  data-testid="file-preview"
+                  className="inline-flex shrink-0 items-center rounded-lg border border-blue-200 bg-white px-2 py-1.5 text-xs text-blue-700 transition hover:bg-blue-50"
+                >
+                  预览
+                </button>
+              )}
               {canDownload && (
                 <a href={resolvedUrl}
                   download={f.file_name} data-testid="file-download"
@@ -103,7 +149,7 @@ function ContextCard({ msg }: { msg: ChatMsg }) {
   );
 }
 
-function MessageItem({ msg, agentBase = "/agent/release-agent", tools = [] }: { msg: ChatMsg; agentBase?: string; tools?: ChatMsg[] }) {
+function MessageItem({ msg, agentBase = "/agent/release-agent", tools = [], onPreviewFile, archiveUrl }: { msg: ChatMsg; agentBase?: string; tools?: ChatMsg[]; onPreviewFile?: (file: FileCard) => void; archiveUrl?: string | null }) {
   if (msg.role === "context") return <ContextCard msg={msg} />;
   if (msg.role === "tool") return <ToolStep msg={msg} />;
   if (msg.role === "system") return <SystemBanner content={msg.content} />;
@@ -143,7 +189,7 @@ function MessageItem({ msg, agentBase = "/agent/release-agent", tools = [] }: { 
                   )}
                 </div>
               ) : (
-                <FileCards key={block.file.file_id || idx} files={[block.file]} agentBase={agentBase} />
+                <FileCards key={block.file.file_id || idx} files={[block.file]} agentBase={agentBase} onPreviewFile={onPreviewFile} />
               ),
             )}
           </div>
@@ -166,7 +212,7 @@ function MessageItem({ msg, agentBase = "/agent/release-agent", tools = [] }: { 
               .map((b) => b.file.file_id),
           );
           const remainingFiles = (msg.files ?? []).filter((f) => !blockFileIds.has(f.file_id));
-          return remainingFiles.length > 0 ? <FileCards files={remainingFiles} agentBase={agentBase} /> : null;
+          return remainingFiles.length > 0 ? <FileCards files={remainingFiles} agentBase={agentBase} onPreviewFile={onPreviewFile} archiveUrl={archiveUrl} /> : null;
         })()}
       </div>
     </div>
@@ -176,5 +222,7 @@ function MessageItem({ msg, agentBase = "/agent/release-agent", tools = [] }: { 
 export default memo(MessageItem, (prev, next) =>
   prev.msg === next.msg &&
   prev.agentBase === next.agentBase &&
-  sameToolsList(prev.tools, next.tools),
+  sameToolsList(prev.tools, next.tools) &&
+  prev.onPreviewFile === next.onPreviewFile &&
+  prev.archiveUrl === next.archiveUrl,
 );

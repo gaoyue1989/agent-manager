@@ -39,8 +39,13 @@ public final class PackageSourceFingerprint {
             var lines = new ArrayList<String>();
             if (Files.isDirectory(dir)) {
                 try (var walk = Files.walk(dir)) {
-                    walk.filter(Files::isRegularFile).forEach(p ->
-                        lines.add(dir.relativize(p) + "|" + mtimeOf(p) + "|" + sizeOf(p)));
+                    walk.filter(Files::isRegularFile).forEach(p -> {
+                        Path rel = dir.relativize(p);
+                        if (rel.getNameCount() > 0 && rel.getName(0).toString().startsWith(".")) {
+                            return;
+                        }
+                        lines.add(rel + "|" + mtimeOf(p) + "|" + sizeOf(p));
+                    });
                 }
             }
             lines.addAll(extraLines);
