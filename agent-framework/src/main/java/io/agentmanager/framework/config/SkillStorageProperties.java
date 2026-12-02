@@ -25,10 +25,14 @@ public record SkillStorageProperties(
     }
 
     public String normalizedPrefix() {
-        if (s3Prefix == null || s3Prefix.isBlank()) {
+        return normalizePrefix(s3Prefix);
+    }
+
+    public static String normalizePrefix(String raw) {
+        if (raw == null || raw.isBlank()) {
             return "";
         }
-        String trimmed = s3Prefix.trim().replace('\\', '/');
+        String trimmed = raw.trim().replace('\\', '/');
         while (trimmed.startsWith("/")) {
             trimmed = trimmed.substring(1);
         }

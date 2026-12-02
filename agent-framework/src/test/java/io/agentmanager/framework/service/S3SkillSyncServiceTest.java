@@ -175,6 +175,46 @@ class S3SkillSyncServiceTest {
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> new S3SkillStore(missingEndpoint));
         var missingAk = new SkillStorageProperties("s3", "/oaf-skills-staging", "v1", "http://127.0.0.1:9000", "", "sk", "bucket", "p", 5000L, "merge");
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> new S3SkillStore(missingAk));
+        var missingPrefix = new SkillStorageProperties("s3", "/oaf-skills-staging", "v1", "http://127.0.0.1:9000", "ak", "sk", "bucket", "", 5000L, "merge");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> new S3SkillStore(missingPrefix));
+    }
+
+    @Test
+    void stagingWithBlankPackageVersionFailsFast() throws Exception {
+        var fakeS3 = new InMemoryS3SkillStore();
+        var fakeDb = new InMemorySyncDb();
+        Path staging = tempDir.resolve("staging-no-ver");
+        writeSkill(staging, "alpha", "---\nname: alpha\ndescription: v1\n---\nbody", false);
+        var props = new SkillStorageProperties("s3", staging.toString(), "", "", "", "", "bucket", "svc-nv", 0L, "merge");
+        var sync = new S3SkillSyncService(fakeS3, fakeDb.dataSource(), DbTableNames.unprefixed(), props,
+            tempDir.resolve("cfg-nv/skills"), staging, providerOf(null));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, sync::syncOnStartup);
+    }
+
+    @Test
+    void overwritePolicyReplacesRemoteSkillsAndClearsTombstones() throws Exception {
+        var fakeS3 = new InMemoryS3SkillStore();
+        var fakeDb = new InMemorySyncDb();
+        Path stagingV1 = tempDir.resolve("ow-v1");
+        writeSkill(stagingV1, "alpha", "---\nname: alpha\ndescription: v1\n---\nalpha-v1", false);
+        Path cfgA = tempDir.resolve("ow-cfg-a");
+        var propsV1 = new SkillStorageProperties("s3", stagingV1.toString(), "v1", "", "", "", "bucket", "ow-svc", 0L, "overwrite");
+        var syncA = new S3SkillSyncService(fakeS3, fakeDb.dataSource(), DbTableNames.unprefixed(), propsV1,
+            cfgA.resolve("skills"), stagingV1, providerOf(null));
+        syncA.syncOnStartup();
+        syncA.writeSkillContent("alpha", "---\nname: alpha\ndescription: rt\n---\nalpha-rt");
+        syncA.deleteSkill("alpha", "alpha");
+
+        Path stagingV2 = tempDir.resolve("ow-v2");
+        writeSkill(stagingV2, "alpha", "---\nname: alpha\ndescription: v2\n---\nalpha-v2", false);
+        Path cfgB = tempDir.resolve("ow-cfg-b");
+        var propsV2 = new SkillStorageProperties("s3", stagingV2.toString(), "v2", "", "", "", "bucket", "ow-svc", 0L, "overwrite");
+        var syncB = new S3SkillSyncService(fakeS3, fakeDb.dataSource(), DbTableNames.unprefixed(), propsV2,
+            cfgB.resolve("skills"), stagingV2, providerOf(null));
+        syncB.syncOnStartup();
+
+        assertEquals("---\nname: alpha\ndescription: v2\n---\nalpha-v2",
+            Files.readString(cfgB.resolve("skills/alpha/SKILL.md")));
     }
 
     private static void writeSkill(Path root, String name, String skillMd, boolean withExecScript) throws IOException {
@@ -313,7 +353,7 @@ class S3SkillSyncServiceTest {
                     }).when(ps).setLong(anyInt(), anyLong());
 
                     if (sql.contains("global_skill_sync")) {
-                        if (sql.startsWith("INSERT IGNORE")) {
+                        if (sql.startsWith("INSERT INTO")) {
                             when(ps.executeUpdate()).thenAnswer(u -> {
                                 syncRows.putIfAbsent((String) params[1], new Row());
                                 return 1;

@@ -15,6 +15,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
@@ -36,6 +39,7 @@ import io.agentmanager.framework.config.DbTableNames;
 import io.agentmanager.framework.config.SkillStorageProperties;
 import io.agentmanager.framework.sandbox.opensandbox.SkillBundleService;
 import io.agentmanager.framework.service.storage.S3SkillStore;
+import jakarta.annotation.PreDestroy;
 
 @Service
 @DependsOn("flywayInitializer")
@@ -51,10 +55,12 @@ public class S3SkillSyncService {
     private final SkillStorageProperties storageProps;
     private final Path skillsDir;
     private final Path stagingDir;
+    private final Path syncTempRoot;
     private final ObjectProvider<SkillBundleService> bundleServiceProvider;
     private final AtomicLong appliedRevision = new AtomicLong(-1L);
     private final AtomicBoolean bootstrapped = new AtomicBoolean(false);
     private final ReentrantLock localSyncLock = new ReentrantLock();
+    private volatile ScheduledExecutorService pollExecutor;
 
     @Autowired
     public S3SkillSyncService(
@@ -72,6 +78,7 @@ public class S3SkillSyncService {
             Path.of(agentProps.resolvedConfigDir()).resolve("skills"),
             storageProps.stagingDir() != null && !storageProps.stagingDir().isBlank()
                 ? Path.of(storageProps.stagingDir()) : null,
+            Path.of(agentProps.resolvedWorkspaceBaseDir()).resolve("tmp").resolve("skills-sync"),
             bundleServiceProvider
         );
     }
@@ -84,12 +91,34 @@ public class S3SkillSyncService {
             Path skillsDir,
             Path stagingDir,
             ObjectProvider<SkillBundleService> bundleServiceProvider) {
+        this(
+            s3Store,
+            dataSource,
+            tableNames,
+            storageProps,
+            skillsDir,
+            stagingDir,
+            skillsDir.toAbsolutePath().normalize().getParent().resolve(".skills-sync-tmp"),
+            bundleServiceProvider
+        );
+    }
+
+    public S3SkillSyncService(
+            S3SkillStore s3Store,
+            DataSource dataSource,
+            DbTableNames tableNames,
+            SkillStorageProperties storageProps,
+            Path skillsDir,
+            Path stagingDir,
+            Path syncTempRoot,
+            ObjectProvider<SkillBundleService> bundleServiceProvider) {
         this.s3Store = s3Store;
         this.dataSource = dataSource;
         this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.storageProps = storageProps;
         this.skillsDir = skillsDir;
         this.stagingDir = stagingDir;
+        this.syncTempRoot = syncTempRoot;
         this.bundleServiceProvider = bundleServiceProvider;
     }
 
@@ -100,11 +129,34 @@ public class S3SkillSyncService {
         try {
             long rev = seedPackageSkillsIfNewVersion();
             syncFromS3ToLocal(rev, false);
+            startBackgroundPolling();
             log.info("S3SkillSyncService startup sync complete (syncKey={}, revision={})",
                 storageProps.syncKey(), rev);
         } catch (Exception e) {
             bootstrapped.set(false);
             throw new IllegalStateException("S3 skill startup sync failed: " + e.getMessage(), e);
+        }
+    }
+
+    private void startBackgroundPolling() {
+        long intervalMs = storageProps.syncIntervalMs();
+        if (intervalMs <= 0 || pollExecutor != null) {
+            return;
+        }
+        ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "s3-skill-sync");
+            t.setDaemon(true);
+            return t;
+        });
+        exec.scheduleWithFixedDelay(this::pollAndSync, intervalMs, intervalMs, TimeUnit.MILLISECONDS);
+        this.pollExecutor = exec;
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        ScheduledExecutorService exec = this.pollExecutor;
+        if (exec != null) {
+            exec.shutdownNow();
         }
     }
 
@@ -176,21 +228,18 @@ public class S3SkillSyncService {
 
     private long seedPackageSkillsIfNewVersion() throws IOException {
         String pkgVersion = storageProps.packageVersion() != null ? storageProps.packageVersion().trim() : "";
+        List<Path> stagedDirs = listStagedSkillDirs();
+        if (!stagedDirs.isEmpty() && pkgVersion.isEmpty()) {
+            throw new IllegalStateException(
+                "OAF_PACKAGE_VERSION must be set when S3 skill staging directory contains skills: " + stagingDir);
+        }
         return withRowLock(state -> {
             if (pkgVersion.isEmpty() || pkgVersion.equals(state.packageVersion)) {
                 return state.skillRevision;
             }
-            if (stagingDir == null || !Files.isDirectory(stagingDir)) {
+            if (stagedDirs.isEmpty()) {
                 state.packageVersion = pkgVersion;
                 return state.skillRevision;
-            }
-            List<Path> stagedDirs;
-            try (var stream = Files.list(stagingDir)) {
-                stagedDirs = stream
-                    .filter(Files::isDirectory)
-                    .filter(p -> !p.getFileName().toString().startsWith("."))
-                    .sorted()
-                    .toList();
             }
             Set<String> remoteDirs = s3Store.listSkillDirs();
             boolean changed = false;
@@ -227,6 +276,19 @@ public class S3SkillSyncService {
         });
     }
 
+    private List<Path> listStagedSkillDirs() throws IOException {
+        if (stagingDir == null || !Files.isDirectory(stagingDir)) {
+            return List.of();
+        }
+        try (var stream = Files.list(stagingDir)) {
+            return stream
+                .filter(Files::isDirectory)
+                .filter(p -> !p.getFileName().toString().startsWith("."))
+                .sorted()
+                .toList();
+        }
+    }
+
     private void syncFromS3ToLocal(long targetRevision) throws IOException {
         syncFromS3ToLocal(targetRevision, true);
     }
@@ -239,7 +301,8 @@ public class S3SkillSyncService {
                 return;
             }
             Files.createDirectories(skillsDir);
-            tmpDir = skillsDir.resolve(".sync-" + targetRevision + "-" + UUID.randomUUID().toString().substring(0, 8));
+            Files.createDirectories(syncTempRoot);
+            tmpDir = syncTempRoot.resolve("sync-" + targetRevision + "-" + UUID.randomUUID().toString().substring(0, 8));
             Files.createDirectories(tmpDir);
             s3Store.downloadAllSkills(tmpDir, targetRevision);
 
@@ -257,7 +320,7 @@ public class S3SkillSyncService {
                 Path dest = skillsDir.resolve(name);
                 Path backup = null;
                 if (Files.exists(dest)) {
-                    backup = skillsDir.resolve(".old-" + name + "-" + UUID.randomUUID().toString().substring(0, 8));
+                    backup = tmpDir.resolve(".old-" + name);
                     moveOrCopy(dest, backup);
                 }
                 try {
@@ -291,7 +354,7 @@ public class S3SkillSyncService {
         }
     }
 
-    private long queryRevision() throws SQLException {
+    long queryRevision() throws SQLException {
         String sql = "SELECT skill_revision FROM " + tableNames.globalSkillSync() + " WHERE sync_key = ?";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -310,8 +373,9 @@ public class S3SkillSyncService {
             conn.setAutoCommit(false);
             try {
                 try (PreparedStatement ins = conn.prepareStatement(
-                        "INSERT IGNORE INTO " + table
-                        + " (sync_key, package_version, skill_revision, deleted_skills_json) VALUES (?, '', 0, '[]')")) {
+                        "INSERT INTO " + table
+                        + " (sync_key, package_version, skill_revision, deleted_skills_json) VALUES (?, '', 0, '[]')"
+                        + " ON DUPLICATE KEY UPDATE sync_key = sync_key")) {
                     ins.setString(1, key);
                     ins.executeUpdate();
                 }

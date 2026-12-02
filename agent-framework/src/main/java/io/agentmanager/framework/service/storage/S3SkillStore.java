@@ -37,6 +37,8 @@ public class S3SkillStore {
 
     private static final Logger log = LoggerFactory.getLogger(S3SkillStore.class);
     private static final String META_EXECUTABLE = "executable";
+    private static final long CONNECT_TIMEOUT_MS = 10_000L;
+    private static final long IO_TIMEOUT_MS = 30_000L;
 
     private final MinioClient client;
     private final String bucket;
@@ -44,14 +46,18 @@ public class S3SkillStore {
 
     @Autowired
     public S3SkillStore(SkillStorageProperties props) {
-        this(buildValidatedClient(props), requireNonBlank(props.s3Bucket(), "SKILL_STORAGE_S3_BUCKET"),
-            props.normalizedPrefix(), true);
+        this(
+            buildValidatedClient(props),
+            requireNonBlank(props.s3Bucket(), "SKILL_STORAGE_S3_BUCKET"),
+            requireNonBlank(props.normalizedPrefix(), "SKILL_STORAGE_S3_PREFIX"),
+            true
+        );
     }
 
     public S3SkillStore(MinioClient client, String bucket, String prefix, boolean verifyBucket) {
         this.client = client;
         this.bucket = bucket;
-        this.prefix = normalizePrefix(prefix);
+        this.prefix = SkillStorageProperties.normalizePrefix(prefix);
         if (verifyBucket) {
             try {
                 if (!client.bucketExists(BucketExistsArgs.builder().bucket(this.bucket).build())) {
@@ -68,10 +74,12 @@ public class S3SkillStore {
         String endpoint = requireNonBlank(props.s3Endpoint(), "SKILL_STORAGE_S3_ENDPOINT");
         String accessKey = requireNonBlank(props.s3AccessKey(), "SKILL_STORAGE_S3_ACCESS_KEY");
         String secretKey = requireNonBlank(props.s3SecretKey(), "SKILL_STORAGE_S3_SECRET_KEY");
-        return MinioClient.builder()
+        MinioClient built = MinioClient.builder()
             .endpoint(endpoint)
             .credentials(accessKey, secretKey)
             .build();
+        built.setTimeout(CONNECT_TIMEOUT_MS, IO_TIMEOUT_MS, IO_TIMEOUT_MS);
+        return built;
     }
 
     private static String requireNonBlank(String value, String name) {
@@ -231,20 +239,6 @@ public class S3SkillStore {
             return rel;
         }
         return prefix + "/" + rel;
-    }
-
-    private static String normalizePrefix(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return "";
-        }
-        String p = raw.trim().replace('\\', '/');
-        while (p.startsWith("/")) {
-            p = p.substring(1);
-        }
-        while (p.endsWith("/")) {
-            p = p.substring(0, p.length() - 1);
-        }
-        return p;
     }
 
     private static boolean isUnsafeRelativePath(String rel) {

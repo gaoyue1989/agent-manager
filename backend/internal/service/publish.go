@@ -603,8 +603,7 @@ func (c *Core) UpdateEnv(id uint, env map[string]string, secretKeys []string) (*
 			rollback(err)
 			return nil, err
 		}
-	}
-	if err := c.K8s.RestartDeployment(ctx, c.Cfg.Namespace, svc.K8sName); err != nil {
+	} else if err := c.K8s.RestartDeployment(ctx, c.Cfg.Namespace, svc.K8sName); err != nil {
 		if restoreErr := c.applyServiceEnvObjects(oldParams); restoreErr != nil {
 			log.Printf("[openviking] ERROR: K8s env rollback failed for svc=%s (account=%s): %v; keeping OpenViking account",
 				svc.K8sName, VikingAccountID(svc.K8sName), restoreErr)

@@ -35,6 +35,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- or (index . "env" $key) (index . "secretEnv" $key) | default "" -}}
 {{- end -}}
 
+{{- define "oaf-agent.skillsStorageType" -}}
+{{- $t := "local" -}}
+{{- if .Values.skillsStorage -}}
+{{- $t = (.Values.skillsStorage.type | default "local") | trim | lower -}}
+{{- end -}}
+{{- $t -}}
+{{- end -}}
+
 {{/* ---------- 渲染期校验（fail 早于装出 CrashLoop；先例 oaf-platform _helpers.tpl oaf.validate） ---------- */}}
 
 {{- define "oaf-agent.validate" -}}
@@ -60,10 +68,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if and $configDir (ne $configDir .Values.configInjection.dir) -}}
 {{- fail (printf "env.AGENT_CONFIG_DIR=%s 与 configInjection.dir=%s 不一致：二者必须同值（/config 挂载即包内容目录）" $configDir .Values.configInjection.dir) -}}
 {{- end -}}
-{{- $skillsType := "local" -}}
-{{- if .Values.skillsStorage -}}
-{{- $skillsType = (.Values.skillsStorage.type | default "local") | trim | lower -}}
-{{- end -}}
+{{- $skillsType := include "oaf-agent.skillsStorageType" . | trim -}}
 {{- if and (ne $skillsType "local") (ne $skillsType "s3") -}}
 {{- fail (printf "skillsStorage.type=%q 非法：仅支持 local 或 s3" $skillsType) -}}
 {{- end -}}
@@ -82,6 +87,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $envStagingDir := include "oaf-agent.envValue" (dict "key" "SKILL_STAGING_DIR" "env" .Values.env "secretEnv" .Values.secretEnv) | trim -}}
 {{- if and $envStagingDir (ne $envStagingDir $stagingDir) -}}
 {{- fail (printf "env.SKILL_STAGING_DIR=%s 与 skillsStorage.stagingDir=%s 不一致" $envStagingDir $stagingDir) -}}
+{{- end -}}
+{{- $pkgVer := include "oaf-agent.envValue" (dict "key" "OAF_PACKAGE_VERSION" "env" .Values.env "secretEnv" .Values.secretEnv) | trim -}}
+{{- if not $pkgVer -}}
+{{- fail "skillsStorage.type=s3 时 env.OAF_PACKAGE_VERSION 必填" -}}
+{{- end -}}
+{{- $s3Prefix := include "oaf-agent.envValue" (dict "key" "SKILL_STORAGE_S3_PREFIX" "env" .Values.env "secretEnv" .Values.secretEnv) | trim -}}
+{{- if not $s3Prefix -}}
+{{- fail "skillsStorage.type=s3 时 env.SKILL_STORAGE_S3_PREFIX 必填" -}}
 {{- end -}}
 {{- end -}}
 {{- if lt (int .Values.replicas) 1 -}}

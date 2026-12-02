@@ -463,7 +463,9 @@ public class SkillManageService {
         boolean directChild = direct.getParent() != null && direct.getParent().equals(root)
             && !name.startsWith(".") && Files.isDirectory(direct);
         try (var stream = Files.list(skillsDir)) {
-            var matched = SkillZipSupport.canonicalDirIndex(stream.filter(Files::isDirectory).toList())
+            var matched = SkillZipSupport.canonicalDirIndex(stream.filter(Files::isDirectory)
+                    .filter(p -> !p.getFileName().toString().startsWith("."))
+                    .toList())
                 .get(name);
             if (matched != null) {
                 return matched;
@@ -499,23 +501,7 @@ public class SkillManageService {
             boolean prevAuto = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
-                int deleted;
-                if (dirName != null && !dirName.equals(canonical)) {
-                    try (PreparedStatement del = conn.prepareStatement(
-                            "DELETE FROM " + tableNames.skillState() + " WHERE agent_slug = ? AND skill_name IN (?, ?)")) {
-                        del.setString(1, agentSlug);
-                        del.setString(2, canonical);
-                        del.setString(3, dirName);
-                        deleted = del.executeUpdate();
-                    }
-                } else {
-                    try (PreparedStatement del = conn.prepareStatement(
-                            "DELETE FROM " + tableNames.skillState() + " WHERE agent_slug = ? AND skill_name = ?")) {
-                        del.setString(1, agentSlug);
-                        del.setString(2, canonical);
-                        deleted = del.executeUpdate();
-                    }
-                }
+                int deleted = deleteSkillStateRows(conn, canonical, dirName);
                 if (deleted > 0) {
                     conn.commit();
                     return true;
@@ -545,27 +531,30 @@ public class SkillManageService {
         }
     }
 
+    private int deleteSkillStateRows(Connection conn, String canonical, String dirName) throws SQLException {
+        if (dirName != null && !dirName.equals(canonical)) {
+            try (PreparedStatement del = conn.prepareStatement(
+                    "DELETE FROM " + tableNames.skillState() + " WHERE agent_slug = ? AND skill_name IN (?, ?)")) {
+                del.setString(1, agentSlug);
+                del.setString(2, canonical);
+                del.setString(3, dirName);
+                return del.executeUpdate();
+            }
+        }
+        try (PreparedStatement del = conn.prepareStatement(
+                "DELETE FROM " + tableNames.skillState() + " WHERE agent_slug = ? AND skill_name = ?")) {
+            del.setString(1, agentSlug);
+            del.setString(2, canonical);
+            return del.executeUpdate();
+        }
+    }
+
     private void deleteSkillStateFromDb(String canonical, String dirName) {
         if (dataSource == null) {
             return;
         }
         try (Connection conn = dataSource.getConnection()) {
-            if (dirName != null && !dirName.equals(canonical)) {
-                try (PreparedStatement del = conn.prepareStatement(
-                        "DELETE FROM " + tableNames.skillState() + " WHERE agent_slug = ? AND skill_name IN (?, ?)")) {
-                    del.setString(1, agentSlug);
-                    del.setString(2, canonical);
-                    del.setString(3, dirName);
-                    del.executeUpdate();
-                }
-            } else {
-                try (PreparedStatement del = conn.prepareStatement(
-                        "DELETE FROM " + tableNames.skillState() + " WHERE agent_slug = ? AND skill_name = ?")) {
-                    del.setString(1, agentSlug);
-                    del.setString(2, canonical);
-                    del.executeUpdate();
-                }
-            }
+            deleteSkillStateRows(conn, canonical, dirName);
         } catch (Exception e) {
             log.warn("Failed to cleanup skill state from db for '{}': {}", canonical, e.getMessage());
         }

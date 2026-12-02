@@ -140,7 +140,9 @@ public class SkillBundleService {
     }
 
     public void invalidateVersionCache() {
-        cachedVersion = null;
+        synchronized (versionLock) {
+            cachedVersion = null;
+        }
     }
 
     /**

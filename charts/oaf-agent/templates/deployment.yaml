@@ -1,5 +1,5 @@
 {{- $fullname := include "oaf-agent.fullname" . -}}
-{{- $s3Skills := and .Values.skillsStorage (eq (.Values.skillsStorage.type | default "local") "s3") -}}
+{{- $s3Skills := eq (include "oaf-agent.skillsStorageType" . | trim) "s3" -}}
 {{- $stagingDir := "/oaf-skills-staging" -}}
 {{- if and .Values.skillsStorage .Values.skillsStorage.stagingDir -}}
 {{- $stagingDir = .Values.skillsStorage.stagingDir -}}

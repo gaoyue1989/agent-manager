@@ -48,10 +48,11 @@ CREATE TABLE IF NOT EXISTS ${table_prefix}global_skill_sync (
 
 ### 4.1 启动同步（`S3SkillSyncService.syncOnStartup`）
 由 `AgentScopeConfig.oafConfig` 在 `OafConfigLoader.load()` 之前调用，且 Bean 标注 `@DependsOn("flywayInitializer")` 确保建表完成：
-1. 在 MySQL 事务内 `INSERT IGNORE` 锚行并 `SELECT ... FOR UPDATE` 锁定 `sync_key`。
-2. 若 `OAF_PACKAGE_VERSION` 非空且不等于库中 `package_version`，且 `stagingDir` 存在技能目录：
+1. 在 MySQL 事务内 `INSERT INTO ... ON DUPLICATE KEY UPDATE sync_key = sync_key` 锚行并 `SELECT ... FOR UPDATE` 锁定 `sync_key`（避免 MySQL 8.0 REPEATABLE-READ 下 `INSERT IGNORE` 共享锁升级排他锁触发 `ERROR 1213` 死锁）。
+2. 若 `stagingDir` 包含技能目录且 `OAF_PACKAGE_VERSION` 为空则 fail-fast 报错；若 `OAF_PACKAGE_VERSION` 非空且不等于库中 `package_version`：
    - 策略 B（`merge`）：遍历包内技能（按 `canonicalSkillName`），若 S3 已存在同名技能或技能名在 `deleted_skills_json` 中则跳过，否则上传至 S3（保留 POSIX `+x` 到 `x-amz-meta-executable: true`）。
    - 更新 `package_version`，若有上传则 `skill_revision + 1`。
+   - 已知边界：首次大包 seed 在 MySQL `FOR UPDATE` 事务内上传 S3，受 `innodb_lock_wait_timeout`（默认 50s）约束，单次大包 seed 耗时超过该阈值时其他并发副本会等待超时并由探针重启恢复。
 3. 释放锁后全副本从 S3 拉取 `{prefix}/` 到本地 `{configDir}/skills`：
    - 即使 S3 为空也预建空 `/config/skills` 目录，保证 `HarnessAgentFactory` 正常注册 `FileSystemSkillRepository`。
    - 落盘文件统一设置确定性时间戳 `mtime = skill_revision * 1000L`（既保证多副本同版本 `PackageSourceFingerprint` 恒等避免 `skills-syncd` 404，又确保等长编辑 `SKILL.md` 时指纹必然刷新）并还原 `+x` 权限位。
@@ -63,11 +64,11 @@ CREATE TABLE IF NOT EXISTS ${table_prefix}global_skill_sync (
 - 临时解压目录落 `{workspaceBase}/tmp/skill-upload-*`（避开业务 Pod `/tmp` 不可写）。
 - `uploadSkill` / `deleteSkill` / `writeSkillContent` 均在 MySQL `FOR UPDATE` 事务内完成 S3 写入/删除、`deleted_skills_json` 维护（删除加入墓碑，上传移出墓碑）、`skill_revision + 1`，提交后立即同步本副本本地目录并失效 `SkillBundleService` 版本缓存。
 
-### 4.3 多副本轮询同步（`GlobalSkillSyncScheduler`）
-每 `sync-interval-ms` 主键点查 `skill_revision`；若 `dbRevision > appliedRevision`，从 S3 拉取到同卷隐藏目录 `.sync-{rev}`，统一 `mtime = 0` 并还原 `+x`，短写锁内原子替换非隐藏技能子目录，更新 `appliedRevision` 并失效 `SkillBundleService` 缓存。轮询异常 fail-soft，保留当前已生效目录。
+### 4.3 多副本轮询同步（`S3SkillSyncService` 独立单线程调度器）
+由 `S3SkillSyncService` 内部独立 daemon 单线程 `ScheduledExecutorService`（不占用 Spring 2 线程 `@Scheduled` 池）按 `SKILL_SYNC_INTERVAL_MS` 定时主键点查 `skill_revision`；若 `dbRevision > appliedRevision`，从 S3 拉取到 `{workspaceBase}/tmp/skills-sync/` 临时目录，统一设置 `mtime = dbRevision * 1000L` 并还原 `+x`，短写锁内原子替换目标目录中的非隐藏技能子目录，更新 `appliedRevision` 并失效 `SkillBundleService` 缓存。`MinioClient` 显式配置 connect=10s / write=30s / read=30s 超时；轮询异常 fail-soft，保留当前已生效目录。
 
 ## 5. 部署与控制面适配
 
-- **`charts/oaf-agent`**：新增 `skillsStorage.type: local|s3`（默认 `local`，默认渲染逐行不变）。为 `s3` 时，`initContainer` 额外拷贝 `/oaf/skills` 到 `/oaf-skills-staging`，主容器挂可写 `emptyDir` 到 `/config/skills`、只读 `emptyDir` 到 `/oaf-skills-staging`。
+- **`charts/oaf-agent`**：新增 `skillsStorage.type: local|s3`（默认 `local`，默认渲染逐行不变）。为 `s3` 时，`oaf-agent.validate` 要求 `env.SKILL_STORAGE_TYPE=s3`、`env.OAF_PACKAGE_VERSION` 与 `env.SKILL_STORAGE_S3_PREFIX` 均非空，`initContainer` 额外拷贝 `/oaf/skills` 到 `/oaf-skills-staging`，主容器挂可写 `emptyDir` 到 `/config/skills`、只读 `emptyDir` 到 `/oaf-skills-staging`。
 - **`backend/internal/service/exportvalues.go`**：导出 env 含 `SKILL_STORAGE_TYPE=s3` 时自动输出 `skillsStorage.type: s3` 并补齐 `OAF_PACKAGE_VERSION` 与 `SKILL_STORAGE_S3_PREFIX`。
-- **`backend/internal/k8s` & `publish.go`**：`objects.go` 与 `template.go` 在 `SKILL_STORAGE_TYPE=s3` 时挂载可写 `skills-cache` 到 `/config/skills`、只读包目录到 `/oaf-package` 并注入 `SKILL_STAGING_DIR=/oaf-package/skills` 与 `OAF_PACKAGE_VERSION`；`FILE_STORAGE_TYPE=s3` 时 `/data/files` 改挂 `emptyDir`；`UpdateEnv` 检测到存储模式或 S3 staging 布局变更时自动重新 `ApplyDeployment`。未开启时与存量行为 100% 一致。
+- **`backend/internal/k8s` & `publish.go`**：`objects.go` 与 `template.go` 在 `SKILL_STORAGE_TYPE=s3` 时挂载可写 `skills-cache` 到 `/config/skills`、只读包目录到 `/oaf-package` 并注入可覆盖默认键 `SKILL_STAGING_DIR=/oaf-package/skills`、`OAF_PACKAGE_VERSION` 与 `SKILL_STORAGE_S3_PREFIX`；`FILE_STORAGE_TYPE=s3` 时 `/data/files` 改挂 `emptyDir`；`UpdateEnv` 检测到存储模式或 S3 staging 布局变更时仅调 `EnsureDeployment`（不重复 `RestartDeployment`）。未开启时与存量行为 100% 一致。
