@@ -108,6 +108,16 @@ public class SessionEventTailer {
         return type != null && TERMINAL_TYPES.contains(type);
     }
 
+    /**
+     * 连接就绪帧（SSE comment）：订阅建立后、第一条业务事件/心跳之前先写它。
+     *
+     * <p>没有这一帧时，一个「游标已追平、本轮暂时无增量」的订阅在服务端写出任何字节之前
+     * 不会提交响应头：浏览器里该请求一直 pending，客户端无法区分「已连上但空闲」与
+     * 「连接被代理/连接池吞了」。comment 帧不触发 SSE {@code onmessage}，对所有读端无害；
+     * 它同时也是前端空闲看门狗的第一个活性信号（与 {@code :hb} 同口径）。
+     */
+    static final String READY_COMMENT = "connected";
+
     /** 终止探测的基准间隔：空页时 ~2s 一次，避免每轮轮询都查 lease + confirm（持续空闲后降为 10s） */
     static final long PROBE_INTERVAL_MS = 2000;
 
@@ -250,6 +260,9 @@ public class SessionEventTailer {
      *
      * <p>全程只读共享存储，不使用任何进程内状态——这正是跨副本正确性的来源：被订阅的
      * session 的执行可能发生在另一个 Pod 上，它的 sink 在本 Pod 不可达。
+     *
+     * <p>帧序：回放事件 → {@code : connected} 就绪 comment → 实时追赶事件 / 心跳。
+     * 就绪帧让「已连上但暂无增量」与「连接没建立」在客户端可区分。
      *
      * <p>完成判定见 {@link #probe(String)}：正常结束补 done 帧；
      * 执行副本崩溃/被抢占补 interrupted 帧。
@@ -424,7 +437,12 @@ public class SessionEventTailer {
 
         // 整个观察者流（含 replay 的分页读）都在 boundedElastic 上跑：replay 是阻塞查询，
         // 留在 servlet 线程会把响应提交前的线程占满（全量回放时尤其明显）。
-        return replay.concatWith(live).subscribeOn(Schedulers.boundedElastic());
+        //
+        // 就绪帧（: connected）排在 replay 之后：replay 读失败时错误先于任何帧上抛，
+        // 仍能由 MVC 如实返回 5xx（失败必须可见）；replay 正常（含空回放）后立刻提交
+        // 响应头与首字节，让「已连上但暂无增量」在客户端可观测。
+        return Flux.concat(replay, Flux.just(readySSE()), live)
+            .subscribeOn(Schedulers.boundedElastic());
     }
 
     /** 实时追赶的每订阅状态（Flux.generate 的 state，仅订阅线程访问）。 */
@@ -463,5 +481,10 @@ public class SessionEventTailer {
 
     private static ServerSentEvent<String> heartbeatSSE() {
         return ServerSentEvent.<String>builder().comment("hb").build();
+    }
+
+    /** 连接就绪 comment 帧（见 {@link #READY_COMMENT}） */
+    private static ServerSentEvent<String> readySSE() {
+        return ServerSentEvent.<String>builder().comment(READY_COMMENT).build();
     }
 }

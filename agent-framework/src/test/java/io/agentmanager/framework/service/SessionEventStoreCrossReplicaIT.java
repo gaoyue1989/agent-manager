@@ -293,9 +293,9 @@ class SessionEventStoreCrossReplicaIT {
         var frames = tailer.tail(sid, rid, 0).collectList().block(AWAIT);
         assertNotNull(frames, "tail 未在有界时间内完成（挂起 = 跨副本观察者永远关不了流）");
 
-        // 帧序：A 的 4 条事件（id = seq）+ 本地补的 done 帧
-        assertEquals(written.size() + 1, frames.size(),
-            "应是 A 的 " + written.size() + " 条事件 + 1 个 done 帧，实际 " + describe(frames));
+        // 帧序：A 的 N 条事件（id = seq）→ 本地就绪 comment → 本地补的 done 帧
+        assertEquals(written.size() + 2, frames.size(),
+            "应是 A 的 " + written.size() + " 条事件 + 1 个就绪 comment + 1 个 done 帧，实际 " + describe(frames));
         var dataFrames = frames.subList(0, written.size());
         assertEquals(written, dataFrames.stream().map(f -> Integer.valueOf(f.id())).toList(),
             "回放帧的 id 必须是 A 分配的 seq，且顺序一致");
@@ -305,6 +305,8 @@ class SessionEventStoreCrossReplicaIT {
             "帧序必须与 A 的写入顺序一致：" + describe(frames));
         assertTrue(dataFrames.get(dataFrames.size() - 1).data().contains("AGENT_END"),
             "终态帧本身必须送达，不能被 done 帧掩盖：" + describe(frames));
+        assertEquals(SessionEventTailer.READY_COMMENT, frames.get(written.size()).comment(),
+            "回放之后应先发连接就绪 comment：" + describe(frames));
         var last = frames.get(frames.size() - 1);
         assertTrue(last.data() != null && last.data().contains("done"),
             "末帧应是本地补的 done：" + describe(frames));

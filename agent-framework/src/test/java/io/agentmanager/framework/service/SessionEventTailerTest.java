@@ -152,9 +152,10 @@ class SessionEventTailerTest {
         when(eventStore.queryAfter("sid-t1", "rid", 1)).thenReturn(Flux.just(
             new SessionEventStore.EnvelopedEvent(2, "AGENT_END", "{}", "rid")));
 
-        // 帧序：回放的 delta(seq=1) → 追赶到的终态事件(seq=2，证明游标从 1 续起) → 补的 done 帧
+        // 帧序：回放的 delta(seq=1) → 就绪 comment → 追赶到的终态事件(seq=2，证明游标从 1 续起) → 补的 done 帧
         StepVerifier.create(tailer.tail("sid-t1", "rid", 0))
             .expectNextMatches(sse -> sse.data() != null && sse.data().contains("hi"))
+            .expectNextMatches(sse -> SessionEventTailer.READY_COMMENT.equals(sse.comment()))
             .expectNextMatches(sse -> "2".equals(sse.id()) && sse.data() != null
                 && sse.data().contains("\"replyId\":\"rid\""))
             .expectNextMatches(sse -> sse.data() != null && sse.data().contains("done"))
@@ -177,6 +178,23 @@ class SessionEventTailerTest {
     }
 
     @Test
+    void tailEmitsReadyCommentSoAnIdleSubscriptionIsObservable() {
+        // 4 个窗口同时订阅同一会话时，最"新"的那个窗口 afterSeq 已追平，回放为空、
+        // 下一条事件可能很久才来：若服务端不先写一帧，客户端/代理在首字节前无法区分
+        // 「已连上但空闲」与「连接没建立」。就绪帧必须是 comment（不触发 onmessage、
+        // 无 id），且排在回放之后、实时事件之前。
+        when(eventStore.queryAfter("sid-ready", null, 0)).thenReturn(Flux.empty());
+
+        var first = tailer.tail("sid-ready", null, 0).next().block(Duration.ofSeconds(5));
+
+        assertNotNull(first);
+        assertEquals(SessionEventTailer.READY_COMMENT, first.comment(),
+            "首帧应是连接就绪 comment: " + first);
+        assertNull(first.data(), "就绪帧不得携带 data（否则会被当成业务事件渲染）");
+        assertNull(first.id(), "就绪帧不得占用事件游标");
+    }
+
+    @Test
     void tailEmitsInterruptedWhenExecutorCrashed() {
         // 回放拿到 seq=4 的 delta；追赶以游标 4 继续，无新事件
         // → 首轮立即探测：lease 已释放、最新非终态、无待确认 → interrupted
@@ -191,6 +209,7 @@ class SessionEventTailerTest {
 
         StepVerifier.create(tailer.tail("sid-t2", "rid", 0))
             .expectNextMatches(sse -> sse.data().contains("partial"))
+            .expectNextMatches(sse -> SessionEventTailer.READY_COMMENT.equals(sse.comment()))
             .expectNextMatches(sse -> sse.data().contains("interrupted"))
             .verifyComplete();
     }
@@ -204,6 +223,7 @@ class SessionEventTailerTest {
         when(eventStore.findLatest("sid-t3")).thenReturn(null);
 
         StepVerifier.create(tailer.tail("sid-t3", null, 0))
+            .expectNextMatches(sse -> SessionEventTailer.READY_COMMENT.equals(sse.comment()))
             .expectNextMatches(sse -> sse.data().contains("done"))
             .verifyComplete();
     }
@@ -247,8 +267,9 @@ class SessionEventTailerTest {
         when(turnLeaseStore.isHeld("sid-x")).thenReturn(true);
 
         // 帧序与 tailReplaysThenEmitsDoneWhenTurnFinished 一致：
-        // Pod A 写入的终态事件本身先发，随后才是本地补的 done 帧
+        // 空回放 → 就绪 comment → Pod A 写入的终态事件本身先发，随后才是本地补的 done 帧
         StepVerifier.create(tailer.tail("sid-x", "rid-x", 0))
+            .expectNextMatches(sse -> SessionEventTailer.READY_COMMENT.equals(sse.comment()))
             .expectNextMatches(sse -> sse.data().contains("from-A"))
             .expectNextMatches(sse -> "2".equals(sse.id()))
             .expectNextMatches(sse -> sse.data().contains("done"))
@@ -266,12 +287,14 @@ class SessionEventTailerTest {
             Duration.ofMillis(20), Duration.ofMillis(50));
 
         var frames = hbTailer.tail("sid-hb", null, -1)
-            .take(2)
+            .take(3)
             .collectList().block(Duration.ofSeconds(5));
 
         assertNotNull(frames);
-        assertEquals(2, frames.size());
-        assertTrue(frames.stream().allMatch(f -> "hb".equals(f.comment())),
+        assertEquals(3, frames.size());
+        assertEquals(SessionEventTailer.READY_COMMENT, frames.get(0).comment(),
+            "首帧应是连接就绪 comment（让客户端立刻知道已连上）: " + frames);
+        assertTrue(frames.subList(1, 3).stream().allMatch(f -> "hb".equals(f.comment())),
             "静默期间应补 comment 心跳帧: " + frames);
     }
 
@@ -319,10 +342,13 @@ class SessionEventTailerTest {
 
         assertNotNull(a);
         assertNotNull(b);
-        assertEquals(3, a.size(), "订阅者 A 应收到 delta + 终态事件 + done");
-        assertEquals(3, b.size(), "订阅者 B 应收到 delta + 终态事件 + done");
-        assertTrue(a.get(0).data().contains("shared"), "A 收到的首个事件应是 delta");
-        assertTrue(b.get(0).data().contains("shared"), "B 收到的首个事件应是 delta");
+        assertEquals(4, a.size(), "订阅者 A 应收到 delta + 就绪帧 + 终态事件 + done");
+        assertEquals(4, b.size(), "订阅者 B 应收到 delta + 就绪帧 + 终态事件 + done");
+        assertTrue(a.get(0).data().contains("shared"), "A 收到的首个业务事件应是 delta");
+        assertTrue(b.get(0).data().contains("shared"), "B 收到的首个业务事件应是 delta");
+        assertEquals(SessionEventTailer.READY_COMMENT, a.get(1).comment(),
+            "回放之后应发就绪帧，两个订阅者各自独立收到");
+        assertEquals(SessionEventTailer.READY_COMMENT, b.get(1).comment());
     }
 
     // ===== A2：空闲退避 =====
@@ -372,6 +398,7 @@ class SessionEventTailerTest {
             .thenReturn(Flux.just(terminal));
 
         StepVerifier.create(tailer.tail("sid-bk", "rid", 0))
+            .expectNextMatches(sse -> SessionEventTailer.READY_COMMENT.equals(sse.comment()))
             .expectNextMatches(sse -> "5".equals(sse.id()) && sse.data().contains("AGENT_END"))
             .expectNextMatches(sse -> sse.data() != null && sse.data().contains("done"))
             .verifyComplete();
@@ -414,11 +441,12 @@ class SessionEventTailerTest {
         var frames = t.tail("sid-ifail", "rid-ifail", 0).collectList().block(Duration.ofSeconds(5));
 
         assertNotNull(frames);
-        assertEquals(1, frames.size(), "失败意图应只补一帧 error 后收流: " + frames);
-        assertTrue(frames.get(0).data() != null
-                && frames.get(0).data().contains("\"type\":\"error\"")
-                && frames.get(0).data().contains("turn_in_progress"),
-            "error 帧必须携带失败原因: " + frames.get(0).data());
+        assertEquals(2, frames.size(), "排队失败应补就绪帧 + error 帧后收流: " + frames);
+        assertEquals(SessionEventTailer.READY_COMMENT, frames.get(0).comment());
+        assertTrue(frames.get(1).data() != null
+                && frames.get(1).data().contains("\"type\":\"error\"")
+                && frames.get(1).data().contains("turn_in_progress"),
+            "error 帧必须携带失败原因: " + frames.get(1).data());
     }
 
     @Test
@@ -494,8 +522,11 @@ class SessionEventTailerTest {
 
                 @Override
                 public void onNext(ServerSentEvent<String> frame) {
-                    received.add(Integer.parseInt(frame.id()));
-                    latch.countDown();
+                    // comment 帧（: connected / : hb）没有 id，不算业务事件，但仍要按背压节奏要下一帧
+                    if (frame.id() != null) {
+                        received.add(Integer.parseInt(frame.id()));
+                        latch.countDown();
+                    }
                     // 模拟 SseEmitterSubscriber：send 完成后在异步线程继续要下一帧
                     demandExecutor.execute(() -> subscriptionRef.get().request(1));
                 }

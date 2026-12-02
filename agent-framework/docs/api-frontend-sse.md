@@ -66,7 +66,7 @@
 - **事件持久化**：所有 Agent 事件写入 `session_event`（session 事件流，已迁到 Redis Streams，见 §14），SSE 断连后可通过 `GET /subscribe?afterSeq=N` 回放+续传
 - **Turn 租约串行化**：同 session 并发请求自动排队（waiting 帧），超时 120s 返回 error
 - **HITL 暂停**：`permission_ask` 时上下文落库、释放租约，确认后走 `confirm-stream` 恢复
-- **心跳防超时**：EventBus 心跳流（默认 20s 间隔），防止 Nginx/CDN 读超时
+- **心跳防超时**：EventBus 心跳流（默认 20s 间隔），防止 Nginx/CDN 读超时；`/subscribe` 回放后先发 `: connected` 就绪 comment，空闲订阅的响应头即时提交
 
 ### 1.2 Session ID 格式
 
@@ -187,8 +187,9 @@ Accept: text/event-stream
 
 **响应行为：**
 
-- **Turn 进行中**：先回放 `afterSeq` 之后的历史事件（从 `session_event` 事件流读取，见 §14），再对同一存储做游标追赶（`SessionEventTailer` 轮询）——观察者路径**不使用**本 Pod 的 EventBus
+- **Turn 进行中**：先回放 `afterSeq` 之后的历史事件（从 `session_event` 事件流读取，见 §14），再发一帧 `: connected` 就绪 comment（立即提交响应头与首字节，让「已连上但暂无增量」可观测），随后对同一存储做游标追赶（`SessionEventTailer` 轮询）——观察者路径**不使用**本 Pod 的 EventBus
 - **Turn 已完成**：回放历史事件后追加 `done` 帧并关闭（不订阅实时流）
+- **静默期**：每 `AGENT_SSE_HEARTBEAT_SECONDS`（默认 20s）写一帧 `: hb` comment。客户端判定「是否还活着」必须按**任意字节**（含 comment）计时，不能只按 `data:` 帧；超过 2× 心跳无任何字节应按已收 `id:` 游标重新订阅，而不是推断 turn 已结束
 
 **`done` 帧示例（仅已完成 turn 出现）：**
 
@@ -1374,7 +1375,7 @@ GET /skills/manage
 | `interrupted` | 执行副本崩溃（**仅 `/subscribe`** 补发，随后关流） | `reason: "turn_interrupted"` |
 | `error` | 执行错误 | `error`（错误信息字符串） |
 
-> 控制帧与心跳 `:hb` **都没有 `id:` 行**，也不含 `type` 之外的事件 ID 字段。
+> 控制帧与 comment 帧（`: connected` 就绪帧、`: hb` 心跳）**都没有 `id:` 行**，也不含 `type` 之外的事件 ID 字段。
 > 通用字段只有 `type`；`data.id`（SDK 事件 ID）只在真实事件帧上出现。
 
 ---
