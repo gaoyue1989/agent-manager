@@ -37,7 +37,6 @@ public class S3SkillStore {
 
     private static final Logger log = LoggerFactory.getLogger(S3SkillStore.class);
     private static final String META_EXECUTABLE = "executable";
-    private static final FileTime EPOCH_MTIME = FileTime.fromMillis(0L);
 
     private final MinioClient client;
     private final String bucket;
@@ -45,15 +44,8 @@ public class S3SkillStore {
 
     @Autowired
     public S3SkillStore(SkillStorageProperties props) {
-        this(
-            MinioClient.builder()
-                .endpoint(props.s3Endpoint())
-                .credentials(props.s3AccessKey(), props.s3SecretKey())
-                .build(),
-            props.s3Bucket(),
-            props.normalizedPrefix(),
-            true
-        );
+        this(buildValidatedClient(props), requireNonBlank(props.s3Bucket(), "SKILL_STORAGE_S3_BUCKET"),
+            props.normalizedPrefix(), true);
     }
 
     public S3SkillStore(MinioClient client, String bucket, String prefix, boolean verifyBucket) {
@@ -72,6 +64,23 @@ public class S3SkillStore {
         log.info("S3SkillStore initialized (bucket={}, prefix={})", this.bucket, this.prefix);
     }
 
+    private static MinioClient buildValidatedClient(SkillStorageProperties props) {
+        String endpoint = requireNonBlank(props.s3Endpoint(), "SKILL_STORAGE_S3_ENDPOINT");
+        String accessKey = requireNonBlank(props.s3AccessKey(), "SKILL_STORAGE_S3_ACCESS_KEY");
+        String secretKey = requireNonBlank(props.s3SecretKey(), "SKILL_STORAGE_S3_SECRET_KEY");
+        return MinioClient.builder()
+            .endpoint(endpoint)
+            .credentials(accessKey, secretKey)
+            .build();
+    }
+
+    private static String requireNonBlank(String value, String name) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalStateException("Missing required S3 skill storage configuration: " + name);
+        }
+        return value.trim();
+    }
+
     public Set<String> listSkillDirs() throws IOException {
         var dirs = new LinkedHashSet<String>();
         String rootPrefix = objectPrefix("");
@@ -87,7 +96,7 @@ public class S3SkillStore {
         return dirs;
     }
 
-    public void uploadSkillDir(String skillDirName, Path localDir) throws IOException {
+    public Set<String> uploadSkillDir(String skillDirName, Path localDir) throws IOException {
         if (!Files.isDirectory(localDir)) {
             throw new IOException("Local skill dir does not exist: " + localDir);
         }
@@ -95,6 +104,7 @@ public class S3SkillStore {
         try (var walk = Files.walk(localDir)) {
             files = walk.filter(Files::isRegularFile).sorted().toList();
         }
+        var uploaded = new LinkedHashSet<String>();
         for (Path file : files) {
             String rel = localDir.relativize(file).toString().replace('\\', '/');
             String key = objectPrefix(skillDirName + "/" + rel);
@@ -113,8 +123,25 @@ public class S3SkillStore {
                     builder.userMetadata(userMeta);
                 }
                 client.putObject(builder.build());
+                uploaded.add(rel);
             } catch (Exception e) {
                 throw new IOException("S3 putObject failed (" + key + "): " + e.getMessage(), e);
+            }
+        }
+        return uploaded;
+    }
+
+    public void deleteStaleSkillFiles(String skillDirName, Set<String> keepRelPaths) throws IOException {
+        String dirPrefix = objectPrefix(skillDirName + "/");
+        for (String rel : listRelativeKeys(dirPrefix)) {
+            if (keepRelPaths.contains(rel)) {
+                continue;
+            }
+            String key = dirPrefix + rel;
+            try {
+                client.removeObject(RemoveObjectArgs.builder().bucket(bucket).object(key).build());
+            } catch (Exception e) {
+                throw new IOException("S3 removeObject failed (" + key + "): " + e.getMessage(), e);
             }
         }
     }
@@ -145,15 +172,13 @@ public class S3SkillStore {
         }
     }
 
-    public void downloadAllSkills(Path targetDir) throws IOException {
+    public void downloadAllSkills(Path targetDir, long revision) throws IOException {
         Files.createDirectories(targetDir);
         String rootPrefix = objectPrefix("");
         Path normalizedRoot = targetDir.toAbsolutePath().normalize();
+        FileTime deterministicMtime = FileTime.fromMillis(Math.max(0L, revision) * 1000L);
         for (String rel : listRelativeKeys(rootPrefix)) {
-            if (rel.isEmpty() || rel.endsWith("/")) {
-                continue;
-            }
-            if (hasDotSegment(rel) || rel.contains("..")) {
+            if (rel.isEmpty() || rel.endsWith("/") || isUnsafeRelativePath(rel)) {
                 continue;
             }
             Path dest = normalizedRoot.resolve(rel).normalize();
@@ -173,7 +198,7 @@ public class S3SkillStore {
             if (executable) {
                 applyExecutablePermission(dest);
             }
-            Files.setLastModifiedTime(dest, EPOCH_MTIME);
+            Files.setLastModifiedTime(dest, deterministicMtime);
         }
     }
 
@@ -222,9 +247,12 @@ public class S3SkillStore {
         return p;
     }
 
-    private static boolean hasDotSegment(String rel) {
+    private static boolean isUnsafeRelativePath(String rel) {
+        if (rel.startsWith("/") || rel.startsWith(".")) {
+            return true;
+        }
         for (String seg : rel.split("/")) {
-            if (seg.startsWith(".")) {
+            if ("..".equals(seg) || seg.isEmpty()) {
                 return true;
             }
         }
@@ -243,8 +271,6 @@ public class S3SkillStore {
         try {
             Set<PosixFilePermission> perms = EnumSet.copyOf(Files.getPosixFilePermissions(file));
             perms.add(PosixFilePermission.OWNER_EXECUTE);
-            perms.add(PosixFilePermission.GROUP_EXECUTE);
-            perms.add(PosixFilePermission.OTHERS_EXECUTE);
             Files.setPosixFilePermissions(file, perms);
         } catch (IOException | UnsupportedOperationException ignored) {
         }

@@ -206,7 +206,9 @@ public class SkillManageService {
             var dirsToReplace = new ArrayList<String>();
             if (Files.isDirectory(skillsDir)) {
                 try (var stream = Files.list(skillsDir)) {
-                    for (var existing : stream.filter(Files::isDirectory).toList()) {
+                    for (var existing : stream.filter(Files::isDirectory)
+                            .filter(p -> !p.getFileName().toString().startsWith("."))
+                            .toList()) {
                         var canonical = SkillZipSupport.canonicalSkillName(existing);
                         if (skillName.equals(canonical) || existing.equals(targetDir)) {
                             dirsToReplace.add(existing.getFileName().toString());

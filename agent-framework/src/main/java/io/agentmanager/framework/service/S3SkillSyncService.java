@@ -130,12 +130,13 @@ public class S3SkillSyncService {
 
     public void uploadSkill(String canonicalName, Path extractedSkillRoot, List<String> dirsToReplace) throws IOException {
         long newRev = withRowLock(state -> {
-            Set<String> removed = new LinkedHashSet<>(dirsToReplace);
-            removed.add(canonicalName);
-            for (String dir : removed) {
-                s3Store.deleteSkillDir(dir);
+            Set<String> uploaded = s3Store.uploadSkillDir(canonicalName, extractedSkillRoot);
+            s3Store.deleteStaleSkillFiles(canonicalName, uploaded);
+            for (String dir : dirsToReplace) {
+                if (!canonicalName.equals(dir)) {
+                    s3Store.deleteSkillDir(dir);
+                }
             }
-            s3Store.uploadSkillDir(canonicalName, extractedSkillRoot);
             state.deletedSkills.remove(canonicalName);
             for (String dir : dirsToReplace) {
                 state.deletedSkills.remove(dir);
@@ -154,6 +155,9 @@ public class S3SkillSyncService {
             }
             if (canonicalName != null && !canonicalName.isBlank()) {
                 state.deletedSkills.add(canonicalName);
+            }
+            if (dirName != null && !dirName.isBlank()) {
+                state.deletedSkills.add(dirName);
             }
             state.skillRevision += 1;
             return state.skillRevision;
@@ -231,10 +235,13 @@ public class S3SkillSyncService {
         localSyncLock.lock();
         Path tmpDir = null;
         try {
+            if (appliedRevision.get() >= targetRevision) {
+                return;
+            }
             Files.createDirectories(skillsDir);
             tmpDir = skillsDir.resolve(".sync-" + targetRevision + "-" + UUID.randomUUID().toString().substring(0, 8));
             Files.createDirectories(tmpDir);
-            s3Store.downloadAllSkills(tmpDir);
+            s3Store.downloadAllSkills(tmpDir, targetRevision);
 
             Set<String> newNames = listNonHiddenSubdirs(tmpDir);
             Set<String> oldNames = listNonHiddenSubdirs(skillsDir);
@@ -269,7 +276,7 @@ public class S3SkillSyncService {
                 }
             }
 
-            appliedRevision.set(targetRevision);
+            appliedRevision.accumulateAndGet(targetRevision, Math::max);
             if (invalidateBundleCache && bundleServiceProvider != null) {
                 SkillBundleService bundleService = bundleServiceProvider.getIfAvailable();
                 if (bundleService != null) {

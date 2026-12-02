@@ -72,6 +72,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+            {{- if $s3Skills }}
+            - name: SKILL_STAGING_DIR
+              value: {{ $stagingDir | quote }}
+            {{- end }}
           volumeMounts:
             # OAF 包只读挂载（initContainer 已拷入）；工作区/日志目录为 Pod 本地 emptyDir
             # （可丢弃/可重建；跨副本文件不共享为 v1 已知边界，见 chart README）。

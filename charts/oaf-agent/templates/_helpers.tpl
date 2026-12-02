@@ -62,14 +62,27 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- $skillsType := "local" -}}
 {{- if .Values.skillsStorage -}}
-{{- $skillsType = .Values.skillsStorage.type | default "local" -}}
+{{- $skillsType = (.Values.skillsStorage.type | default "local") | trim | lower -}}
 {{- end -}}
 {{- if and (ne $skillsType "local") (ne $skillsType "s3") -}}
 {{- fail (printf "skillsStorage.type=%q 非法：仅支持 local 或 s3" $skillsType) -}}
 {{- end -}}
-{{- $envSkillType := include "oaf-agent.envValue" (dict "key" "SKILL_STORAGE_TYPE" "env" .Values.env "secretEnv" .Values.secretEnv) -}}
+{{- $envSkillType := include "oaf-agent.envValue" (dict "key" "SKILL_STORAGE_TYPE" "env" .Values.env "secretEnv" .Values.secretEnv) | trim | lower -}}
 {{- if and (eq $envSkillType "s3") (ne $skillsType "s3") -}}
 {{- fail "env.SKILL_STORAGE_TYPE=s3 时必须同时设置 skillsStorage.type=s3" -}}
+{{- end -}}
+{{- if and (eq $skillsType "s3") (ne $envSkillType "s3") -}}
+{{- fail "skillsStorage.type=s3 时必须同时设置 env.SKILL_STORAGE_TYPE=s3" -}}
+{{- end -}}
+{{- if eq $skillsType "s3" -}}
+{{- $stagingDir := "/oaf-skills-staging" -}}
+{{- if and .Values.skillsStorage .Values.skillsStorage.stagingDir -}}
+{{- $stagingDir = .Values.skillsStorage.stagingDir -}}
+{{- end -}}
+{{- $envStagingDir := include "oaf-agent.envValue" (dict "key" "SKILL_STAGING_DIR" "env" .Values.env "secretEnv" .Values.secretEnv) | trim -}}
+{{- if and $envStagingDir (ne $envStagingDir $stagingDir) -}}
+{{- fail (printf "env.SKILL_STAGING_DIR=%s 与 skillsStorage.stagingDir=%s 不一致" $envStagingDir $stagingDir) -}}
+{{- end -}}
 {{- end -}}
 {{- if lt (int .Values.replicas) 1 -}}
 {{- fail (printf "replicas=%v 非法：须 ≥1（缺省 2，多副本横向扩展语义与单集群一致）" .Values.replicas) -}}

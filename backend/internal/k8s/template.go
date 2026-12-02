@@ -185,16 +185,18 @@ func validateDeployment(p ObjectParams, d *appsv1.Deployment) error {
 		return fmt.Errorf("/config read-only subPath mount (%s) missing", p.SubPath)
 	}
 	filesSubPath := FilesSubPath
+	filesVolName := FilesVolumeName
 	if S3FilesEnabled(p.Env) {
 		filesSubPath = ""
+		filesVolName = FilesEmptyDirVolumeName
 	}
-	for path, want := range map[string]struct{ subPath string }{
-		FilesMountPath:     {filesSubPath},
-		ApplogMountPath:    {""},
-		WorkspaceMountPath: {""},
+	for path, want := range map[string]struct{ subPath, volName string }{
+		FilesMountPath:     {filesSubPath, filesVolName},
+		ApplogMountPath:    {"", ""},
+		WorkspaceMountPath: {"", ""},
 	} {
 		vm, ok := mounts[path]
-		if !ok || vm.ReadOnly || vm.SubPath != want.subPath {
+		if !ok || vm.ReadOnly || vm.SubPath != want.subPath || (want.volName != "" && vm.Name != want.volName) {
 			return fmt.Errorf("writable mount %s missing or altered", path)
 		}
 	}

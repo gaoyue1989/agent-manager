@@ -54,8 +54,8 @@ CREATE TABLE IF NOT EXISTS ${table_prefix}global_skill_sync (
    - 更新 `package_version`，若有上传则 `skill_revision + 1`。
 3. 释放锁后全副本从 S3 拉取 `{prefix}/` 到本地 `{configDir}/skills`：
    - 即使 S3 为空也预建空 `/config/skills` 目录，保证 `HarnessAgentFactory` 正常注册 `FileSystemSkillRepository`。
-   - 落盘文件统一设置 `mtime = 0`（保证跨副本 `PackageSourceFingerprint` 恒等，避免 `skills-syncd` 404）并还原 `+x` 权限位。
-   - 记录本地水位 `appliedRevision`。
+   - 落盘文件统一设置确定性时间戳 `mtime = skill_revision * 1000L`（既保证多副本同版本 `PackageSourceFingerprint` 恒等避免 `skills-syncd` 404，又确保等长编辑 `SKILL.md` 时指纹必然刷新）并还原 `+x` 权限位。
+   - 记录本地水位 `appliedRevision`（持锁内做单调递增保护，防止并发同步导致水位倒退）。
 
 ### 4.2 运行期写操作（`SkillManageService`）
 `SKILL_STORAGE_TYPE=s3` 时：
@@ -70,4 +70,4 @@ CREATE TABLE IF NOT EXISTS ${table_prefix}global_skill_sync (
 
 - **`charts/oaf-agent`**：新增 `skillsStorage.type: local|s3`（默认 `local`，默认渲染逐行不变）。为 `s3` 时，`initContainer` 额外拷贝 `/oaf/skills` 到 `/oaf-skills-staging`，主容器挂可写 `emptyDir` 到 `/config/skills`、只读 `emptyDir` 到 `/oaf-skills-staging`。
 - **`backend/internal/service/exportvalues.go`**：导出 env 含 `SKILL_STORAGE_TYPE=s3` 时自动输出 `skillsStorage.type: s3` 并补齐 `OAF_PACKAGE_VERSION` 与 `SKILL_STORAGE_S3_PREFIX`。
-- **`backend/internal/k8s`**：`objects.go` 与 `template.go` 在 `SKILL_STORAGE_TYPE=s3` 时挂载可写 `skills-cache` 到 `/config/skills`、只读包目录到 `/oaf-package` 并注入 `SKILL_STAGING_DIR=/oaf-package/skills` 与 `OAF_PACKAGE_VERSION`；`FILE_STORAGE_TYPE=s3` 时 `/data/files` 改挂 `emptyDir`。未开启时与存量行为 100% 一致。
+- **`backend/internal/k8s` & `publish.go`**：`objects.go` 与 `template.go` 在 `SKILL_STORAGE_TYPE=s3` 时挂载可写 `skills-cache` 到 `/config/skills`、只读包目录到 `/oaf-package` 并注入 `SKILL_STAGING_DIR=/oaf-package/skills` 与 `OAF_PACKAGE_VERSION`；`FILE_STORAGE_TYPE=s3` 时 `/data/files` 改挂 `emptyDir`；`UpdateEnv` 检测到存储模式或 S3 staging 布局变更时自动重新 `ApplyDeployment`。未开启时与存量行为 100% 一致。

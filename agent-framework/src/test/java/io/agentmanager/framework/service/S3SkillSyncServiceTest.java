@@ -93,10 +93,11 @@ class S3SkillSyncServiceTest {
             PackageSourceFingerprint.of(configA.resolve("skills")),
             PackageSourceFingerprint.of(configB.resolve("skills"))
         );
-        assertEquals(0L, Files.getLastModifiedTime(configA.resolve("skills/alpha/SKILL.md")).toMillis());
+        assertEquals(1000L, Files.getLastModifiedTime(configA.resolve("skills/alpha/SKILL.md")).toMillis());
         assertTrue(Files.getPosixFilePermissions(configB.resolve("skills/alpha/scripts/run.sh"))
             .contains(PosixFilePermission.OWNER_EXECUTE));
 
+        String fpBeforeEqualLenEdit = PackageSourceFingerprint.of(configA.resolve("skills"));
         var agentPropsA = new AgentManagerProperties(null, null, null, configA.toString(), wsA.toString(), null, null, null, null, null);
         var agentPropsB = new AgentManagerProperties(null, null, null, configB.toString(), wsB.toString(), null, null, null, null, null);
         var manageA = new SkillManageService(agentPropsA, fakeDb.dataSource(), null, DbTableNames.of("p1_"), syncA);
@@ -109,6 +110,8 @@ class S3SkillSyncServiceTest {
         assertFalse(Files.exists(configA.resolve("skills/.skill-states.json")));
         assertTrue(manageB.getDisabledSet().contains("alpha"));
 
+        manageA.writeSkillContent("alpha", "---\nname: alpha\ndescription: v2\n---\nalpha-v2");
+        assertFalse(fpBeforeEqualLenEdit.equals(PackageSourceFingerprint.of(configA.resolve("skills"))));
         manageA.writeSkillContent("alpha", "---\nname: alpha\ndescription: runtime\n---\nalpha-runtime");
         syncB.pollAndSync();
         assertEquals("---\nname: alpha\ndescription: runtime\n---\nalpha-runtime", manageB.readSkillContent("alpha"));
@@ -166,6 +169,14 @@ class S3SkillSyncServiceTest {
         assertEquals(0L, sync.appliedRevision());
     }
 
+    @Test
+    void s3SkillStoreRejectsBlankRequiredConfig() {
+        var missingEndpoint = new SkillStorageProperties("s3", "/oaf-skills-staging", "v1", "", "ak", "sk", "bucket", "p", 5000L, "merge");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> new S3SkillStore(missingEndpoint));
+        var missingAk = new SkillStorageProperties("s3", "/oaf-skills-staging", "v1", "http://127.0.0.1:9000", "", "sk", "bucket", "p", 5000L, "merge");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> new S3SkillStore(missingAk));
+    }
+
     private static void writeSkill(Path root, String name, String skillMd, boolean withExecScript) throws IOException {
         Path dir = root.resolve(name);
         Files.createDirectories(dir);
@@ -220,14 +231,23 @@ class S3SkillSyncServiceTest {
         }
 
         @Override
-        public void uploadSkillDir(String skillDirName, Path localDir) throws IOException {
+        public Set<String> uploadSkillDir(String skillDirName, Path localDir) throws IOException {
+            var uploaded = new LinkedHashSet<String>();
             try (var walk = Files.walk(localDir)) {
                 for (Path file : walk.filter(Files::isRegularFile).toList()) {
                     String rel = localDir.relativize(file).toString().replace('\\', '/');
                     boolean exec = Files.getPosixFilePermissions(file).contains(PosixFilePermission.OWNER_EXECUTE);
                     objects.put(skillDirName + "/" + rel, new StoredObject(Files.readAllBytes(file), exec));
+                    uploaded.add(rel);
                 }
             }
+            return uploaded;
+        }
+
+        @Override
+        public void deleteStaleSkillFiles(String skillDirName, Set<String> keepRelPaths) {
+            String p = skillDirName + "/";
+            objects.keySet().removeIf(k -> k.startsWith(p) && !keepRelPaths.contains(k.substring(p.length())));
         }
 
         @Override
@@ -242,11 +262,12 @@ class S3SkillSyncServiceTest {
         }
 
         @Override
-        public void downloadAllSkills(Path targetDir) throws IOException {
+        public void downloadAllSkills(Path targetDir, long revision) throws IOException {
             if (failDownloads) {
                 throw new IOException("simulated S3 outage");
             }
             Files.createDirectories(targetDir);
+            FileTime mtime = FileTime.fromMillis(Math.max(0L, revision) * 1000L);
             for (var entry : objects.entrySet()) {
                 Path dest = targetDir.resolve(entry.getKey());
                 Files.createDirectories(dest.getParent());
@@ -258,7 +279,7 @@ class S3SkillSyncServiceTest {
                         PosixFilePermission.OWNER_EXECUTE
                     ));
                 }
-                Files.setLastModifiedTime(dest, FileTime.fromMillis(0L));
+                Files.setLastModifiedTime(dest, mtime);
             }
         }
 
