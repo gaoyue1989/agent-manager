@@ -111,7 +111,7 @@ class DbTableNamesTest {
     }
 
     @Test
-    void storesEmitPrefixedTableNamesInSql() throws Exception {
+    void storesEmitPrefixedTableNamesInSql(@org.junit.jupiter.api.io.TempDir Path tempDir) throws Exception {
         var ds = mock(DataSource.class);
         var conn = mock(Connection.class);
         var ps = mock(PreparedStatement.class);
@@ -139,9 +139,18 @@ class DbTableNamesTest {
         new AgentStateReader(ds, names).loadFragments("s1");
         new MySqlTaskStore(ds, names).get("s1");
         new ToolAuditStore(ds, 30, names).deleteBefore(java.time.Instant.now());
+        var s3Props = new SkillStorageProperties("s3", "", "v1", "", "", "", "b", "p", 0L, "merge");
+        var s3Sync = new io.agentmanager.framework.service.S3SkillSyncService(
+            mock(io.agentmanager.framework.service.storage.S3SkillStore.class),
+            ds, names, s3Props, tempDir.resolve("s3-prefix-test"), null, null);
+        s3Sync.pollAndSync();
+        try {
+            s3Sync.writeSkillContent("alpha", "body");
+        } catch (Exception ignored) {
+        }
 
         var captor = ArgumentCaptor.forClass(String.class);
-        verify(conn, atLeast(15)).prepareStatement(captor.capture());
+        verify(conn, atLeast(16)).prepareStatement(captor.capture());
         var sqls = captor.getAllValues();
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_session_user")));
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_model_config")));
@@ -158,6 +167,7 @@ class DbTableNamesTest {
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_sandbox_user")));
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_agent_state")));
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_tool_audit_log")));
+        assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_global_skill_sync")));
     }
 
     @Test
@@ -168,7 +178,7 @@ class DbTableNamesTest {
             "confirm_context", "turn_lease", "tool_audit_log", "file_asset",
             "model_config", "ui_context", "turn_intent", "turn_stop",
             "sandbox_user", "sandbox_binding", "remote_task_registry",
-            "session_context", "skill_state"
+            "session_context", "skill_state", "global_skill_sync"
         );
         var pat = Pattern.compile("(?:\\b(?:FROM|INTO|UPDATE|JOIN|TABLE)\\s+`?|TABLE_NAME\\s*=\\s*['\"])(" + String.join("|", tables) + ")\\b",
             Pattern.CASE_INSENSITIVE);

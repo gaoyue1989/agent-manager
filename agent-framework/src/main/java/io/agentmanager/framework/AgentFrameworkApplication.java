@@ -15,10 +15,11 @@ import io.agentmanager.framework.config.StageProgressConfig;
 import io.agentmanager.framework.config.SandboxConfig;
 import io.agentmanager.framework.config.SandboxLifecycleConfig;
 import io.agentmanager.framework.config.SessionContextConfig;
+import io.agentmanager.framework.config.SkillStorageProperties;
 import io.agentmanager.framework.config.VikingConfig;
 
 @SpringBootApplication
-@EnableConfigurationProperties({AgentManagerProperties.class, SandboxConfig.class, SandboxLifecycleConfig.class, AgentRedisProperties.class, HistoryConfig.class, StageProgressConfig.class, AgentA2aJobProperties.class, VikingConfig.class, BrowserProperties.class, SessionContextConfig.class, GuardConfig.class})
+@EnableConfigurationProperties({AgentManagerProperties.class, SandboxConfig.class, SandboxLifecycleConfig.class, AgentRedisProperties.class, HistoryConfig.class, StageProgressConfig.class, AgentA2aJobProperties.class, VikingConfig.class, BrowserProperties.class, SessionContextConfig.class, GuardConfig.class, SkillStorageProperties.class})
 @EnableScheduling
 public class AgentFrameworkApplication {
 

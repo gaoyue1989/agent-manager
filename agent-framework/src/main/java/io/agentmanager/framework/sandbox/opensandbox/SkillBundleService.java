@@ -139,6 +139,12 @@ public class SkillBundleService {
         }
     }
 
+    public void invalidateVersionCache() {
+        synchronized (versionLock) {
+            cachedVersion = null;
+        }
+    }
+
     /**
      * 取指定版本 bundle：仅当前指纹版本可取（不匹配返回 empty → 端点 404）；
      * 磁盘缓存命中走文件流，未命中确定性打包一次并落盘（不可落盘则内存直出）。

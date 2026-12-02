@@ -1,0 +1,489 @@
+package io.agentmanager.framework.service;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
+
+import javax.sql.DataSource;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.DependsOn;
+import org.springframework.stereotype.Service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import io.agentmanager.framework.config.AgentManagerProperties;
+import io.agentmanager.framework.config.DbTableNames;
+import io.agentmanager.framework.config.SkillStorageProperties;
+import io.agentmanager.framework.sandbox.opensandbox.SkillBundleService;
+import io.agentmanager.framework.service.storage.S3SkillStore;
+import jakarta.annotation.PreDestroy;
+
+@Service
+@DependsOn("flywayInitializer")
+@ConditionalOnProperty(prefix = "agent.skills.storage", name = "type", havingValue = "s3")
+public class S3SkillSyncService {
+
+    private static final Logger log = LoggerFactory.getLogger(S3SkillSyncService.class);
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private final S3SkillStore s3Store;
+    private final DataSource dataSource;
+    private final DbTableNames tableNames;
+    private final SkillStorageProperties storageProps;
+    private final Path skillsDir;
+    private final Path stagingDir;
+    private final ObjectProvider<SkillBundleService> bundleServiceProvider;
+    private final AtomicLong appliedRevision = new AtomicLong(-1L);
+    private final AtomicBoolean bootstrapped = new AtomicBoolean(false);
+    private final ReentrantLock localSyncLock = new ReentrantLock();
+    private volatile ScheduledExecutorService pollExecutor;
+
+    @Autowired
+    public S3SkillSyncService(
+            S3SkillStore s3Store,
+            DataSource dataSource,
+            DbTableNames tableNames,
+            SkillStorageProperties storageProps,
+            AgentManagerProperties agentProps,
+            ObjectProvider<SkillBundleService> bundleServiceProvider) {
+        this(
+            s3Store,
+            dataSource,
+            tableNames,
+            storageProps,
+            Path.of(agentProps.resolvedConfigDir()).resolve("skills"),
+            storageProps.stagingDir() != null && !storageProps.stagingDir().isBlank()
+                ? Path.of(storageProps.stagingDir()) : null,
+            bundleServiceProvider
+        );
+    }
+
+    public S3SkillSyncService(
+            S3SkillStore s3Store,
+            DataSource dataSource,
+            DbTableNames tableNames,
+            SkillStorageProperties storageProps,
+            Path skillsDir,
+            Path stagingDir,
+            ObjectProvider<SkillBundleService> bundleServiceProvider) {
+        this.s3Store = s3Store;
+        this.dataSource = dataSource;
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
+        this.storageProps = storageProps;
+        this.skillsDir = skillsDir;
+        this.stagingDir = stagingDir;
+        this.bundleServiceProvider = bundleServiceProvider;
+    }
+
+    public void syncOnStartup() {
+        if (!bootstrapped.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            cleanupStaleSyncDirs();
+            long rev = seedPackageSkillsIfNewVersion();
+            syncFromS3ToLocal(rev, false);
+            startBackgroundPolling();
+            log.info("S3SkillSyncService startup sync complete (syncKey={}, revision={})",
+                storageProps.syncKey(), rev);
+        } catch (Exception e) {
+            bootstrapped.set(false);
+            throw new IllegalStateException("S3 skill startup sync failed: " + e.getMessage(), e);
+        }
+    }
+
+    private void cleanupStaleSyncDirs() {
+        if (!Files.isDirectory(skillsDir)) {
+            return;
+        }
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(skillsDir, ".sync-*")) {
+            for (Path entry : stream) {
+                if (Files.isDirectory(entry)) {
+                    SkillZipSupport.deleteRecursive(entry);
+                }
+            }
+        } catch (IOException e) {
+            log.warn("S3SkillSyncService failed to clean stale .sync-* dirs: {}", e.getMessage());
+        }
+    }
+
+    private void startBackgroundPolling() {
+        long intervalMs = storageProps.syncIntervalMs();
+        if (intervalMs <= 0) {
+            log.warn("S3SkillSyncService background polling disabled because SKILL_SYNC_INTERVAL_MS={} (<= 0)", intervalMs);
+            return;
+        }
+        if (pollExecutor != null) {
+            return;
+        }
+        ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "s3-skill-sync");
+            t.setDaemon(true);
+            return t;
+        });
+        exec.scheduleWithFixedDelay(this::pollAndSync, intervalMs, intervalMs, TimeUnit.MILLISECONDS);
+        this.pollExecutor = exec;
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        ScheduledExecutorService exec = this.pollExecutor;
+        if (exec != null) {
+            exec.shutdown();
+            try {
+                if (!exec.awaitTermination(5, TimeUnit.SECONDS)) {
+                    exec.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                exec.shutdownNow();
+            }
+        }
+    }
+
+    public void pollAndSync() {
+        if (!bootstrapped.get()) {
+            return;
+        }
+        try {
+            long remoteRev = queryRevision();
+            if (remoteRev > appliedRevision.get()) {
+                syncFromS3ToLocal(remoteRev);
+                log.info("S3SkillSyncService synced skills to revision {}", remoteRev);
+            }
+        } catch (Exception e) {
+            log.warn("S3SkillSyncService poll failed (keeping current revision {}): {}",
+                appliedRevision.get(), e.getMessage());
+        } catch (Throwable t) {
+            log.error("S3SkillSyncService poll encountered fatal error (keeping current revision {}): {}",
+                appliedRevision.get(), t.getMessage(), t);
+        }
+    }
+
+    public long appliedRevision() {
+        return appliedRevision.get();
+    }
+
+    public void uploadSkill(String canonicalName, Path extractedSkillRoot, List<String> dirsToReplace) throws IOException {
+        long newRev = withRowLock(state -> {
+            Set<String> uploaded = s3Store.uploadSkillDir(canonicalName, extractedSkillRoot);
+            s3Store.deleteStaleSkillFiles(canonicalName, uploaded);
+            for (String dir : dirsToReplace) {
+                if (!canonicalName.equals(dir)) {
+                    s3Store.deleteSkillDir(dir);
+                }
+            }
+            state.deletedSkills.remove(canonicalName);
+            for (String dir : dirsToReplace) {
+                state.deletedSkills.remove(dir);
+            }
+            state.skillRevision += 1;
+            return state.skillRevision;
+        });
+        syncFromS3ToLocal(newRev);
+    }
+
+    public void deleteSkill(String dirName, String canonicalName) throws IOException {
+        long newRev = withRowLock(state -> {
+            s3Store.deleteSkillDir(dirName);
+            if (canonicalName != null && !canonicalName.equals(dirName)) {
+                s3Store.deleteSkillDir(canonicalName);
+            }
+            if (canonicalName != null && !canonicalName.isBlank()) {
+                state.deletedSkills.add(canonicalName);
+            }
+            if (dirName != null && !dirName.isBlank()) {
+                state.deletedSkills.add(dirName);
+            }
+            state.skillRevision += 1;
+            return state.skillRevision;
+        });
+        syncFromS3ToLocal(newRev);
+    }
+
+    public void writeSkillContent(String dirName, String content) throws IOException {
+        long newRev = withRowLock(state -> {
+            s3Store.putSkillFile(dirName, "SKILL.md", content.getBytes(StandardCharsets.UTF_8));
+            state.skillRevision += 1;
+            return state.skillRevision;
+        });
+        syncFromS3ToLocal(newRev);
+    }
+
+    private long seedPackageSkillsIfNewVersion() throws IOException {
+        String pkgVersion = storageProps.packageVersion() != null ? storageProps.packageVersion().trim() : "";
+        List<Path> stagedDirs = listStagedSkillDirs();
+        if (!stagedDirs.isEmpty() && pkgVersion.isEmpty()) {
+            throw new IllegalStateException(
+                "OAF_PACKAGE_VERSION must be set when S3 skill staging directory contains skills: " + stagingDir);
+        }
+        return withRowLock(state -> {
+            if (pkgVersion.isEmpty() || pkgVersion.equals(state.packageVersion)) {
+                return state.skillRevision;
+            }
+            if (stagedDirs.isEmpty()) {
+                state.packageVersion = pkgVersion;
+                return state.skillRevision;
+            }
+            Set<String> remoteDirs = s3Store.listSkillDirs();
+            boolean changed = false;
+            if (storageProps.isOverwritePolicy()) {
+                for (String remote : remoteDirs) {
+                    s3Store.deleteSkillDir(remote);
+                    changed = true;
+                }
+                state.deletedSkills.clear();
+                for (Path dir : stagedDirs) {
+                    String name = dir.getFileName().toString();
+                    s3Store.uploadSkillDir(name, dir);
+                    changed = true;
+                }
+            } else {
+                for (Path dir : stagedDirs) {
+                    String dirName = dir.getFileName().toString();
+                    String canonical = SkillZipSupport.canonicalSkillName(dir);
+                    if (remoteDirs.contains(dirName) || remoteDirs.contains(canonical)) {
+                        continue;
+                    }
+                    if (state.deletedSkills.contains(canonical) || state.deletedSkills.contains(dirName)) {
+                        continue;
+                    }
+                    s3Store.uploadSkillDir(dirName, dir);
+                    changed = true;
+                }
+            }
+            state.packageVersion = pkgVersion;
+            if (changed) {
+                state.skillRevision += 1;
+            }
+            return state.skillRevision;
+        });
+    }
+
+    private List<Path> listStagedSkillDirs() throws IOException {
+        if (stagingDir == null || !Files.isDirectory(stagingDir)) {
+            return List.of();
+        }
+        try (var stream = Files.list(stagingDir)) {
+            return stream
+                .filter(Files::isDirectory)
+                .filter(p -> !p.getFileName().toString().startsWith("."))
+                .sorted()
+                .toList();
+        }
+    }
+
+    private void syncFromS3ToLocal(long targetRevision) throws IOException {
+        syncFromS3ToLocal(targetRevision, true);
+    }
+
+    private void syncFromS3ToLocal(long targetRevision, boolean invalidateBundleCache) throws IOException {
+        localSyncLock.lock();
+        Path tmpDir = null;
+        try {
+            if (appliedRevision.get() >= targetRevision) {
+                return;
+            }
+            Files.createDirectories(skillsDir);
+            tmpDir = skillsDir.resolve(".sync-" + targetRevision + "-" + UUID.randomUUID().toString().substring(0, 8));
+            Files.createDirectories(tmpDir);
+            s3Store.downloadAllSkills(tmpDir, targetRevision);
+
+            Set<String> newNames = listNonHiddenSubdirs(tmpDir);
+            Set<String> oldNames = listNonHiddenSubdirs(skillsDir);
+
+            for (String oldName : oldNames) {
+                if (!newNames.contains(oldName)) {
+                    SkillZipSupport.deleteRecursive(skillsDir.resolve(oldName));
+                }
+            }
+
+            for (String name : newNames) {
+                Path src = tmpDir.resolve(name);
+                Path dest = skillsDir.resolve(name);
+                Path backup = null;
+                if (Files.exists(dest)) {
+                    backup = tmpDir.resolve(".old-" + name);
+                    moveOrCopy(dest, backup);
+                }
+                try {
+                    moveOrCopy(src, dest);
+                } catch (IOException e) {
+                    if (backup != null && Files.exists(backup)) {
+                        try {
+                            moveOrCopy(backup, dest);
+                        } catch (IOException ignored) {
+                        }
+                    }
+                    throw e;
+                }
+                if (backup != null) {
+                    SkillZipSupport.deleteRecursive(backup);
+                }
+            }
+
+            appliedRevision.accumulateAndGet(targetRevision, Math::max);
+            if (invalidateBundleCache && bundleServiceProvider != null) {
+                SkillBundleService bundleService = bundleServiceProvider.getIfAvailable();
+                if (bundleService != null) {
+                    bundleService.invalidateVersionCache();
+                }
+            }
+        } finally {
+            if (tmpDir != null) {
+                SkillZipSupport.deleteRecursive(tmpDir);
+            }
+            localSyncLock.unlock();
+        }
+    }
+
+    long queryRevision() throws SQLException {
+        String sql = "SELECT skill_revision FROM " + tableNames.globalSkillSync() + " WHERE sync_key = ?";
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, storageProps.syncKey());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0L;
+            }
+        }
+    }
+
+    private long withRowLock(LockedAction action) throws IOException {
+        String key = storageProps.syncKey();
+        String table = tableNames.globalSkillSync();
+        try (Connection conn = dataSource.getConnection()) {
+            boolean prevAuto = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                try (PreparedStatement ins = conn.prepareStatement(
+                        "INSERT INTO " + table
+                        + " (sync_key, package_version, skill_revision, deleted_skills_json) VALUES (?, '', 0, '[]')"
+                        + " ON DUPLICATE KEY UPDATE sync_key = sync_key")) {
+                    ins.setString(1, key);
+                    ins.executeUpdate();
+                }
+                SyncState state = new SyncState();
+                try (PreparedStatement sel = conn.prepareStatement(
+                        "SELECT package_version, skill_revision, deleted_skills_json FROM " + table
+                        + " WHERE sync_key = ? FOR UPDATE")) {
+                    sel.setString(1, key);
+                    try (ResultSet rs = sel.executeQuery()) {
+                        if (rs.next()) {
+                            state.packageVersion = rs.getString(1) != null ? rs.getString(1) : "";
+                            state.skillRevision = rs.getLong(2);
+                            state.deletedSkills = parseDeletedSkills(rs.getString(3));
+                        }
+                    }
+                }
+                long result = action.run(state);
+                try (PreparedStatement upd = conn.prepareStatement(
+                        "UPDATE " + table
+                        + " SET package_version = ?, skill_revision = ?, deleted_skills_json = ? WHERE sync_key = ?")) {
+                    upd.setString(1, state.packageVersion);
+                    upd.setLong(2, state.skillRevision);
+                    upd.setString(3, serializeDeletedSkills(state.deletedSkills));
+                    upd.setString(4, key);
+                    upd.executeUpdate();
+                }
+                conn.commit();
+                return result;
+            } catch (Exception e) {
+                try {
+                    conn.rollback();
+                } catch (SQLException ignored) {
+                }
+                if (e instanceof IOException io) {
+                    throw io;
+                }
+                throw new IOException("S3 skill sync transaction failed: " + e.getMessage(), e);
+            } finally {
+                try {
+                    conn.setAutoCommit(prevAuto);
+                } catch (SQLException ignored) {
+                }
+            }
+        } catch (SQLException e) {
+            throw new IOException("S3 skill sync DB connection failed: " + e.getMessage(), e);
+        }
+    }
+
+    private static Set<String> listNonHiddenSubdirs(Path root) throws IOException {
+        var names = new LinkedHashSet<String>();
+        if (!Files.isDirectory(root)) {
+            return names;
+        }
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(root)) {
+            for (Path p : stream) {
+                String name = p.getFileName().toString();
+                if (Files.isDirectory(p) && !name.startsWith(".")) {
+                    names.add(name);
+                }
+            }
+        }
+        return names;
+    }
+
+    private static void moveOrCopy(Path src, Path dest) throws IOException {
+        try {
+            Files.move(src, dest, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            try {
+                Files.move(src, dest, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException ex) {
+                SkillZipSupport.copyRecursive(src, dest);
+                SkillZipSupport.deleteRecursive(src);
+            }
+        }
+    }
+
+    private static Set<String> parseDeletedSkills(String json) {
+        if (json == null || json.isBlank()) {
+            return new LinkedHashSet<>();
+        }
+        try {
+            var type = MAPPER.getTypeFactory().constructCollectionType(List.class, String.class);
+            List<String> list = MAPPER.readValue(json, type);
+            return new LinkedHashSet<>(list);
+        } catch (Exception e) {
+            return new LinkedHashSet<>();
+        }
+    }
+
+    private static String serializeDeletedSkills(Set<String> deleted) throws IOException {
+        return MAPPER.writeValueAsString(new ArrayList<>(deleted));
+    }
+
+    @FunctionalInterface
+    private interface LockedAction {
+        long run(SyncState state) throws IOException;
+    }
+
+    private static final class SyncState {
+        String packageVersion = "";
+        long skillRevision = 0L;
+        Set<String> deletedSkills = new LinkedHashSet<>();
+    }
+}
