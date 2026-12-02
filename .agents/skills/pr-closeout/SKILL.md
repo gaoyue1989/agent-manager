@@ -1,6 +1,6 @@
 ---
 name: pr-closeout
-description: 收口本仓库全部未合并 PR 与 open issues：逐个 PR 做 code review（CI 失败先归因：PR 引入 / flake / master 底红），缺陷在 worktree 修复推送、CI 全绿后按 strict 门禁轮转合并，随后 triage 并逐个处理 open issues（复核真实性→修复→Closes #N 提 PR）。当用户说「CR 一下 PR」「把 PR 合了」「处理 issue」「收口 PR/issue」「review 未合并的 PR」或要求批量消化 PR 与 issue 时使用。
+description: "收口本仓库全部未合并 PR 与 open issues：逐个 PR 做 code review（评审按 pr-review 技能执行），缺陷在 worktree 修复推送、CI 全绿后按 strict 门禁轮转合并，随后 triage 并逐个处理 open issues（复核真实性→修复→Closes #N 提 PR）。当用户说「把 PR 合了」「处理 issue」「收口 PR/issue」「批量 CR」或要求批量消化 PR 与 issue 时使用；只评审单个 PR、不修不合，走 pr-review。"
 ---
 
 # PR 收口流水线：CR → 修复 → 合并 → 处理 issue
@@ -20,30 +20,12 @@ gh pr view <N> --json mergeStateStatus,reviewDecision,additions,changedFiles,com
 
 ## 1. CR：每个未合并 PR
 
-### CI 绿的 PR
-不等于没问题。仍要过 diff：对照 AGENTS.md 架构强约束（控制面/业务面分层）、迁移幂等纪律、单一真相源；随机抽查关键文件而非全读。
-
-### CI 红的 PR：先归因，再谈 CR
-失败三类归因，动手顺序不同：
-
-1. **master 底红**：`gh run list --branch master --workflow <wf> --limit 5`，master 近期同 job 也红 → 环境性，等修复或与用户确认跳过。
-2. **flake**：失败点与 PR 改动无交集（如外部服务超时）→ `gh run rerun --failed` 重跑一次。
-3. **PR 引入**（本文档重点）：失败点落在 PR 改动路径上 → 按下述手法定位。
-
-归因手法（实战提炼）：
-
-- `gh run view <run> --json jobs --jq '.jobs[] | select(.conclusion=="failure") | {name, steps: [.steps[] | select(.conclusion=="failure") | .name]}'` 先定位失败 step。注意带 `|| true` 兜底的 step 不会 fail job——ERROR 输出出现在该 step 不代表失败在该 step，以 `--json jobs` 的结论为准。
-- **同一组失败签名（同 digest/同断言）跨 rerun attempt 复现 = 确定性失败**，不要重跑第二次，立刻换归因方向（master 同时段同 job 绿 → PR 特有 → 从 PR 改动面找与失败 step 的交点）。
-- `--log-failed` 常被 cleanup 噪音淹没，改用 `gh run view <run> --log --job <id>` + grep 失败断言/异常关键词。
-- 测试报错若被 `slice(-800)` 截断看不到根因（只留堆栈尾），从**失败模式反推**：多个实例报同一错（如 Flyway「run repair」）= 首错污染同库的连锁失败，先修首错连锁自消。
-- 失败测试与 PR 改动的交点：PR 新增迁移 → 查存量升级路径测试（FW3）；PR 新增端口/组件 → 查多实例/多进程并行场景（e2e 多实例、本地冒烟配方）。
-- **读测试代码里的契约注释**：本仓库在测试里钉死硬契约（如 `api-core.spec.ts` FW3「升级路径契约钉：新增迁移必须幂等且同步扩展期望列表」）。PR 违反注释钉契约即阻断缺陷。
-- 对照项目先例定修法：幂等迁移抄 `V14__session_message_trace_id.sql`（列用 `information_schema.COLUMNS` 守卫、索引用 `STATISTICS` 守卫）；不要发明新写法。
+按 `pr-review` 技能逐个评审（读 diff → 实证 → 分级），本节不重复评审手法。CI 红的先按 `pr-review/references/ci-attribution.md` 归因：归为 flake 的在本流程里直接 `gh run rerun --failed` 重跑一次，归为 PR 引入的按下节修复。
 
 ### 修复
 - worktree 修复：`git worktree add .tmp/<名称> -b <PR分支名> origin/<PR分支名>`（本地建同名分支跟踪远端）。
 - commit 消息 conventional + 尾行 `Chat-Session: $CLAUDE_CODE_SESSION_ID`；push 直接推 PR head 分支（token 与作者同账号）。
-- **修复必须实证**：SQL 幂等类用一次性 `docker run mysql:8.0` 容器三场景验证（fresh 应用 / 已应用库重放 no-op / 部分形态补齐），跑完删容器；脚本类 `bash -n`；**nginx 配置改动必须 `docker run --rm -v <conf>:/etc/nginx/nginx.conf:ro nginx:latest nginx -t`**（`;` 是 nginx 语句终止符，location 正则含分号必须整体双引号包裹，未引号实证报 `directive "location" has no opening "{"`）；时序竞态类本地起环境复现。
+- **修复必须实证**：手段见 `pr-review/references/verification-playbook.md`，一次性容器跑完即删。
 - 注意红线：已合并的 V 迁移文件禁止修改（checksum 拒启）；未合并 PR 内的 V 文件可以直接改。
 
 ## 2. 合并：strict 门禁轮转
