@@ -33,7 +33,7 @@ public class AgentScopeConfig {
     private static final Logger log = LoggerFactory.getLogger(AgentScopeConfig.class);
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private io.agentmanager.framework.service.SandboxOutputAutoPresenter outputAutoPresenter;
+    private org.springframework.beans.factory.ObjectProvider<io.agentmanager.framework.service.SandboxOutputAutoPresenter> outputAutoPresenterProvider;
 
     /**
      * SDK 遮蔽生效自检（sdk-stager-shadow-design C-3，issue #426）：断言运行期加载的
@@ -195,7 +195,7 @@ public class AgentScopeConfig {
         }
         // 请求级 userId 注入：middleware 与 acquire 同一订阅链，顺序执行
         spec.setUserKeyMiddleware(new io.agentmanager.framework.sandbox.opensandbox.SandboxUserKeyMiddleware(
-            spec, sessionKeyResolver, outputAutoPresenter));
+            spec, sessionKeyResolver, outputAutoPresenterProvider != null ? outputAutoPresenterProvider::getIfAvailable : () -> null));
         // 沙箱生命周期装配（sandbox-pool-opensandbox-design §4.7/§4.9，PR-D）：
         // lifecycle 开启时构建 Store/Registry/Manager 三件套并注入 spec（client/stop()/guard
         // 经 spec 取用）；guard 是生命周期身份捕获的前置条件（评审 d3）：guard 关闭=Noop 守卫
