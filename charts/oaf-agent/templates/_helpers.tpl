@@ -60,6 +60,17 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if and $configDir (ne $configDir .Values.configInjection.dir) -}}
 {{- fail (printf "env.AGENT_CONFIG_DIR=%s 与 configInjection.dir=%s 不一致：二者必须同值（/config 挂载即包内容目录）" $configDir .Values.configInjection.dir) -}}
 {{- end -}}
+{{- $skillsType := "local" -}}
+{{- if .Values.skillsStorage -}}
+{{- $skillsType = .Values.skillsStorage.type | default "local" -}}
+{{- end -}}
+{{- if and (ne $skillsType "local") (ne $skillsType "s3") -}}
+{{- fail (printf "skillsStorage.type=%q 非法：仅支持 local 或 s3" $skillsType) -}}
+{{- end -}}
+{{- $envSkillType := include "oaf-agent.envValue" (dict "key" "SKILL_STORAGE_TYPE" "env" .Values.env "secretEnv" .Values.secretEnv) -}}
+{{- if and (eq $envSkillType "s3") (ne $skillsType "s3") -}}
+{{- fail "env.SKILL_STORAGE_TYPE=s3 时必须同时设置 skillsStorage.type=s3" -}}
+{{- end -}}
 {{- if lt (int .Values.replicas) 1 -}}
 {{- fail (printf "replicas=%v 非法：须 ≥1（缺省 2，多副本横向扩展语义与单集群一致）" .Values.replicas) -}}
 {{- end -}}
