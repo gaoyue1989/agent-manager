@@ -450,21 +450,18 @@ public class WorkspaceReader {
      * 推进 L4 技能 revision（L4 发生<b>实际写/删</b>后调用）。fail-soft：失败仅告警——
      * 漏 bump 的后果只是沙箱物化门控多跑一次全量（多付一次成本，不出正确性问题）。
      *
-     * <p>bump 点收敛在 {@link #writeKvFile} 实际写入分支与 {@link #deleteUserSkillFile}
-     * 成功分支（所有 L4 变更路径——管理面 PUT/DELETE/禁用/启用、包内下发、回写——都经这两个漏斗，
-     * 已逐一核对；标记函数 markXxx/clearXxx 内部也走 writeUserSkillFile/deleteUserSkillFile）。
+     * <p>单条 upsert 直写 KV：{@code fs.delete + fs.write} 会各做一次命名空间全量扫描
+     * （每次删除触发的两处 bump 因此要多付 4 条 SQL 与两次全量载入），而 revision 只需值变化。
+     * 值用 nanoTime——同毫秒内连续写入也要保证值变化，否则门控会把后续写入误判为"未变"。
+     *
+     * <p>bump 点收敛在 {@link #writeKvFile} 实际写入分支、{@link #deleteUserSkillFile}
+     * 成功分支与 {@link #deleteUserSkill} 结尾（所有 L4 变更路径——管理面 PUT/DELETE/禁用/启用、
+     * 包内下发、回写——都经这些漏斗，已逐一核对）。
      */
     private void bumpUserSkillRevision(String safeUserId) {
         try {
-            var ctx = RuntimeContext.builder().userId(safeUserId).build();
-            var fs = new RemoteFilesystem(baseStore, skillNamespaceFor(safeUserId));
-            // write 对已存在 key 返回失败（writeKvFile 注释）：先删后写；值用 nanoTime——
-            // 同毫秒内连续写入也要保证值变化，否则门控会把后续写入误判为"未变"
-            fs.delete(ctx, SKILL_REVISION_KEY);
-            var res = fs.write(ctx, SKILL_REVISION_KEY, String.valueOf(System.nanoTime()));
-            if (!res.isSuccess()) {
-                log.warn("bump_user_skill_revision: write failed for user {}", safeUserId);
-            }
+            baseStore.put(skillNamespaceFor(safeUserId), SKILL_REVISION_KEY,
+                Map.of("content", String.valueOf(System.nanoTime()), "encoding", "utf-8"));
         } catch (Exception e) {
             log.warn("bump_user_skill_revision: failed for user {}: {}", safeUserId, e.getMessage());
         }
@@ -715,11 +712,15 @@ public class WorkspaceReader {
     }
 
     /**
-     * 删除某用户 L4 技能的全部文件（框架 delete 语义：命中 key 本身或其子路径，
-     * 因此逐个文件 key 删除即可，避免依赖目录语义），成功后写入显式删除标记
-     * （{@code /{name}/.deleted}），供沙箱回写侧识别“用户已删除该技能”；
-     * 同时清除管理面写入栅栏（{@code /{name}/.admin-override}）——删除后由删除标记接管防护，
-     * 残留栅栏会让人误以为管理面内容仍在保护期内。
+     * 删除某用户 L4 技能的全部文件，成功后写入显式删除标记（{@code /{name}/.deleted}），
+     * 供沙箱回写侧识别“用户已删除该技能”；同时清除管理面写入栅栏
+     * （{@code /{name}/.admin-override}）——删除后由删除标记接管防护，残留栅栏会让人误以为
+     * 管理面内容仍在保护期内。
+     *
+     * <p><b>点删而非逐文件 fs.delete</b>：{@link RemoteFilesystem#delete} 每次都会把整个技能
+     * 命名空间（100 条/页）载入，再删命中 key。文件多时逐文件调用是 O(文件数 × 命名空间大小)
+     * 的 SQL 与网络开销（线上 37 文件 5~8s），故枚举一次后直接按 key 点删，结尾统一 bump 一次
+     * revision；删除标记在点删清单之外（{@link #listSkillFiles} 已过滤元数据段），不会被误删。
      *
      * @return 删除的文件数（不含删除标记）；失败返回 -1（-1 与 0 必须区分：0 = 无覆盖，-1 = 删除失败）
      */
@@ -729,8 +730,9 @@ public class WorkspaceReader {
         }
         var safeUserId = io.agentmanager.framework.util.PathSafe.sanitize(userId);
         var ctx = RuntimeContext.builder().userId(safeUserId).build();
+        var namespace = skillNamespaceFor(safeUserId);
         try {
-            var fs = new RemoteFilesystem(baseStore, skillNamespaceFor(safeUserId));
+            var fs = new RemoteFilesystem(baseStore, namespace);
             var files = listSkillFiles(fs, ctx, name);
             if (files == null) {
                 log.warn("delete_user_skill: 文件枚举失败，拒绝按“已全部删除”上报（user {} skill {}）",
@@ -745,28 +747,38 @@ public class WorkspaceReader {
             }
             // 栅栏随删除一并清除（删除标记已接管防护）：清除失败只告警——回写仍被删除标记拦住，
             // 不会复活；残留栅栏只影响可见性提示，不值得把已完成的删除报成失败
-            if (!clearUserSkillAdminOverride(userId, name)) {
-                log.warn("delete_user_skill: 清除管理面写入栅栏失败（user {} skill {}），删除标记仍生效",
-                    safeUserId, name);
-            }
+            deleteUserSkillMarker(namespace, name, ADMIN_OVERRIDE_MARKER, safeUserId,
+                "清除管理面写入栅栏失败，删除标记仍生效");
             // 启停标记同样随删除清理（删除后技能已不存在，残留 disabled 无意义）
-            if (!clearUserSkillDisabled(userId, name)) {
-                log.warn("delete_user_skill: 清除启停标记失败（user {} skill {}）", safeUserId, name);
-            }
+            deleteUserSkillMarker(namespace, name, DISABLED_MARKER, safeUserId, "清除启停标记失败");
             int deleted = 0;
             for (var rel : files) {
-                if (!deleteUserSkillFile(userId, name, rel)) {
-                    log.warn("delete_user_skill: delete {} failed for user {} skill {}", rel, safeUserId, name);
+                try {
+                    baseStore.delete(namespace, skillFileKey(name, rel));
+                } catch (Exception e) {
+                    log.warn("delete_user_skill: delete {} failed for user {} skill {}: {}",
+                        rel, safeUserId, name, e.getMessage());
                     return -1;
                 }
                 deleted++;
             }
+            bumpUserSkillRevision(safeUserId);
             log.info("delete_user_skill: removed {} file(s) of skill {} for user {} (tombstone written)",
                 deleted, name, safeUserId);
             return deleted;
         } catch (Exception e) {
             log.warn("delete_user_skill: failed for user {} skill {}: {}", safeUserId, name, e.getMessage());
             return -1;
+        }
+    }
+
+    /** 删除技能目录下的元数据标记（不存在即 no-op）；失败只告警，不影响已完成的文件删除 */
+    private void deleteUserSkillMarker(List<String> namespace, String name, String marker,
+                                       String safeUserId, String failureReason) {
+        try {
+            baseStore.delete(namespace, skillFileKey(name, marker));
+        } catch (Exception e) {
+            log.warn("delete_user_skill: {}（user {} skill {}）: {}", failureReason, safeUserId, name, e.getMessage());
         }
     }
 

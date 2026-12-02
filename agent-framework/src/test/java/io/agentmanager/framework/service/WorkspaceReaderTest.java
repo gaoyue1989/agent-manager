@@ -333,14 +333,40 @@ class WorkspaceReaderTest {
     }
 
     /**
+     * 删除性能约束：枚举一次即可，文件与标记一律点删，bump 走单条 upsert。
+     * 旧实现每个文件都 fs.delete 全量扫描命名空间并 bump 一次 revision
+     * （37 文件约 250 条 agent_fs SQL、13MB 传输，线上删除耗时 5~8s）。
+     */
+    @Test
+    void deleteUserSkillShouldUsePointDeletesWithoutPerFileNamespaceScan() {
+        var store = new CountingStore();
+        var reader = readerWithAgent(store);
+        reader.writeUserSkillFile(USER, "demo-a", "SKILL.md", "# a");
+        reader.writeUserSkillFile(USER, "demo-a", "scripts/a.sh", "a");
+        reader.writeUserSkillFile(USER, "demo-a", "scripts/b.sh", "b");
+        reader.writeUserSkillFile(USER, "demo-b", "SKILL.md", "# b");
+        store.reset();
+
+        assertEquals(3, reader.deleteUserSkill(USER, "demo-a"));
+
+        assertEquals(1, store.searchCalls, "删除只允许 glob 的一次命名空间枚举，不得逐文件全扫");
+        assertEquals(java.util.Set.of(
+            "/demo-a/SKILL.md", "/demo-a/scripts/a.sh", "/demo-a/scripts/b.sh",
+            "/demo-a/.admin-override", "/demo-a/.disabled"), store.deletedKeys);
+        assertEquals(2, store.revisionPuts, "删除标记写入 bump 一次 + 删除完成后 bump 一次");
+        assertEquals(0, store.revisionDeletes, "bump 不得再走 fs.delete(.revision) 的全量扫描");
+        assertTrue(reader.isUserSkillDeleted(USER, "demo-a"), "点删不得把删除标记一起删掉");
+    }
+
+    /**
      * 文件枚举失败（glob 不可信）时不得降级成“该技能只有 SKILL.md”：
      * listUserSkills 必须显式抛错、deleteUserSkill 必须返回 -1，而不是给出漏文件的列表/假装删干净。
      */
     @Test
     void listUserSkillsAndDeleteShouldFailExplicitlyWhenEnumerationFails() {
-        // 种子两次 writeUserSkillFile 各消耗 1 次 search；P1-4 后 listUserSkills 是单次
-        // 命名空间枚举（第 3 次 search）——让它失败，做出“枚举失败但技能存在”的场景。
-        var store = new SearchFailingStore(3);
+        // 写入与 bump 都是点读/点写，不消耗 search；第 1 次 search 即 glob 枚举——让它失败，
+        // 做出“枚举失败但技能存在”的场景。
+        var store = new SearchFailingStore(1);
         var reader = readerWithAgent(store);
         assertTrue(reader.writeUserSkillFile(USER, "demo-a", "SKILL.md", "# a"));
         assertTrue(reader.writeUserSkillFile(USER, "demo-a", "scripts/hello.sh", "echo hi"));
@@ -737,6 +763,59 @@ class WorkspaceReaderTest {
 
         @Override
         public void delete(java.util.List<String> namespace, String key) {
+            delegate.delete(namespace, key);
+        }
+    }
+
+    /** 委托真实 InMemoryStore，并按 key 统计 search/delete/put，用于锁定删除路径的 SQL 形态 */
+    private static final class CountingStore
+            implements io.agentscope.harness.agent.filesystem.remote.store.BaseStore {
+        private final InMemoryStore delegate = new InMemoryStore();
+        int searchCalls;
+        int revisionPuts;
+        int revisionDeletes;
+        final java.util.Set<String> deletedKeys = new java.util.LinkedHashSet<>();
+
+        void reset() {
+            searchCalls = 0;
+            revisionPuts = 0;
+            revisionDeletes = 0;
+            deletedKeys.clear();
+        }
+
+        @Override
+        public io.agentscope.harness.agent.filesystem.remote.store.StoreItem get(
+                java.util.List<String> namespace, String key) {
+            return delegate.get(namespace, key);
+        }
+
+        @Override
+        public void put(java.util.List<String> namespace, String key, java.util.Map<String, Object> value) {
+            if (WorkspaceReader.SKILL_REVISION_KEY.equals(key)) {
+                revisionPuts++;
+            }
+            delegate.put(namespace, key, value);
+        }
+
+        @Override
+        public boolean putIfVersion(java.util.List<String> namespace, String key,
+                                    java.util.Map<String, Object> value, long version) {
+            return delegate.putIfVersion(namespace, key, value, version);
+        }
+
+        @Override
+        public java.util.List<io.agentscope.harness.agent.filesystem.remote.store.StoreItem> search(
+                java.util.List<String> namespace, int limit, int offset) {
+            searchCalls++;
+            return delegate.search(namespace, limit, offset);
+        }
+
+        @Override
+        public void delete(java.util.List<String> namespace, String key) {
+            if (WorkspaceReader.SKILL_REVISION_KEY.equals(key)) {
+                revisionDeletes++;
+            }
+            deletedKeys.add(key);
             delegate.delete(namespace, key);
         }
     }
