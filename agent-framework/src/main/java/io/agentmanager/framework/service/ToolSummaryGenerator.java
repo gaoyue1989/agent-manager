@@ -63,6 +63,7 @@ public final class ToolSummaryGenerator {
             case "memory_save" -> "记住 " + truncate(firstNonBlank(fields, "", "content", "text"), MAX_ARG);
             case "memory_get" -> "读取记忆 " + displayPath(first(fields, "path"));
             case "present_file" -> "交付文件 " + displayPath(first(fields, "file_path", "path"));
+            case "present_files" -> "批量交付文件";
             case "session_search" -> "检索会话 " + truncate(firstNonBlank(fields, "", "query"), MAX_ARG);
             case "agent_spawn" -> spawnCallSummary(fields);
             case "task_list", "task_output", "task_cancel", "wait_async_results" -> taskVerb(toolName);

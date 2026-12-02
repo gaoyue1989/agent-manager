@@ -203,6 +203,9 @@ public class ChatStreamController {
     private static final int PRESENT_FILE_BUFFER_MAX = 64 * 1024;
     private volatile io.agentmanager.framework.service.FileDeliveryService cachedFileDelivery;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.service.SandboxOutputAutoPresenter sandboxOutputAutoPresenter;
+
     private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
         new com.fasterxml.jackson.databind.ObjectMapper();
 
@@ -1020,6 +1023,7 @@ public class ChatStreamController {
                 && trd.getToolCallId() != null
                 && !AgentEventSseSerializer.isRemoteForwarded(event)) {
             boolean explicitFileTool = isTool(trd.getToolCallId(), "present_file", trd.getToolCallName())
+                || isTool(trd.getToolCallId(), "present_files", trd.getToolCallName())
                 || isTool(trd.getToolCallId(), "present_url", trd.getToolCallName());
             if (explicitFileTool || fileDelivery().hasExternalUrlAllowlist()) {
                 turnBucketKeys.add(trd.getToolCallId());
@@ -1063,10 +1067,15 @@ public class ChatStreamController {
 
         // 停止终态帧：排在 AGENT_END 之前（同一 turn 内 seq 有序），客户端看到
         // cancelled 即可展示「已停止」；AGENT_END 紧随其后完成既有收尾。
-        if (stopRequested && event.getType() == AgentEventType.AGENT_END
+        if (event.getType() == AgentEventType.AGENT_END
                 && !AgentEventSseSerializer.isRemoteForwarded(event)) {
-            eventBus.emitSynthetic(sessionId, replyId, "cancelled",
-                "{\"type\":\"cancelled\",\"reason\":\"user_stopped\"}");
+            if (stopRequested) {
+                eventBus.emitSynthetic(sessionId, replyId, "cancelled",
+                    "{\"type\":\"cancelled\",\"reason\":\"user_stopped\"}");
+            } else if (sandboxOutputAutoPresenter != null
+                    && runtimeService.findPendingConfirm(sessionId) == null) {
+                emitAutoPresentedSandboxOutputs(sessionId, replyId, userId, forwardedPrefix, emittedFileIds);
+            }
         }
 
         String payloadOverride = event.getType() == AgentEventType.AGENT_END
@@ -1090,6 +1099,7 @@ public class ChatStreamController {
             if (tre.getState() != null && tre.getState() != io.agentscope.core.message.ToolResultState.SUCCESS) {
                 presentFileBuffers.remove(tre.getToolCallId());
             } else if (isTool(tre.getToolCallId(), "present_file", tre.getToolCallName())
+                    || isTool(tre.getToolCallId(), "present_files", tre.getToolCallName())
                     || isTool(tre.getToolCallId(), "present_url", tre.getToolCallName())) {
                 emitFileReadyViaEventBus(sessionId, replyId, tre.getToolCallId(), forwardedPrefix, emittedFileIds);
             } else if (fileDelivery().hasExternalUrlAllowlist()) {
@@ -1159,6 +1169,9 @@ public class ChatStreamController {
         // 被拒三入口经此汇聚），不挂 per-call stop()——一个 turn 可能多 call
         if (sandboxLifecycle != null) {
             sandboxLifecycle.onTurnEnd(sessionId);
+        }
+        if (sandboxOutputAutoPresenter != null && runtimeService.findPendingConfirm(sessionId) == null) {
+            sandboxOutputAutoPresenter.clearTurn(sessionId);
         }
         for (String toolCallId : turnBucketKeys) {
             toolCallNames.remove(toolCallId);
@@ -1311,6 +1324,21 @@ public class ChatStreamController {
         }
     }
 
+    private void emitAutoPresentedSandboxOutputs(String sessionId, String replyId, String userId,
+                                                 String forwardedPrefix, java.util.Set<String> emittedFileIds) {
+        var delivery = fileDelivery();
+        for (var asset : sandboxOutputAutoPresenter.collectUnpresentedOutputs(sessionId, userId)) {
+            if (emittedFileIds != null && !emittedFileIds.add(asset.id())) {
+                continue;
+            }
+            var payload = delivery.buildFileReadyPayload(asset, forwardedPrefix);
+            eventBus.emitSynthetic(sessionId, replyId, "file_ready",
+                AgentEventSseSerializer.payload(payload));
+            delivery.bindToSessionIfUnowned(asset, sessionId, replyId);
+            log.info("auto-present file_ready emitted for {} (sid={})", asset.fileName(), sessionId);
+        }
+    }
+
     private void emitFileReadyViaEventBus(String sessionId, String replyId, String toolCallId,
                                          String forwardedPrefix, java.util.Set<String> emittedFileIds) {
         var buf = presentFileBuffers.remove(toolCallId);
@@ -1323,29 +1351,47 @@ public class ChatStreamController {
                 log.debug("file tool returned error: {}, skip file_ready", node.get("error").asText());
                 return;
             }
+            if (node != null && node.has("files") && node.get("files").isArray()) {
+                for (var item : node.get("files")) {
+                    emitSingleFileReadyNode(item, sessionId, replyId, forwardedPrefix, emittedFileIds);
+                }
+                return;
+            }
             if (node == null || !node.has("file_id")) {
                 log.warn("file tool result missing file_id, skip file_ready (sid={})", sessionId);
                 return;
             }
-            var fileId = node.get("file_id").asText();
-            if (emittedFileIds != null && !emittedFileIds.add(fileId)) {
-                return;
-            }
-            var payload = new LinkedHashMap<String, Object>();
-            payload.put("type", "file_ready");
-            payload.put("file_id", fileId);
-            payload.put("file_name", node.get("file_name").asText());
-            payload.put("mime_type", node.has("mime_type") ? node.get("mime_type").asText() : null);
-            payload.put("size", node.has("size") ? node.get("size").asLong() : 0);
-            payload.put("download_url", (forwardedPrefix == null ? "" : forwardedPrefix) + "/files/" + fileId);
-            eventBus.emitSynthetic(sessionId, replyId, "file_ready",
-                AgentEventSseSerializer.payload(payload));
-            fileAssetStore.updateReplyId(fileId, replyId);
-            fileAssetStore.updateSessionId(fileId, sessionId);
-            log.info("file_ready emitted for {} (sid={})", node.get("file_name").asText(), sessionId);
+            emitSingleFileReadyNode(node, sessionId, replyId, forwardedPrefix, emittedFileIds);
         } catch (Exception e) {
             log.warn("file_ready synthesis failed: {}", e.getMessage());
         }
+    }
+
+    private void emitSingleFileReadyNode(com.fasterxml.jackson.databind.JsonNode node,
+                                         String sessionId, String replyId,
+                                         String forwardedPrefix, java.util.Set<String> emittedFileIds) {
+        if (node == null || !node.has("file_id")) {
+            return;
+        }
+        var fileId = node.get("file_id").asText();
+        if (emittedFileIds != null && !emittedFileIds.add(fileId)) {
+            return;
+        }
+        var fileName = node.has("file_name") && !node.get("file_name").isNull()
+            ? node.get("file_name").asText() : "file";
+        var mimeType = node.has("mime_type") && !node.get("mime_type").isNull()
+            ? node.get("mime_type").asText() : null;
+        long size = node.has("size") ? node.get("size").asLong() : 0;
+        var payload = fileDelivery().buildFileReadyPayload(fileId, fileName, mimeType, size, forwardedPrefix);
+        eventBus.emitSynthetic(sessionId, replyId, "file_ready",
+            AgentEventSseSerializer.payload(payload));
+        fileAssetStore.updateReplyId(fileId, replyId);
+        fileAssetStore.updateSessionId(fileId, sessionId);
+        if (sandboxOutputAutoPresenter != null) {
+            fileAssetStore.get(fileId).ifPresent(a ->
+                sandboxOutputAutoPresenter.markPresented(sessionId, a.workspacePath()));
+        }
+        log.info("file_ready emitted for {} (sid={})", fileName, sessionId);
     }
 
     /**

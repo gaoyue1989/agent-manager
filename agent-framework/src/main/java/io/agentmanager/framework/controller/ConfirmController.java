@@ -101,6 +101,9 @@ public class ConfirmController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private io.agentmanager.framework.service.FileAssetStore fileAssetStore;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.service.SandboxOutputAutoPresenter sandboxOutputAutoPresenter;
+
     private static final int TOOL_RESULT_BUFFER_MAX = 64 * 1024;
     private static final com.fasterxml.jackson.databind.ObjectMapper FILE_JSON =
         new com.fasterxml.jackson.databind.ObjectMapper();
@@ -562,7 +565,7 @@ public class ConfirmController {
             toolSummary.onToolResultDelta(r);
             if (r.getToolCallId() != null && !AgentEventSseSerializer.isRemoteForwarded(event)) {
                 var tName = toolNames.getOrDefault(r.getToolCallId(), r.getToolCallName());
-                boolean explicit = "present_file".equals(tName) || "present_url".equals(tName);
+                boolean explicit = "present_file".equals(tName) || "present_files".equals(tName) || "present_url".equals(tName);
                 if (explicit || (fileDeliveryService != null && fileDeliveryService.hasExternalUrlAllowlist())) {
                     var buf = toolResultBuffers.computeIfAbsent(r.getToolCallId(), k -> new StringBuilder());
                     synchronized (buf) {
@@ -588,10 +591,23 @@ public class ConfirmController {
             }
         }
 
-        if (stopRequested && event.getType() == io.agentscope.core.event.AgentEventType.AGENT_END
+        if (event.getType() == io.agentscope.core.event.AgentEventType.AGENT_END
                 && !AgentEventSseSerializer.isRemoteForwarded(event)) {
-            eventBus.emitSynthetic(sessionId, replyId, "cancelled",
-                "{\"type\":\"cancelled\",\"reason\":\"user_stopped\"}");
+            if (stopRequested) {
+                eventBus.emitSynthetic(sessionId, replyId, "cancelled",
+                    "{\"type\":\"cancelled\",\"reason\":\"user_stopped\"}");
+            } else if (sandboxOutputAutoPresenter != null
+                    && fileDeliveryService != null
+                    && runtimeService.findPendingConfirm(sessionId) == null) {
+                for (var asset : sandboxOutputAutoPresenter.collectUnpresentedOutputs(sessionId, userId)) {
+                    if (emittedFileIds.add(asset.id())) {
+                        eventBus.emitSynthetic(sessionId, replyId, "file_ready",
+                            AgentEventSseSerializer.payload(
+                                fileDeliveryService.buildFileReadyPayload(asset, forwardedPrefix)));
+                        fileDeliveryService.bindToSessionIfUnowned(asset, sessionId, replyId);
+                    }
+                }
+            }
         }
 
         // ★ 核心变化：事件写入 EventBus（而非直接写入 FluxSink）；
@@ -624,7 +640,7 @@ public class ConfirmController {
                 String raw;
                 synchronized (buf) { raw = buf.toString(); }
                 var tName = toolNames.getOrDefault(tre.getToolCallId(), tre.getToolCallName());
-                if ("present_file".equals(tName) || "present_url".equals(tName)) {
+                if ("present_file".equals(tName) || "present_files".equals(tName) || "present_url".equals(tName)) {
                     emitConfirmExplicitFileReady(sessionId, replyId, raw, forwardedPrefix, emittedFileIds);
                 } else if (fileDeliveryService != null && fileDeliveryService.hasExternalUrlAllowlist()) {
                     for (var asset : fileDeliveryService.captureExternalUrls(userId, raw)) {
@@ -675,35 +691,60 @@ public class ConfirmController {
             if (node != null && node.isTextual()) {
                 node = FILE_JSON.readTree(node.asText());
             }
-            if (node == null || !node.isObject() || node.has("error") || !node.has("file_id")) {
+            if (node == null || !node.isObject() || node.has("error")) {
                 return;
             }
-            var fileId = node.get("file_id").asText();
-            if (!emittedFileIds.add(fileId)) {
+            if (node.has("files") && node.get("files").isArray()) {
+                for (var item : node.get("files")) {
+                    emitConfirmSingleNode(item, sessionId, replyId, forwardedPrefix, emittedFileIds);
+                }
                 return;
             }
-            var payload = new LinkedHashMap<String, Object>();
-            payload.put("type", "file_ready");
-            payload.put("file_id", fileId);
-            payload.put("file_name", node.has("file_name") && !node.get("file_name").isNull()
-                ? node.get("file_name").asText() : "file");
-            payload.put("mime_type", node.has("mime_type") && !node.get("mime_type").isNull()
-                ? node.get("mime_type").asText() : null);
-            payload.put("size", node.has("size") ? node.get("size").asLong() : 0);
-            payload.put("download_url", (forwardedPrefix == null ? "" : forwardedPrefix) + "/files/" + fileId);
-            eventBus.emitSynthetic(sessionId, replyId, "file_ready", AgentEventSseSerializer.payload(payload));
-            if (fileAssetStore != null) {
-                fileAssetStore.updateReplyId(fileId, replyId);
-                fileAssetStore.updateSessionId(fileId, sessionId);
-            }
+            emitConfirmSingleNode(node, sessionId, replyId, forwardedPrefix, emittedFileIds);
         } catch (Exception e) {
             log.warn("[confirm] file_ready synthesis failed: {}", e.getMessage());
         }
     }
 
+    private void emitConfirmSingleNode(com.fasterxml.jackson.databind.JsonNode node,
+                                       String sessionId, String replyId,
+                                       String forwardedPrefix, java.util.Set<String> emittedFileIds) {
+        if (node == null || !node.has("file_id")) {
+            return;
+        }
+        var fileId = node.get("file_id").asText();
+        if (!emittedFileIds.add(fileId)) {
+            return;
+        }
+        var fileName = node.has("file_name") && !node.get("file_name").isNull()
+            ? node.get("file_name").asText() : "file";
+        var mimeType = node.has("mime_type") && !node.get("mime_type").isNull()
+            ? node.get("mime_type").asText() : null;
+        long size = node.has("size") ? node.get("size").asLong() : 0;
+        var payload = fileDeliveryService != null
+            ? fileDeliveryService.buildFileReadyPayload(fileId, fileName, mimeType, size, forwardedPrefix)
+            : new LinkedHashMap<String, Object>(java.util.Map.of(
+                "type", "file_ready", "file_id", fileId, "file_name", fileName,
+                "size", size, "download_url", (forwardedPrefix == null ? "" : forwardedPrefix) + "/files/" + fileId));
+        eventBus.emitSynthetic(sessionId, replyId, "file_ready", AgentEventSseSerializer.payload(payload));
+        if (fileAssetStore != null) {
+            fileAssetStore.updateReplyId(fileId, replyId);
+            fileAssetStore.updateSessionId(fileId, sessionId);
+            if (sandboxOutputAutoPresenter != null) {
+                fileAssetStore.get(fileId).ifPresent(a ->
+                    sandboxOutputAutoPresenter.markPresented(sessionId, a.workspacePath()));
+            }
+        }
+    }
+
+
+
     private void endTurnAndLifecycle(SessionEventBus eventBus, TurnLeaseGuard lease,
                                      String sessionId, String replyId,
                                      java.util.concurrent.atomic.AtomicBoolean turnEnded) {
+        if (sandboxOutputAutoPresenter != null && runtimeService.findPendingConfirm(sessionId) == null) {
+            sandboxOutputAutoPresenter.clearTurn(sessionId);
+        }
         if (!TurnFinalizer.endTurn(eventBus, lease, sessionId, turnEnded)) {
             return;
         }

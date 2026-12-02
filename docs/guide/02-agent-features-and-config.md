@@ -195,7 +195,7 @@ Agent 支持 **两层动态技能仓库** + **请求级灵活调度**：
 
 - **用户上传**：`POST /files/upload`（`multipart/form-data`，单文件默认上限 20MB，支持白名单 MIME 含常见文档、图片、代码、HTML/MHTML 等），返回 `file_id`；对话时传入 `fileIds` 自动注入工作区与多模态消息块。
 - **Agent 交付产物**：
-  - `present_file`：将工作区生成的文件登记为可下载资产，SSE 推送 `file_ready` 帧。
+  - `present_file` / `present_files` 与**沙箱 outputs 自动补发**：将工作区生成的文件（单文件或单次最多 20 个批量路径）登记为可下载资产，SSE 推送 `file_ready` 帧；沙箱模式下开启 `autoPresentOutputs`（默认开启）时，Turn 正常结束前自动扫描 `/workspace/outputs/` 增量产出并补发未显式登记的文件卡片。
   - `present_url` 与**外部 URL 自动捕获**：将外部系统的产物链接登记为下载卡片，通过 `/files/{fileId}` 服务端代理回源（需配置白名单 `FILE_EXTERNAL_URL_PREFIXES`，严禁未白名单地址防止 SSRF）。当配置白名单后，任意工具成功返回 `_deliverables` 或 `download_url`/`artifact_url`/`file_url` 命中白名单时，框架会自动登记并推送 `file_ready`（同轮按 `file_id` 去重，避免模型漏调 `present_url`）。
 - **存储后端**：默认本地共享 PVC（`FILE_STORAGE_TYPE=local`），生产可切换 S3 对象存储（`FILE_STORAGE_TYPE=s3`）。
 

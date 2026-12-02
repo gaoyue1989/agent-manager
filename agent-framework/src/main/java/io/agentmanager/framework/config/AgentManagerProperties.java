@@ -255,7 +255,10 @@ public record AgentManagerProperties(
         /** present_url 外部交付物 URL 前缀白名单（逗号分隔，防 SSRF；空=禁用外部交付） */
         @DefaultValue("") String externalUrlPrefixes,
         /** writeBounded spool 目录（s3 后端落盘计数用；空=回落 {workspaceBase}/tmp/file-transfer） */
-        @DefaultValue("") String spoolDir
+        @DefaultValue("") String spoolDir,
+        @DefaultValue("true") boolean autoPresentOutputs,
+        @DefaultValue("outputs") String autoPresentOutputsDir,
+        @DefaultValue("10") int autoPresentMaxFilesPerTurn
     ) {
 
         /**
@@ -283,7 +286,21 @@ public record AgentManagerProperties(
                 imageMaxMb, imageInlineTotalMb, presentMaxMb, downloadEnabled,
                 retentionDays, storageType, storageLocalDir,
                 storageS3Endpoint, storageS3AccessKey, storageS3SecretKey,
-                storageS3Bucket, externalUrlPrefixes, "");
+                storageS3Bucket, externalUrlPrefixes, "", true, "outputs", 10);
+        }
+
+        public FileConfig(
+            boolean uploadEnabled, int uploadMaxMb, int uploadMaxPending, String uploadAllowedMime,
+            int imageMaxMb, int imageInlineTotalMb, int presentMaxMb, boolean downloadEnabled,
+            int retentionDays, String storageType, String storageLocalDir,
+            String storageS3Endpoint, String storageS3AccessKey, String storageS3SecretKey,
+            String storageS3Bucket, String externalUrlPrefixes, String spoolDir
+        ) {
+            this(uploadEnabled, uploadMaxMb, uploadMaxPending, uploadAllowedMime,
+                imageMaxMb, imageInlineTotalMb, presentMaxMb, downloadEnabled,
+                retentionDays, storageType, storageLocalDir,
+                storageS3Endpoint, storageS3AccessKey, storageS3SecretKey,
+                storageS3Bucket, externalUrlPrefixes, spoolDir, true, "outputs", 10);
         }
 
         /** 解析外部交付 URL 白名单为列表（去空白、去尾斜杠、忽略空项） */

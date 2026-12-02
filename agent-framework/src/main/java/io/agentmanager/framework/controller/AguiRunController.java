@@ -157,6 +157,9 @@ public class AguiRunController {
     private static final int PRESENT_FILE_BUFFER_MAX = 64 * 1024;
     private volatile io.agentmanager.framework.service.FileDeliveryService cachedFileDelivery;
 
+    @Autowired(required = false)
+    private io.agentmanager.framework.service.SandboxOutputAutoPresenter sandboxOutputAutoPresenter;
+
     public AguiRunController(AgentRuntimeService runtimeService,
                              TurnLeaseStore turnLeaseStore,
                              SessionEventBus eventBus,
@@ -858,6 +861,7 @@ public class AguiRunController {
                 && trd.getToolCallId() != null
                 && !AgentEventSseSerializer.isRemoteForwarded(event)) {
             boolean explicitFileTool = isTool(trd.getToolCallId(), "present_file", trd.getToolCallName())
+                || isTool(trd.getToolCallId(), "present_files", trd.getToolCallName())
                 || isTool(trd.getToolCallId(), "present_url", trd.getToolCallName());
             if (explicitFileTool || fileDelivery().hasExternalUrlAllowlist()) {
                 turnBucketKeys.add(trd.getToolCallId());
@@ -882,12 +886,17 @@ public class AguiRunController {
             }
         }
 
-        if (stopRequested && event.getType() == AgentEventType.AGENT_END
+        if (event.getType() == AgentEventType.AGENT_END
                 && !AgentEventSseSerializer.isRemoteForwarded(event)) {
-            String paCancel = codec.encodeCustom(sessionId, replyId, "platform.control",
-                Map.of("kind", "cancelled", "reason", "user_stopped"));
-            eventBus.emitSyntheticAgui(sessionId, replyId, "cancelled",
-                "{\"type\":\"cancelled\",\"reason\":\"user_stopped\"}", paCancel);
+            if (stopRequested) {
+                String paCancel = codec.encodeCustom(sessionId, replyId, "platform.control",
+                    Map.of("kind", "cancelled", "reason", "user_stopped"));
+                eventBus.emitSyntheticAgui(sessionId, replyId, "cancelled",
+                    "{\"type\":\"cancelled\",\"reason\":\"user_stopped\"}", paCancel);
+            } else if (sandboxOutputAutoPresenter != null
+                    && runtimeService.findPendingConfirm(sessionId) == null) {
+                emitAutoPresentedSandboxOutputs(sessionId, replyId, userId, forwardedPrefix, emittedFileIds);
+            }
         }
 
         var payloadOverride = payloadForEvent(event);
@@ -939,6 +948,7 @@ public class AguiRunController {
             if (tre.getState() != null && tre.getState() != io.agentscope.core.message.ToolResultState.SUCCESS) {
                 presentFileBuffers.remove(tre.getToolCallId());
             } else if (isTool(tre.getToolCallId(), "present_file", tre.getToolCallName())
+                    || isTool(tre.getToolCallId(), "present_files", tre.getToolCallName())
                     || isTool(tre.getToolCallId(), "present_url", tre.getToolCallName())) {
                 emitFileReady(sessionId, replyId, tre.getToolCallId(), forwardedPrefix, emittedFileIds);
             } else if (fileDelivery().hasExternalUrlAllowlist()) {
@@ -991,6 +1001,9 @@ public class AguiRunController {
         clearTurnIntent(sessionId, replyId);
         if (sandboxLifecycle != null) {
             sandboxLifecycle.onTurnEnd(sessionId);
+        }
+        if (sandboxOutputAutoPresenter != null && runtimeService.findPendingConfirm(sessionId) == null) {
+            sandboxOutputAutoPresenter.clearTurn(sessionId);
         }
         for (String toolCallId : turnBucketKeys) {
             toolCallNames.remove(toolCallId);
@@ -1067,6 +1080,21 @@ public class AguiRunController {
         }
     }
 
+    private void emitAutoPresentedSandboxOutputs(String sessionId, String replyId, String userId,
+                                                 String forwardedPrefix, java.util.Set<String> emittedFileIds) {
+        var delivery = fileDelivery();
+        for (var asset : sandboxOutputAutoPresenter.collectUnpresentedOutputs(sessionId, userId)) {
+            if (emittedFileIds != null && !emittedFileIds.add(asset.id())) {
+                continue;
+            }
+            var payload = delivery.buildFileReadyPayload(asset, forwardedPrefix);
+            emitSyntheticAgui(sessionId, replyId, "file_ready",
+                AgentEventSseSerializer.payload(payload));
+            delivery.bindToSessionIfUnowned(asset, sessionId, replyId);
+            log.info("[agui] auto-present file_ready emitted for {} (sid={})", asset.fileName(), sessionId);
+        }
+    }
+
     private void emitFileReady(String sessionId, String replyId, String toolCallId,
                                String forwardedPrefix, java.util.Set<String> emittedFileIds) {
         var buf = presentFileBuffers.remove(toolCallId);
@@ -1081,28 +1109,47 @@ public class AguiRunController {
             if (node != null && node.has("error")) {
                 return;
             }
+            if (node != null && node.has("files") && node.get("files").isArray()) {
+                for (var item : node.get("files")) {
+                    emitSingleAguiFileReadyNode(item, sessionId, replyId, forwardedPrefix, emittedFileIds);
+                }
+                return;
+            }
             if (node == null || !node.isObject() || !node.has("file_id")) {
                 log.warn("[agui] file tool result missing file_id, skip file_ready (sid={})", sessionId);
                 return;
             }
-            var fileId = node.get("file_id").asText();
-            if (emittedFileIds != null && !emittedFileIds.add(fileId)) {
-                return;
-            }
-            var fileName = node.has("file_name") && !node.get("file_name").isNull()
-                ? node.get("file_name").asText() : "file";
-            var mimeType = node.has("mime_type") && !node.get("mime_type").isNull()
-                ? node.get("mime_type").asText() : null;
-            long size = node.has("size") ? node.get("size").asLong() : 0;
-            var payload = fileDelivery().buildFileReadyPayload(fileId, fileName, mimeType, size, forwardedPrefix);
-            emitSyntheticAgui(sessionId, replyId, "file_ready",
-                AgentEventSseSerializer.payload(payload));
-            if (fileAssetStore != null) {
-                fileAssetStore.updateReplyId(fileId, replyId);
-                fileAssetStore.updateSessionId(fileId, sessionId);
-            }
+            emitSingleAguiFileReadyNode(node, sessionId, replyId, forwardedPrefix, emittedFileIds);
         } catch (Exception e) {
             log.warn("[agui] file_ready synthesis failed: {}", e.getMessage());
+        }
+    }
+
+    private void emitSingleAguiFileReadyNode(com.fasterxml.jackson.databind.JsonNode node,
+                                             String sessionId, String replyId,
+                                             String forwardedPrefix, java.util.Set<String> emittedFileIds) {
+        if (node == null || !node.has("file_id")) {
+            return;
+        }
+        var fileId = node.get("file_id").asText();
+        if (emittedFileIds != null && !emittedFileIds.add(fileId)) {
+            return;
+        }
+        var fileName = node.has("file_name") && !node.get("file_name").isNull()
+            ? node.get("file_name").asText() : "file";
+        var mimeType = node.has("mime_type") && !node.get("mime_type").isNull()
+            ? node.get("mime_type").asText() : null;
+        long size = node.has("size") ? node.get("size").asLong() : 0;
+        var payload = fileDelivery().buildFileReadyPayload(fileId, fileName, mimeType, size, forwardedPrefix);
+        emitSyntheticAgui(sessionId, replyId, "file_ready",
+            AgentEventSseSerializer.payload(payload));
+        if (fileAssetStore != null) {
+            fileAssetStore.updateReplyId(fileId, replyId);
+            fileAssetStore.updateSessionId(fileId, sessionId);
+            if (sandboxOutputAutoPresenter != null) {
+                fileAssetStore.get(fileId).ifPresent(a ->
+                    sandboxOutputAutoPresenter.markPresented(sessionId, a.workspacePath()));
+            }
         }
     }
 

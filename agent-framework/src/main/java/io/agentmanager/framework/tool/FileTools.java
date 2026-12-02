@@ -41,6 +41,7 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
 
     private static final Logger log = LoggerFactory.getLogger(FileTools.class);
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int MAX_PRESENT_FILES_BATCH = 20;
 
     private final FileAssetStore fileAssetStore;
     private final FileStorage fileStorage;
@@ -298,6 +299,74 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
         return resultJson(id, name, mime, sz);
     }
 
+    @Tool(
+        name = "present_files",
+        description = "Register multiple files produced in the workspace at once so the user can download them. "
+            + "Provide file_paths (list of workspace-relative paths, max 20). "
+            + "Returns JSON with files[] and errors[].",
+        concurrencySafe = true)
+    public String presentFiles(
+            RuntimeContext ctx,
+            @ToolParam(name = "file_paths", description = "List of workspace paths to present (max 20)")
+                    java.util.List<String> filePaths) {
+        if (filePaths == null || filePaths.isEmpty()) {
+            return err("file_paths is required");
+        }
+        var unique = new java.util.LinkedHashSet<String>();
+        var errors = new java.util.ArrayList<java.util.Map<String, Object>>();
+        for (var p : filePaths) {
+            if (p == null || p.isBlank()) {
+                continue;
+            }
+            var norm = normalizeWorkspacePath(p.trim());
+            if (norm == null) {
+                var errItem = new java.util.LinkedHashMap<String, Object>();
+                errItem.put("file_path", p);
+                errItem.put("error", "invalid path: " + p + " (must be inside workspace)");
+                errors.add(errItem);
+            } else {
+                unique.add(norm);
+            }
+        }
+        if (unique.isEmpty() && errors.isEmpty()) {
+            return err("file_paths is empty");
+        }
+        if (unique.size() > MAX_PRESENT_FILES_BATCH) {
+            return err("file_paths exceeds " + MAX_PRESENT_FILES_BATCH + " files limit");
+        }
+        var files = new java.util.ArrayList<java.util.Map<String, Object>>();
+        for (var p : unique) {
+            var res = presentFile(ctx, p, null);
+            try {
+                var node = JSON.readTree(res);
+                if (node != null && node.has("file_id")) {
+                    var item = new java.util.LinkedHashMap<String, Object>();
+                    item.put("file_id", node.get("file_id").asText());
+                    item.put("file_name", node.get("file_name").asText());
+                    item.put("mime_type", node.has("mime_type") ? node.get("mime_type").asText() : null);
+                    item.put("size", node.has("size") ? node.get("size").asLong() : 0L);
+                    files.add(item);
+                } else {
+                    var errItem = new java.util.LinkedHashMap<String, Object>();
+                    errItem.put("file_path", p);
+                    errItem.put("error", node != null && node.has("error") ? node.get("error").asText() : res);
+                    errors.add(errItem);
+                }
+            } catch (Exception e) {
+                var errItem = new java.util.LinkedHashMap<String, Object>();
+                errItem.put("file_path", p);
+                errItem.put("error", e.getMessage());
+                errors.add(errItem);
+            }
+        }
+        var out = new java.util.LinkedHashMap<String, Object>();
+        out.put("files", files);
+        if (!errors.isEmpty()) {
+            out.put("errors", errors);
+        }
+        return toJson(out);
+    }
+
     private static String resultJson(String id, String name, String mime, long size) {
         var m = new java.util.LinkedHashMap<String, Object>();
         m.put("file_id", id);
@@ -372,22 +441,8 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
         return workspaceReader.readWorkspaceFile(key, relPath);
     }
 
-    /** 扩展名 → MIME 推断（兜底 application/octet-stream） */
     private String guessMime(String path) {
-        var lower = path.toLowerCase();
-        if (lower.endsWith(".png")) return "image/png";
-        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-        if (lower.endsWith(".gif")) return "image/gif";
-        if (lower.endsWith(".webp")) return "image/webp";
-        if (lower.endsWith(".pdf")) return "application/pdf";
-        if (lower.endsWith(".docx")) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-        if (lower.endsWith(".xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-        if (lower.endsWith(".pptx")) return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-        if (lower.endsWith(".csv")) return "text/csv";
-        if (lower.endsWith(".txt") || lower.endsWith(".md")) return "text/plain";
-        if (lower.endsWith(".json")) return "application/json";
-        if (lower.endsWith(".zip")) return "application/zip";
-        return "application/octet-stream";
+        return io.agentmanager.framework.service.ExternalUrlArtifactExtractor.guessMime(path);
     }
 
     private static String basename(String path) {
@@ -439,9 +494,20 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
                 RuntimeContext ctx,
                 @ToolParam(name = "file_path", description = "Workspace path of the file to present")
                         String filePath) {
-            // 与父类 3 参形态构成重载（少一个参数）：getDeclaredMethods 只取子类声明，
-            // Toolkit 恰好只注册这个单参数 schema
             return super.presentFile(ctx, filePath, null);
+        }
+
+        @Tool(
+            name = "present_files",
+            description = "Register multiple files produced in the sandbox workspace at once so the user can download them. "
+                + "Provide file_paths (list of workspace-relative paths, max 20). "
+                + "Returns JSON with files[] and errors[].",
+            concurrencySafe = true)
+        public String presentFiles(
+                RuntimeContext ctx,
+                @ToolParam(name = "file_paths", description = "List of workspace paths to present (max 20)")
+                        java.util.List<String> filePaths) {
+            return super.presentFiles(ctx, filePaths);
         }
 
         /**
