@@ -69,7 +69,7 @@ public class ToolPluginBootstrapper implements BeanDefinitionRegistryPostProcess
      * WARN（不影响注册行为），随工具增删同步。
      */
     private static final Set<String> FRAMEWORK_CUSTOM_TOOL_NAMES = Set.of(
-        "get_current_time", "echo", "present_file", "present_url");
+        "get_current_time", "echo", "present_file", "present_files", "present_url");
 
     /** 已实例化的插件（destroy() 生命周期回调使用；含 configure/注册中途失败者，尽量回收资源） */
     private final List<ToolPlugin> plugins = new ArrayList<>();
