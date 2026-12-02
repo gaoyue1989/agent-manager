@@ -7,8 +7,8 @@
 
 # ---------- 命名 ----------
 # ★ 必填：生产侧对象名基底（导出渲染恒写入，= 服务 short 名）。Deployment/Ingress 名、
-#   {name}-svc、{name}-env、{name}-env-secret、{name}-sa、{name}-mysql-init 均由它派生；
-#   须为 DNS-1123 兼容小写串且 ≤52 字符（保证 {name}-mysql-init ≤63），渲染期 validate 校验。
+#   {name}-svc、{name}-env、{name}-env-secret、{name}-blocked 均由它派生；
+#   须为 DNS-1123 兼容小写串且 ≤52 字符（Deployment 名长度约束），渲染期 validate 校验。
 fullnameOverride: ""
 
 # ---------- 镜像 ----------
@@ -20,7 +20,7 @@ image:
   oaf: ""
   pullPolicy: IfNotPresent   # 同 tag 覆盖推送不会在已缓存节点生效——请使用新 tag
 
-# 内网镜像仓库凭据（透传业务 Pod 与 mysql-init Job）
+# 内网镜像仓库凭据（透传业务 Pod）
 imagePullSecrets: []
 
 # ---------- 副本与资源 ----------
@@ -33,6 +33,12 @@ resources:
 # Pod 模板注解（导出渲染写入审计注解：oaf.platform/export-id、oaf.platform/package-checksum）
 podAnnotations: {}
 
+# Pod 级安全上下文（K8s PodSecurityContext 原样透传，initContainer 与主容器共用）
+podSecurityContext: {}
+
+# Pod 节点调度（K8s nodeSelector 原样透传）
+nodeSelector: {}
+
 # ---------- 配置注入（设计 §6：initContainer 替代单集群共享 PVC subPath 挂载） ----------
 configInjection:
   mode: initContainer   # v1 仅支持 initContainer（validate 校验）
@@ -42,6 +48,17 @@ skillsStorage:
   type: local
   stagingDir: /oaf-skills-staging
 
+# ---------- 持久化（只挂载已存在 PVC，chart 不创建任何 PV/PVC） ----------
+persistence:
+  # 已存在 PVC 名；空 = 不挂 PVC，/config 与 /data/files 为 Pod 本地 emptyDir
+  existingClaim: ""
+  # /config（OAF 包目录，可写）在 PVC 内的子路径，空 = PVC 根
+  config:
+    subPath: ""
+  # /data/files（用户上传目录）在 PVC 内的子路径，空 = PVC 根
+  files:
+    subPath: ""
+
 # ---------- 运行时 env（L1 工作空间默认 ∪ L2 导出覆盖 ∪ L3 平台派生，见设计 §7） ----------
 # 非敏感键写 env（渲染进 {fullname}-env ConfigMap），敏感键写 secretEnv（渲染进 {fullname}-env-secret
 # Secret.stringData）；渲染时空值键剔除（对齐平台 EnvSecret「空值不进入」语义，防 Spring 占位符
@@ -50,7 +67,7 @@ skillsStorage:
 # 常用配置参考（按需取消注释并移入下方 env / secretEnv；全量变量与逐项说明见 agent-framework/.env.example）：
 # env:
 #   # --- 平台/运行时必配 ---
-#   AGENT_CONFIG_DIR: "/config"                                      # OAF 包只读挂载目录（须与 configInjection.dir 一致）
+#   AGENT_CONFIG_DIR: "/config"                                      # OAF 包挂载目录（须与 configInjection.dir 一致）
 #   AGENT_WORKSPACE_DIR: "/workspace"                                # 运行时可写工作目录
 #   SERVER_HOST: "0.0.0.0"                                           # 监听地址
 #   SERVER_PORT: "8100"                                              # HTTP 服务端口
@@ -62,7 +79,7 @@ skillsStorage:
 #   LLM_TEMPERATURE: "0.3"                                           # 生成温度
 #   LLM_MAX_TOKENS: "16384"                                          # 单次最大输出 Token
 #   # --- 存储与事件流 ---
-#   CHECKPOINT_JDBC_URL: "jdbc:mysql://mysql:3306/oaf_checkpoint"    # MySQL Checkpoint 连接串
+#   CHECKPOINT_JDBC_URL: "jdbc:mysql://mysql:3306/oaf_checkpoint"    # MySQL Checkpoint 连接串（库须在部署前建好）
 #   AGENT_REDIS_URL: "redis://oaf-redis:6379"                        # Redis Streams 事件流与锁地址（集群必配）
 #   AGENT_REDIS_PREFIX: "my-agent:"                                  # 多 Agent 共用 Redis 时的 key 前缀（禁止含 { }）
 #   # --- OpenSandbox 沙箱与技能同步降级 ---
@@ -87,27 +104,15 @@ skillsStorage:
 env: {}
 secretEnv: {}
 
-# ---------- 路由（语义对齐 INGRESS_HOST_SUFFIX 双模式） ----------
+# ---------- 路由 ----------
 ingress:
-  mode: host            # host（默认，本工作流 E2E 验证面）| router
+  # false = 不渲染 Ingress 与 {fullname}-blocked 占位 Service，路由由环境自理
+  # （生产：外部 nginx 直连 {fullname}-svc:8100，接入约定见 README「外部 nginx 接管」）
+  enabled: true
   className: ""         # 空 = 不写 ingressClassName，落集群默认 IngressClass
-  # host 模式必填：域名后缀，以 "." 开头且逐段为合法 DNS-1123 label（validate 校验，
+  # enabled=true 时必填：域名后缀，以 "." 开头且逐段为合法 DNS-1123 label（validate 校验，
   # 口径同 backend config.go INGRESS_HOST_SUFFIX）；host = {fullnameOverride}{hostSuffix}
   hostSuffix: ""
-  # router 模式必填：子路径前缀（如 /agent/travel-agent；渲染 ingress-nginx rewrite-target /
-  # use-regex / x-forwarded-prefix 三注解剥前缀——生产集群无平台共享路由器，该语义由环境自担）
-  pathPrefix: ""
   # TLS：导出渲染按设计 §7.3 输出布尔 `tls: false`；表形态 {enabled: true, secretName: xxx}
   # 仍兼容（templates/_helpers.tpl 归一）。enabled=true 时 secretName 必填（validate 校验）。
   tls: false
-
-# ---------- MySQL 建库（可选，设计 §6 双保险） ----------
-mysql:
-  # true 时启用 pre-install hook Job 幂等建库（CREATE DATABASE IF NOT EXISTS）；
-  # 导出渲染规则：L1 配置了 CHECKPOINT_JDBC_BASE 即 true。
-  createDatabase: false
-  # hook Job 用的 mysql 客户端镜像（agent-framework Java 基底不含 mysql CLI）；内网/离线环境改为内网仓库引用
-  jobImage: mysql:8.0
-  # 建库目标库与连接参数从 env/secretEnv 提取（ConfigMap 值优先，对齐 envFrom「后引用者覆盖」顺序）：
-  #   库名/host/port ← CHECKPOINT_JDBC_URL（导出渲染为 L3 派生 URL：{基库}_{short}，如 oaf_checkpoint_travel_agent）
-  #   账号 ← CHECKPOINT_USERNAME / CHECKPOINT_PASSWORD（缺省 root；生产须用具备 {基库}_% 授权的最小权限账号）

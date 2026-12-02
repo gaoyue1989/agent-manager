@@ -73,17 +73,60 @@ jobs:
           helm template ci-export charts/oaf-agent -f charts/oaf-agent/ci-values.yaml > /tmp/oaf-agent-rendered.yaml
           test -s /tmp/oaf-agent-rendered.yaml
           grep -q 'kind: Deployment' /tmp/oaf-agent-rendered.yaml
-          grep -q 'kind: Job' /tmp/oaf-agent-rendered.yaml     # hook Job 必须渲染
           grep -q 'kind: Ingress' /tmp/oaf-agent-rendered.yaml
           grep -q 'kind: Secret' /tmp/oaf-agent-rendered.yaml
-      - name: 最小 SA 断言（SA/Deployment/hook Job 三处禁自动挂载 token）
+          # 0.2.0 起不再渲染：建库 hook Job（库须部署前建好）、ServiceAccount（业务 Pod 无 K8s API 依赖）
+          for gone in 'kind: Job' 'kind: ServiceAccount' 'serviceAccountName'; do
+            if grep -q "$gone" /tmp/oaf-agent-rendered.yaml; then
+              echo "::error::不应再渲染的对象出现了: $gone"; exit 1
+            fi
+          done
+      - name: 禁自动挂载 token 断言（Pod 级，issue #232）
         run: |
           # 行首锚定匹配：注释行以 # 开头不命中，防回归锁被模板注释里的字面量喂饱失效
-          helm template ci-export charts/oaf-agent -f charts/oaf-agent/ci-values.yaml --show-only templates/serviceaccount.yaml | grep -qE '^automountServiceAccountToken: false$'
           helm template ci-export charts/oaf-agent -f charts/oaf-agent/ci-values.yaml --show-only templates/deployment.yaml | grep -qE '^[[:space:]]*automountServiceAccountToken: false$'
-          # Job 渲染整体被 mysql-init-job.yaml 的 {{- if .Values.mysql.createDatabase }} 包裹
-          # （ci-values.yaml 恒为 true）：该值翻 false 则 Job 不渲染、此断言自会红（预期失败面，非误报）
-          helm template ci-export charts/oaf-agent -f charts/oaf-agent/ci-values.yaml --show-only templates/mysql-init-job.yaml | grep -qE '^[[:space:]]*automountServiceAccountToken: false$'
+      - name: 路由断言（Ingress 可选，enabled 时 hostSuffix 必填）
+        run: |
+          # enabled=false：不渲染 Ingress 与 -blocked 占位 Service，且不要求 hostSuffix
+          helm template no-ingress charts/oaf-agent -f charts/oaf-agent/ci-values.yaml \
+              --set ingress.enabled=false --set ingress.hostSuffix= > /tmp/oaf-agent-no-ingress.yaml
+          grep -q 'kind: Deployment' /tmp/oaf-agent-no-ingress.yaml
+          for gone in 'kind: Ingress' '-blocked'; do
+            if grep -q -- "$gone" /tmp/oaf-agent-no-ingress.yaml; then
+              echo "::error::ingress.enabled=false 仍渲染了 $gone"; exit 1
+            fi
+          done
+          # enabled=true 缺 hostSuffix → validate 必须 fail
+          if helm template miss-suffix charts/oaf-agent -f charts/oaf-agent/ci-values.yaml \
+              --set ingress.hostSuffix= >/dev/null 2>&1; then
+            echo "::error::ingress.enabled=true 缺 hostSuffix 未 fail-fast"; exit 1
+          fi
+      - name: 持久化与调度断言（已存在 PVC 双 subPath + nodeSelector 透传 + 包目录守卫）
+        run: |
+          helm template pvc charts/oaf-agent -f charts/oaf-agent/ci-values.yaml \
+              --set persistence.existingClaim=ci-pvc \
+              --set persistence.config.subPath=agents/ci/config \
+              --set persistence.files.subPath=agents/ci/files \
+              --set 'nodeSelector.kubernetes\.io/os=linux' \
+              --show-only templates/deployment.yaml > /tmp/oaf-agent-pvc.yaml
+          grep -q 'claimName: ci-pvc' /tmp/oaf-agent-pvc.yaml
+          grep -q 'nodeSelector:' /tmp/oaf-agent-pvc.yaml
+          [ "$(grep -c 'subPath: agents/ci/' /tmp/oaf-agent-pvc.yaml)" -eq 3 ]   # initContainer + /config + /data/files
+          # 两个 subPath 都为空 / 相同 / 嵌套 → validate 必须 fail
+          for pair in '=' 'a/config=a/config' 'a=a/config'; do
+            if helm template bad-subpath charts/oaf-agent -f charts/oaf-agent/ci-values.yaml \
+                --set persistence.existingClaim=ci-pvc \
+                --set "persistence.config.subPath=${pair%%=*}" --set "persistence.files.subPath=${pair##*=}" >/dev/null 2>&1; then
+              echo "::error::非法 subPath 组合未 fail-fast: $pair"; exit 1
+            fi
+          done
+          # AGENT_WORKSPACE_DIR 缺失 / 落在包目录下 → validate 必须 fail
+          for ws in '' '/config/sub'; do
+            if helm template bad-ws charts/oaf-agent -f charts/oaf-agent/ci-values.yaml \
+                --set "env.AGENT_WORKSPACE_DIR=$ws" >/dev/null 2>&1; then
+              echo "::error::非法 AGENT_WORKSPACE_DIR 未 fail-fast: '$ws'"; exit 1
+            fi
+          done
       - name: TLS 形态缺键断言（表形态漏 secretName 必须 fail-fast，回归锁 issue #291）
         run: |
           # 表形态 enabled=true 漏写 secretName 键 → validate 必须 fail

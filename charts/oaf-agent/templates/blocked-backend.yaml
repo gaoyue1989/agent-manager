@@ -1,3 +1,4 @@
+{{- if .Values.ingress.enabled }}
 {{- $fullname := include "oaf-agent.fullname" . -}}
 {{/* 内部路径排除表的 backend（issue #351，语义对齐平台 objects.go hostModeBlockPathList）：
      /internal（skills-syncd 端点）与 /actuator（健康 + Micrometer 指标）均无鉴权，设计
@@ -19,3 +20,4 @@ spec:
     - name: http
       port: 80
       targetPort: http
+{{- end }}

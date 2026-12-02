@@ -4,6 +4,9 @@
 {{- if and .Values.skillsStorage .Values.skillsStorage.stagingDir -}}
 {{- $stagingDir = .Values.skillsStorage.stagingDir -}}
 {{- end -}}
+{{- $pvc := .Values.persistence.existingClaim -}}
+{{- $configSub := trimAll "/" .Values.persistence.config.subPath -}}
+{{- $filesSub := trimAll "/" .Values.persistence.files.subPath -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -25,29 +28,52 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ $fullname }}-sa
-      # pod 级禁用 SA token 自动挂载，与 SA 级（serviceaccount.yaml）双保险：pod 级
-      # 优先于 SA 级——即使日后 SA 被替换或其字段被移除，业务 Pod 仍不投影 token。
+      # pod 级禁用 SA token 自动挂载：业务 Pod 无 K8s API 依赖，chart 不创建 SA（Pod 落 namespace
+      # default SA），本键是不投影 token 的唯一防线（issue #232）
       automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       # initContainer 注入 OAF 配置（设计 §6）：OAF 配置镜像 = busybox 基底 + tar 层（条目前缀
       # /oaf/），把包内容拷进共享 emptyDir 替代单集群的 PVC subPath 只读挂载——生产无共享 PVC
       # 依赖，配置随镜像分发；Pod 重建即重拷（可丢弃/可重建，原则二）。
+      # S3 技能托管（docs/design/s3-skill-storage-design-261202.md）：包内技能另拷一份到暂存目录，
+      # 供运行时按策略 B 合并上传 S3；主容器 /config/skills 换挂可写 emptyDir，由运行时从 S3 同步。
+      # 挂 persistence.existingClaim 时包内容落 PVC：目录为空才播种（首次部署），之后 PVC 为准。
       initContainers:
         - name: inject-oaf
           image: {{ include "oaf-agent.imageOaf" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- if $s3Skills }}
           command: ["sh", "-c", "cp -a /oaf/. {{ .Values.configInjection.dir }}/ && mkdir -p {{ $stagingDir }} && if [ -d /oaf/skills ]; then cp -a /oaf/skills/. {{ $stagingDir }}/; fi"]
+          {{- else if $pvc }}
+          command: ["sh", "-c"]
+          args:
+            - |
+              if [ -z "$(ls -A {{ .Values.configInjection.dir }})" ]; then cp -a /oaf/. {{ .Values.configInjection.dir }}/; fi
           {{- else }}
           command: ["sh", "-c", "cp -a /oaf/. {{ .Values.configInjection.dir }}/"]
           {{- end }}
           volumeMounts:
+            {{- if $pvc }}
+            - name: agent-data
+              mountPath: {{ .Values.configInjection.dir }}
+              {{- if $configSub }}
+              subPath: {{ $configSub }}
+              {{- end }}
+            {{- else }}
             - name: config
               mountPath: {{ .Values.configInjection.dir }}
+            {{- end }}
             {{- if $s3Skills }}
             - name: skills-staging
               mountPath: {{ $stagingDir }}
@@ -77,10 +103,24 @@ spec:
               value: {{ $stagingDir | quote }}
             {{- end }}
           volumeMounts:
+            {{- if $pvc }}
+            # 已存在 PVC 可写挂载：/config 可原位修改（skills 下一轮生效，AGENTS.md/mcp-configs
+            # 改后需 POST /admin/reload）；/data/files 跨副本共享、Pod 重建保留
+            - name: agent-data
+              mountPath: {{ .Values.configInjection.dir }}
+              {{- if $configSub }}
+              subPath: {{ $configSub }}
+              {{- end }}
+            - name: agent-data
+              mountPath: /data/files
+              {{- if $filesSub }}
+              subPath: {{ $filesSub }}
+              {{- end }}
+            {{- else }}
             # OAF 包只读挂载（initContainer 已拷入）；工作区/日志目录为 Pod 本地 emptyDir
             # （可丢弃/可重建；跨副本文件不共享为 v1 已知边界，见 chart README）。
             # /data/files 与平台侧不同：平台挂共享 PVC 可写 subPath（Pod 重建文件保留），
-            # 本 chart 为 emptyDir、Pod 重建即丢用户上传文件（v1 显式降级披露，见 chart README）
+            # 本 chart 为 emptyDir、Pod 重建即丢用户上传文件（显式降级披露，见 chart README）
             - name: config
               mountPath: {{ .Values.configInjection.dir }}
               readOnly: true
@@ -91,10 +131,11 @@ spec:
               mountPath: {{ $stagingDir }}
               readOnly: true
             {{- end }}
-            - name: agent-workspace
-              mountPath: /workspace
             - name: agent-files
               mountPath: /data/files
+            {{- end }}
+            - name: agent-workspace
+              mountPath: /workspace
             - name: agent-applog
               mountPath: /applog
           readinessProbe:
@@ -112,6 +153,12 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       volumes:
+        {{- if $pvc }}
+        # 只引用已存在 PVC（chart 不创建 PV/PVC）；/config 与 /data/files 同卷不同 subPath
+        - name: agent-data
+          persistentVolumeClaim:
+            claimName: {{ $pvc }}
+        {{- else }}
         - name: config
           emptyDir: {}
         {{- if $s3Skills }}
@@ -120,9 +167,10 @@ spec:
         - name: skills-staging
           emptyDir: {}
         {{- end }}
-        - name: agent-workspace
-          emptyDir: {}
         - name: agent-files
+          emptyDir: {}
+        {{- end }}
+        - name: agent-workspace
           emptyDir: {}
         - name: agent-applog
           emptyDir: {}
