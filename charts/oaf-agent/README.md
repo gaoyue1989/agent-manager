@@ -74,7 +74,8 @@ chart 不创建任何 PV/PVC。未配置 `persistence.existingClaim` 时，`/con
 
 - **播种一次**：initContainer 仅在包目录为空时把 `image.oaf` 的内容拷入；之后 PVC 为准，再次部署 / 升级不覆盖，清空目录即恢复包内基线。包内技能、配置的后续变更需运维手动合并。
 - **原位修改生效方式**：`skills/` 运行时每轮推理重扫，下一轮对话生效；`AGENTS.md`、`mcp-configs/` 改后需在集群内执行 `POST /admin/reload?scope=auto`；`plugins/` 需重启 Pod。
-- **属主**：基础镜像以非 root `appuser` 运行，而播种由 initContainer 写盘（`image.oaf` 为 busybox 基底，默认 root）。要使运行时管理 API（上传 / 删除 / 启停技能）与写 `/data/files` 可用，把 `podSecurityContext` 设为与基础镜像运行用户一致（`runAsUser` / `runAsGroup` / `fsGroup`），并保证两个子路径目录已存在且对该用户可写。
+- **属主**：基础镜像以非 root `appuser` 运行（当前为 1000:1000），而播种由 initContainer 写盘（`image.oaf` 为 busybox 基底，默认 root）。把 `podSecurityContext` 设为与基础镜像运行用户一致（`runAsUser` / `runAsGroup` / `fsGroup`），运行时管理 API（上传 / 删除 / 启停技能）与写 `/data/files` 才可用。
+- **子路径目录必须由运维预建，并对运行用户可写**：目录缺失时 kubelet 以 root 属主创建（`fsGroup` 不生效），initContainer 播种失败、新 Pod 停在 `Init:Error`，滚动升级不前滚、旧 Pod 继续服务。
 - **多副本**：默认 `replicas: 2`，各副本挂同一 PVC——PVC 须为 RWX，或用 `nodeSelector` 把副本约束到同一节点后使用 RWO。
 - 两个 subPath 不能都为空、相同或互相嵌套（渲染期校验）。
 
@@ -84,7 +85,7 @@ chart 不创建任何 PV/PVC。未配置 `persistence.existingClaim` 时，`/con
 
 | 键 | 必填 | 说明 |
 |----|------|------|
-| `fullnameOverride` | ★ | 对象名基底（DNS-1123 小写串、≤52 字符）；导出渲染恒写入 |
+| `fullnameOverride` | ★ | 对象名基底（DNS-1123 小写串、≤55 字符，保证 `{fullname}-blocked` ≤63）；导出渲染恒写入 |
 | `image.base` | ★ | agent-framework 基础镜像完整引用 |
 | `image.oaf` | ★ | OAF 配置镜像完整引用（busybox 基底 + tar 层挂载点 `/oaf/`） |
 | `env` / `secretEnv` | 可空 map | 空时 CM/Secret 仍渲染（空对象），保 envFrom 引用不悬空；须含平台保留键 `AGENT_CONFIG_DIR=/config`、`AGENT_WORKSPACE_DIR=/workspace`、`SERVER_HOST=0.0.0.0`、`SERVER_PORT="8100"` |

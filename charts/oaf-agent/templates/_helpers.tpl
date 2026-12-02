@@ -50,9 +50,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $name) -}}
 {{- fail (printf "fullnameOverride=%q 非法：须为 DNS-1123 兼容小写串（小写字母/数字/中划线/点号）" $name) -}}
 {{- end -}}
-{{/* Deployment 名 {fullname} 受 K8s 52 字符上限约束 */}}
-{{- if gt (len $name) 52 -}}
-{{- fail (printf "fullnameOverride=%s 超长：须 ≤52 字符（Deployment 名长度上限）" $name) -}}
+{{/* Service 名 {fullname}-blocked 受 K8s 对象名 63 字符上限约束（-blocked 共 8 字符） */}}
+{{- if gt (len $name) 55 -}}
+{{- fail (printf "fullnameOverride=%s 超长：须 ≤55 字符（保证 %s-blocked ≤63）" $name $name) -}}
 {{- end -}}
 {{- if not .Values.image.base -}}
 {{- fail "image.base 必填（agent-framework 基础镜像完整引用）" -}}

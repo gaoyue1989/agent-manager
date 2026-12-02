@@ -8,7 +8,7 @@
 # ---------- 命名 ----------
 # ★ 必填：生产侧对象名基底（导出渲染恒写入，= 服务 short 名）。Deployment/Ingress 名、
 #   {name}-svc、{name}-env、{name}-env-secret、{name}-blocked 均由它派生；
-#   须为 DNS-1123 兼容小写串且 ≤52 字符（Deployment 名长度约束），渲染期 validate 校验。
+#   须为 DNS-1123 兼容小写串且 ≤55 字符（保证 {name}-blocked ≤63），渲染期 validate 校验。
 fullnameOverride: ""
 
 # ---------- 镜像 ----------
