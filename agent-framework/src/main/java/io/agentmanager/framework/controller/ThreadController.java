@@ -70,9 +70,6 @@ public class ThreadController {
         return tableNames != null ? tableNames : DbTableNames.unprefixed();
     }
 
-    public void setTableNames(DbTableNames tableNames) {
-        this.tableNames = tableNames;
-    }
     private final LLMLogger llmLogger;
     private final ConfirmContextStore confirmContextStore;
     private final SessionUserStore sessionUserStore;

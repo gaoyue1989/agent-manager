@@ -35,24 +35,26 @@ func (c *Core) applyIsolationEnv(k8sName string, plain, secret map[string]string
 		return // 平台配置读失败：跳过派生（不阻断发布）
 	}
 	if defURL := defaults[isolationCheckpointURLKey]; defURL != "" {
-		explicitPrefix := plain[isolationDBTablePrefixKey]
-		if explicitPrefix == "" {
-			explicitPrefix = secret[isolationDBTablePrefixKey]
+		cur := plain[isolationCheckpointURLKey]
+		if cur == "" {
+			cur = secret[isolationCheckpointURLKey]
 		}
+		explicitPrefix := strings.TrimSpace(plain[isolationDBTablePrefixKey])
 		if explicitPrefix == "" {
-			cur := plain[isolationCheckpointURLKey]
+			explicitPrefix = strings.TrimSpace(secret[isolationDBTablePrefixKey])
+		}
+		if explicitPrefix != "" {
 			if cur == "" {
-				cur = secret[isolationCheckpointURLKey]
+				plain[isolationCheckpointURLKey] = defURL
 			}
-			if cur == "" || cur == defURL {
-				if isTablePrefixIsolationMode() {
-					delete(secret, isolationCheckpointURLKey)
-					plain[isolationCheckpointURLKey] = defURL
-					plain[isolationDBTablePrefixKey] = dbTablePrefixFor(k8sName)
-				} else if url, ok := deriveCheckpointURL(defURL, k8sName); ok {
-					delete(secret, isolationCheckpointURLKey)
-					plain[isolationCheckpointURLKey] = url
-				}
+		} else if cur == "" || cur == defURL {
+			if isTablePrefixIsolationMode() {
+				delete(secret, isolationCheckpointURLKey)
+				plain[isolationCheckpointURLKey] = defURL
+				plain[isolationDBTablePrefixKey] = dbTablePrefixFor(k8sName)
+			} else if url, ok := deriveCheckpointURL(defURL, k8sName); ok {
+				delete(secret, isolationCheckpointURLKey)
+				plain[isolationCheckpointURLKey] = url
 			}
 		}
 	}
@@ -141,7 +143,9 @@ func dbTablePrefixFor(k8sName string) string {
 		}
 	}
 	norm := strings.Trim(b.String(), "_")
-	if norm == "" || (norm[0] >= '0' && norm[0] <= '9') {
+	if norm == "" {
+		norm = "a"
+	} else if norm[0] >= '0' && norm[0] <= '9' {
 		norm = "a_" + norm
 	}
 	if len(norm) > maxDBTablePrefixLen-1 {

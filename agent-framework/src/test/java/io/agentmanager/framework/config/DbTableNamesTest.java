@@ -133,7 +133,9 @@ class DbTableNamesTest {
         new RemoteTaskRegistryStore(ds, names).findEndpoint("s1", "t1");
         new SessionMessageStore(ds, names).deleteBySession("s1");
         new SessionContextStore(ds, 1000, names).deleteBySession("s1");
-        new SandboxBindingStore(ds, names).findBySessionId("s1");
+        var sbs = new SandboxBindingStore(ds, names);
+        sbs.findBySessionId("s1");
+        sbs.cleanupEmptyAnchors(java.time.Instant.now());
         new AgentStateReader(ds, names).loadFragments("s1");
         new MySqlTaskStore(ds, names).get("s1");
         new ToolAuditStore(ds, 30, names).deleteBefore(java.time.Instant.now());
@@ -153,6 +155,7 @@ class DbTableNamesTest {
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_session_message")));
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_session_context")));
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_sandbox_binding")));
+        assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_sandbox_user")));
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_agent_state")));
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_tool_audit_log")));
     }
@@ -167,7 +170,7 @@ class DbTableNamesTest {
             "sandbox_user", "sandbox_binding", "remote_task_registry",
             "session_context", "skill_state"
         );
-        var pat = Pattern.compile("\\b(FROM|INTO|UPDATE|JOIN|TABLE)\\s+(" + String.join("|", tables) + ")\\b",
+        var pat = Pattern.compile("(?:\\b(?:FROM|INTO|UPDATE|JOIN|TABLE)\\s+`?|TABLE_NAME\\s*=\\s*['\"])(" + String.join("|", tables) + ")\\b",
             Pattern.CASE_INSENSITIVE);
         var violations = new ArrayList<String>();
         try (var stream = Files.walk(root)) {

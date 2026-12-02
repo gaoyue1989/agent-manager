@@ -47,9 +47,6 @@ public class SessionCleanupService {
         return tableNames != null ? tableNames : DbTableNames.unprefixed();
     }
 
-    public void setTableNames(DbTableNames tableNames) {
-        this.tableNames = tableNames;
-    }
     private final SessionManager sessionManager;
     private final TurnLeaseStore turnLeaseStore;
     private final ConfirmContextStore confirmContextStore;

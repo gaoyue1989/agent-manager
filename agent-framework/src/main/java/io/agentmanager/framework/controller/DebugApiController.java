@@ -142,9 +142,6 @@ public class DebugApiController {
         return tableNames != null ? tableNames : DbTableNames.unprefixed();
     }
 
-    public void setTableNames(DbTableNames tableNames) {
-        this.tableNames = tableNames;
-    }
     private final LogCollector logCollector;
     private final SandboxConfig sandboxConfig;
     private final SandboxRuntime sandboxRuntime;

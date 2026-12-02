@@ -1,6 +1,6 @@
 # agent-framework 多 Agent 同库隔离（表前缀方案）详细设计
 
-- 文档状态：实施中（2026-12-02）
+- 文档状态：已实施（2026-12-02）
 - 关联分支：`feat/db-table-prefix-isolation`
 - 关联文档：`docs/design/db-migration-flyway-design.md`、`agent-framework/docs/redis-cluster-prefix-design.md`
 
@@ -82,7 +82,7 @@
 
 ## 4. 验证与回归防线
 
-1. **静态防回退单测（`DbTableNamesGuardTest`）**：扫描 `src/main/java` 下所有 SQL 字符串，禁止绕过 `DbTableNames` 直接硬编码 17 张表名。
+1. **静态防回退单测（`DbTableNamesTest.noHardcodedSqlTableNamesInMainSources`）**：扫描 `src/main/java` 下所有 SQL 字符串，禁止绕过 `DbTableNames` 直接硬编码 17 张表名。
 2. **表前缀单元测试（`DbTableNamesTest`）**：校验合法/非法前缀、64 字符上限、SQL 注入字符拦截、全部 18 个表名映射。
 3. **同库双 Agent 隔离集成测试**：在同一 MySQL/H2 数据库中分别以 `agent_a_` 与 `agent_b_` 两个前缀跑完 Flyway 迁移，对两套 Store 并发读写/清理/统计，断言数据、配额、模型配置、清理操作完全互不影响，且 `V1__baseline_v21.sql` 与 `V1..V21` 最终表结构列/索引等价。
 4. **Backend 单测**：覆盖 `table_prefix` 模式派生、长 `k8sName` 哈希截断、显式 `AGENT_DB_TABLE_PREFIX` 不改写库名、以及默认 `database` 模式零回归。
