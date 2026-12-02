@@ -99,7 +99,7 @@ public class S3SkillSyncService {
         }
         try {
             long rev = seedPackageSkillsIfNewVersion();
-            syncFromS3ToLocal(rev);
+            syncFromS3ToLocal(rev, false);
             log.info("S3SkillSyncService startup sync complete (syncKey={}, revision={})",
                 storageProps.syncKey(), rev);
         } catch (Exception e) {
@@ -224,6 +224,10 @@ public class S3SkillSyncService {
     }
 
     private void syncFromS3ToLocal(long targetRevision) throws IOException {
+        syncFromS3ToLocal(targetRevision, true);
+    }
+
+    private void syncFromS3ToLocal(long targetRevision, boolean invalidateBundleCache) throws IOException {
         localSyncLock.lock();
         Path tmpDir = null;
         try {
@@ -266,10 +270,11 @@ public class S3SkillSyncService {
             }
 
             appliedRevision.set(targetRevision);
-            SkillBundleService bundleService = bundleServiceProvider != null
-                ? bundleServiceProvider.getIfAvailable() : null;
-            if (bundleService != null) {
-                bundleService.invalidateVersionCache();
+            if (invalidateBundleCache && bundleServiceProvider != null) {
+                SkillBundleService bundleService = bundleServiceProvider.getIfAvailable();
+                if (bundleService != null) {
+                    bundleService.invalidateVersionCache();
+                }
             }
         } finally {
             if (tmpDir != null) {
