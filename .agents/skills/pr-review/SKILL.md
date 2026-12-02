@@ -16,13 +16,14 @@ gh pr view <N> --json title,body,state,headRefOid,baseRefName,mergeStateStatus,f
 gh api repos/gaoyue1989/agent-manager/pulls/<N>/comments --jq '.[] | {path, line, at: .created_at, body: .body[0:300]}'
 gh api repos/gaoyue1989/agent-manager/issues/<N>/comments --jq '.[] | {at: .created_at, body: .body[0:600]}'
 gh pr checks <N>
-git fetch origin <branch> master
-git log --oneline origin/master..origin/<branch>
-git rev-list --count origin/<branch>..origin/master
+git fetch origin <分支> master
+git log --oneline origin/master..origin/<分支>
+git rev-list --count origin/<分支>..origin/master
 ```
 
 - 记下 head。之后所有行号都以它为准，发评论前再比一次：评审期间作者会继续 push。
-- 读代码用 `git show origin/<branch>:<path>` 和 `git diff origin/master...origin/<branch>`。要挂行级评论的文件用 `git show … | cat -n` 读，行号直接可用。
+- 读代码用 `git show origin/<分支>:<path>` 和 `git diff origin/master...origin/<分支>`。要挂行级评论的文件用 `git show … | cat -n` 读，行号直接可用。
+- 作者的处理说明在 issue comments 里，复核轮取最后一条：`gh api repos/gaoyue1989/agent-manager/issues/<N>/comments --jq '.[-1].body'`。按 id 取单条的端点是 `issues/comments/<id>`，不是 `issues/<N>/comments/<id>`。
 - `.tmp/` 下如果已有这个 PR 的开发 worktree，只读不改。先 `git -C .tmp/<名称> status --short`，有未提交改动就以 `origin/<分支>` 为准。
 - CI 红先归因再评审，手法见 [references/ci-attribution.md](references/ci-attribution.md)。
 - 查 CI 是否覆盖了改动路径。新功能带开关或新配置键时：
