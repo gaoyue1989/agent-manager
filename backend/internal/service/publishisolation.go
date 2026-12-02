@@ -6,13 +6,22 @@
 // 的 GRANT ... `oaf_checkpoint\_%`.*；存量集群需手工执行一次）。
 package service
 
-import "strings"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"strings"
+)
 
 // isolation 派生所用平台默认键。
 const (
-	isolationCheckpointURLKey = "CHECKPOINT_JDBC_URL"
-	isolationRedisURLKey      = "AGENT_REDIS_URL"
-	isolationRedisPrefixKey   = "AGENT_REDIS_PREFIX"
+	isolationCheckpointURLKey  = "CHECKPOINT_JDBC_URL"
+	isolationDBTablePrefixKey  = "AGENT_DB_TABLE_PREFIX"
+	isolationDBModeEnvKey      = "CHECKPOINT_DB_ISOLATION_MODE"
+	isolationDBModeTablePrefix = "table_prefix"
+	isolationRedisURLKey       = "AGENT_REDIS_URL"
+	isolationRedisPrefixKey    = "AGENT_REDIS_PREFIX"
+	maxDBTablePrefixLen        = 40
 )
 
 // applyIsolationEnv 就地派生隔离 env（Publish 专用，plain/secret 已 split+dropEmpty）：
@@ -26,14 +35,24 @@ func (c *Core) applyIsolationEnv(k8sName string, plain, secret map[string]string
 		return // 平台配置读失败：跳过派生（不阻断发布）
 	}
 	if defURL := defaults[isolationCheckpointURLKey]; defURL != "" {
-		cur := plain[isolationCheckpointURLKey]
-		if cur == "" {
-			cur = secret[isolationCheckpointURLKey]
+		explicitPrefix := plain[isolationDBTablePrefixKey]
+		if explicitPrefix == "" {
+			explicitPrefix = secret[isolationDBTablePrefixKey]
 		}
-		if cur == "" || cur == defURL {
-			if url, ok := deriveCheckpointURL(defURL, k8sName); ok {
-				delete(secret, isolationCheckpointURLKey)
-				plain[isolationCheckpointURLKey] = url
+		if explicitPrefix == "" {
+			cur := plain[isolationCheckpointURLKey]
+			if cur == "" {
+				cur = secret[isolationCheckpointURLKey]
+			}
+			if cur == "" || cur == defURL {
+				if isTablePrefixIsolationMode() {
+					delete(secret, isolationCheckpointURLKey)
+					plain[isolationCheckpointURLKey] = defURL
+					plain[isolationDBTablePrefixKey] = dbTablePrefixFor(k8sName)
+				} else if url, ok := deriveCheckpointURL(defURL, k8sName); ok {
+					delete(secret, isolationCheckpointURLKey)
+					plain[isolationCheckpointURLKey] = url
+				}
 			}
 		}
 	}
@@ -104,4 +123,32 @@ func checkpointDBNameFor(jdbcURL, k8sName string) string {
 // k8s 名字符集 [a-z0-9-] 天然满足运行时校验（非空白、不含 hash tag 花括号）。
 func redisPrefixFor(k8sName string) string {
 	return k8sName + ":"
+}
+
+
+func isTablePrefixIsolationMode() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv(isolationDBModeEnvKey)), isolationDBModeTablePrefix)
+}
+
+func dbTablePrefixFor(k8sName string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(k8sName) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == '-' || r == '_':
+			b.WriteByte('_')
+		}
+	}
+	norm := strings.Trim(b.String(), "_")
+	if norm == "" || (norm[0] >= '0' && norm[0] <= '9') {
+		norm = "a_" + norm
+	}
+	if len(norm) > maxDBTablePrefixLen-1 {
+		sum := sha256.Sum256([]byte(k8sName))
+		suffix := "_" + hex.EncodeToString(sum[:4])
+		keep := maxDBTablePrefixLen - 1 - len(suffix)
+		norm = strings.TrimRight(norm[:keep], "_") + suffix
+	}
+	return norm + "_"
 }

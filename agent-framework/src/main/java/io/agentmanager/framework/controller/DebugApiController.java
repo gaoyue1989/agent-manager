@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -125,14 +126,25 @@ public class DebugApiController {
      * 待确认会话：confirm_context 未消费且未过期（TTL 按 confirm_key 分档：本地 30min / 远程 24h，
      * 与 {@code ConfirmContextStore.findHeadPending} 同口径）。两个 {@code ?} 依次为 local / remote 秒数。
      */
-    private static final String PENDING_CONFIRM_SQL =
-        "SELECT DISTINCT session_id FROM confirm_context WHERE consumed = 0 AND ("
+    private String pendingConfirmSql() {
+        return "SELECT DISTINCT session_id FROM " + tableNames().confirmContext() + " WHERE consumed = 0 AND ("
             + "(confirm_key = 'local' AND created_at > DATE_SUB(NOW(3), INTERVAL ? SECOND)) "
             + "OR (confirm_key <> 'local' AND created_at > DATE_SUB(NOW(3), INTERVAL ? SECOND)))";
+    }
 
     private final AgentManagerProperties props;
     private final OafConfigHolder oafConfigHolder;
     private final DataSource dataSource;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DbTableNames tableNames;
+
+    private DbTableNames tableNames() {
+        return tableNames != null ? tableNames : DbTableNames.unprefixed();
+    }
+
+    public void setTableNames(DbTableNames tableNames) {
+        this.tableNames = tableNames;
+    }
     private final LogCollector logCollector;
     private final SandboxConfig sandboxConfig;
     private final SandboxRuntime sandboxRuntime;
@@ -198,7 +210,8 @@ public class DebugApiController {
             "checkpoint", Map.of(
                 "jdbc_url", cp.jdbcUrl(),
                 "username", cp.username(),
-                "password", maskSecret(cp.password())
+                "password", maskSecret(cp.password()),
+                "table_prefix", cp.tablePrefix()
             ),
             "config_dir", props.resolvedConfigDir(),
             "storage_dir", props.file().resolvedStorageLocalDir()
@@ -280,7 +293,7 @@ public class DebugApiController {
             var sessionParams = new ArrayList<String>();
             var sessionSql = new StringBuilder(
                 "SELECT COUNT(*) AS total_sessions, COUNT(DISTINCT su.user_id) AS total_users "
-                    + "FROM session_user su WHERE 1=1 ");
+                    + "FROM " + tableNames().sessionUser() + " su WHERE 1=1 ");
             appendUserScope(sessionSql, sessionParams, scope);
             appendTimeScope(sessionSql, sessionParams, scope, "su.updated_at");
             try (var ps = prepare(conn, sessionSql.toString(), sessionParams);
@@ -292,7 +305,7 @@ public class DebugApiController {
             }
 
             var newSessionParams = new ArrayList<String>();
-            var newSessionSql = new StringBuilder("SELECT COUNT(*) FROM session_user su WHERE 1=1 ");
+            var newSessionSql = new StringBuilder("SELECT COUNT(*) FROM " + tableNames().sessionUser() + " su WHERE 1=1 ");
             appendUserScope(newSessionSql, newSessionParams, scope);
             appendTimeScope(newSessionSql, newSessionParams, scope, "su.created_at");
             result.put("new_sessions", scalar(conn, newSessionSql.toString(), newSessionParams));
@@ -302,7 +315,7 @@ public class DebugApiController {
             long totalMessages = 0;
             var messageParams = new ArrayList<String>();
             var messageSql = new StringBuilder(
-                "SELECT sm.role, COUNT(*) AS c FROM session_message sm WHERE 1=1 ");
+                "SELECT sm.role, COUNT(*) AS c FROM " + tableNames().sessionMessage() + " sm WHERE 1=1 ");
             appendTimeScope(messageSql, messageParams, scope, "sm.created_at");
             appendUserSlotScope(messageSql, messageParams, scope, "sm.session_id");
             messageSql.append("GROUP BY sm.role");
@@ -338,10 +351,10 @@ public class DebugApiController {
     }
 
     /** 范围内工具调用数（计数口径 = TOOL_CALL_START 行，与 /monitor/tools 同源） */
-    private static long toolCallsInScope(Connection conn, MonitorScope scope) throws java.sql.SQLException {
+    private long toolCallsInScope(Connection conn, MonitorScope scope) throws java.sql.SQLException {
         var params = new ArrayList<String>();
         var sql = new StringBuilder(
-            "SELECT COUNT(*) FROM tool_audit_log t WHERE t.state = 'TOOL_CALL_START' ");
+            "SELECT COUNT(*) FROM " + tableNames().toolAuditLog() + " t WHERE t.state = 'TOOL_CALL_START' ");
         appendTimeScope(sql, params, scope, "t.created_at");
         appendUserSlotScope(sql, params, scope, "t.session_id");
         return scalar(conn, sql.toString(), params);
@@ -380,7 +393,7 @@ public class DebugApiController {
             var errors = new LinkedHashMap<String, Long>();
             var errorParams = new ArrayList<String>();
             var errorSql = new StringBuilder(
-                "SELECT t.tool_name, SUM(t.result_state = 'error') AS errors FROM tool_audit_log t "
+                "SELECT t.tool_name, SUM(t.result_state = 'error') AS errors FROM " + tableNames().toolAuditLog() + " t "
                     + "WHERE t.state = 'TOOL_RESULT_END' ");
             appendTimeScope(errorSql, errorParams, scope, "t.created_at");
             appendUserSlotScope(errorSql, errorParams, scope, "t.session_id");
@@ -395,7 +408,7 @@ public class DebugApiController {
             var toolParams = new ArrayList<String>();
             var toolSql = new StringBuilder(
                 "SELECT t.tool_name, COUNT(*) AS calls, MAX(t.created_at) AS last_call "
-                    + "FROM tool_audit_log t WHERE t.state = 'TOOL_CALL_START' ");
+                    + "FROM " + tableNames().toolAuditLog() + " t WHERE t.state = 'TOOL_CALL_START' ");
             appendTimeScope(toolSql, toolParams, scope, "t.created_at");
             appendUserSlotScope(toolSql, toolParams, scope, "t.session_id");
             toolSql.append("GROUP BY t.tool_name ORDER BY calls DESC");
@@ -414,13 +427,13 @@ public class DebugApiController {
             var recentParams = new ArrayList<String>();
             var recentSql = new StringBuilder(
                 "SELECT s.created_at, s.tool_name, s.session_id, s.tool_call_id, e.result_state "
-                    + "FROM tool_audit_log s "
-                    + "LEFT JOIN tool_audit_log e ON e.id = ("
-                    + "SELECT e2.id FROM tool_audit_log e2 "
+                    + "FROM " + tableNames().toolAuditLog() + " s "
+                    + "LEFT JOIN " + tableNames().toolAuditLog() + " e ON e.id = ("
+                    + "SELECT e2.id FROM " + tableNames().toolAuditLog() + " e2 "
                     + "WHERE e2.tool_call_id = s.tool_call_id AND e2.session_id = s.session_id "
                     + "AND e2.state = 'TOOL_RESULT_END' AND e2.created_at >= s.created_at "
                     + "AND e2.id > s.id "
-                    + "AND e2.id < COALESCE((SELECT MIN(s2.id) FROM tool_audit_log s2 "
+                    + "AND e2.id < COALESCE((SELECT MIN(s2.id) FROM " + tableNames().toolAuditLog() + " s2 "
                     + "WHERE s2.tool_call_id = s.tool_call_id AND s2.session_id = s.session_id "
                     + "AND s2.state = 'TOOL_CALL_START' AND s2.id > s.id), 9223372036854775807) "
                     + "ORDER BY e2.created_at ASC, e2.id ASC LIMIT 1) "
@@ -495,7 +508,7 @@ public class DebugApiController {
             var sql = new StringBuilder(
                 "SELECT su.session_id, su.user_id, su.remark, su.model, su.created_at, "
                     + "GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) AS updated_at "
-                    + "FROM session_user su LEFT JOIN agent_state a "
+                    + "FROM " + tableNames().sessionUser() + " su LEFT JOIN " + tableNames().agentState() + " a "
                     + AGENT_STATE_JOIN_MONITOR
                     + "WHERE 1=1 ");
             var params = new ArrayList<String>();
@@ -616,7 +629,7 @@ public class DebugApiController {
             var sql = new StringBuilder(
                 "SELECT sm.id, sm.session_id, sm.msg_id, sm.role, sm.msg_data, sm.created_at, sm.trace_id, "
                     + "su.session_id AS business_sid, su.user_id, su.remark "
-                    + "FROM session_message sm JOIN session_user su "
+                    + "FROM " + tableNames().sessionMessage() + " sm JOIN " + tableNames().sessionUser() + " su "
                     + "ON SUBSTRING_INDEX(sm.session_id, ':', 1) = su.session_id "
                     + "OR SUBSTRING_INDEX(sm.session_id, ':', -1) = su.session_id "
                     + "WHERE sm.kind = ? AND sm.role IN ('USER', 'ASSISTANT') ");
@@ -760,7 +773,7 @@ public class DebugApiController {
             var sql = new StringBuilder(
                 "SELECT sm.id, sm.session_id, sm.role, sm.msg_data, sm.created_at, sm.trace_id, "
                     + "su.session_id AS business_sid, su.user_id, su.remark "
-                    + "FROM session_message sm JOIN session_user su "
+                    + "FROM " + tableNames().sessionMessage() + " sm JOIN " + tableNames().sessionUser() + " su "
                     + "ON SUBSTRING_INDEX(sm.session_id, ':', 1) = su.session_id "
                     + "OR SUBSTRING_INDEX(sm.session_id, ':', -1) = su.session_id "
                     + "WHERE sm.kind = ? AND sm.role IN ('USER', 'ASSISTANT') ");
@@ -991,12 +1004,12 @@ public class DebugApiController {
             || lead == '＝' || lead == '＋' || lead == '－' || lead == '＠';
     }
 
-    private static boolean isStageProgressTurnForArchivedMessage(
+    private boolean isStageProgressTurnForArchivedMessage(
             Connection conn, String sessionId, long msgId, String rawContent) {
         if (rawContent == null || (!rawContent.contains("<stage>") && !rawContent.contains("<summary>"))) {
             return false;
         }
-        String sql = "SELECT msg_data FROM session_message "
+        String sql = "SELECT msg_data FROM " + tableNames().sessionMessage() + " "
             + "WHERE session_id = ? AND role = 'USER' AND id < ? ORDER BY id DESC LIMIT 5";
         try (var ps = conn.prepareStatement(sql)) {
             ps.setString(1, sessionId);
@@ -1077,7 +1090,7 @@ public class DebugApiController {
      *   <li>会话消息聚合：按完整 slot 键 {@code GROUP BY session_id}（走 idx_session_id 索引序），
      *       同时得出每 slot 的归档消息总数、轮次数（{@code role='USER'} 条数）与工具失败数
      *       （判据见 {@link #TOOL_ERROR_PREDICATE}），再经 {@link #resolveBusinessSid} 归属到真实业务会话</li>
-     *   <li>HITL 待确认：{@code confirm_context} 未消费且未过期（{@link #PENDING_CONFIRM_SQL}），
+     *   <li>HITL 待确认：{@code confirm_context} 未消费且未过期（{@link #pendingConfirmSql()}），
      *       TTL 口径取自 {@link io.agentmanager.framework.service.ConfirmContextStore}</li>
      * </ul>
      *
@@ -1092,7 +1105,7 @@ public class DebugApiController {
         // 已登记业务会话 id（session_user 为权威来源；按 userId 限定，时间窗只作用于消息聚合）
         var known = new java.util.HashSet<String>();
         var knownParams = new ArrayList<String>();
-        var knownSql = new StringBuilder("SELECT su.session_id FROM session_user su WHERE 1=1 ");
+        var knownSql = new StringBuilder("SELECT su.session_id FROM " + tableNames().sessionUser() + " su WHERE 1=1 ");
         appendUserScope(knownSql, knownParams, scope);
         try (var ps = prepare(conn, knownSql.toString(), knownParams);
              var rs = ps.executeQuery()) {
@@ -1112,7 +1125,7 @@ public class DebugApiController {
             "SELECT sm.session_id, COUNT(*) AS total, "
                 + "SUM(CASE WHEN sm.role = 'USER' THEN 1 ELSE 0 END) AS turns, "
                 + "SUM(CASE WHEN (" + TOOL_ERROR_PREDICATE + ") THEN 1 ELSE 0 END) AS errors "
-                + "FROM session_message sm WHERE 1=1 ");
+                + "FROM " + tableNames().sessionMessage() + " sm WHERE 1=1 ");
         appendTimeScope(aggSql, aggParams, scope, "sm.created_at");
         aggSql.append("GROUP BY sm.session_id");
         try (var ps = prepare(conn, aggSql.toString(), aggParams);
@@ -1131,7 +1144,7 @@ public class DebugApiController {
             }
         }
         var pending = new java.util.HashSet<String>();
-        try (var ps = conn.prepareStatement(PENDING_CONFIRM_SQL)) {
+        try (var ps = conn.prepareStatement(pendingConfirmSql())) {
             ps.setLong(1, confirmContextStore.ttl().toSeconds());
             ps.setLong(2, confirmContextStore.remoteTtl().toSeconds());
             try (var rs = ps.executeQuery()) {
@@ -1195,14 +1208,14 @@ public class DebugApiController {
      * server 默认的 {@code 0900_ai_ci}，与 {@code session_user}（unicode_ci）直接比较会报
      * Illegal mix of collations（见 V1 基线注释）。
      */
-    private static void appendUserSlotScope(StringBuilder sql, List<String> params,
+    private void appendUserSlotScope(StringBuilder sql, List<String> params,
             MonitorScope scope, String sessionIdExpr) {
         if (!scope.hasUser()) {
             return;
         }
         var prefix = "SUBSTRING_INDEX(" + sessionIdExpr + ", ':', 1)" + MONITOR_SLOT_COLLATE;
         var suffix = "SUBSTRING_INDEX(" + sessionIdExpr + ", ':', -1)" + MONITOR_SLOT_COLLATE;
-        sql.append("AND EXISTS (SELECT 1 FROM session_user su WHERE su.user_id = ? AND (")
+        sql.append("AND EXISTS (SELECT 1 FROM " + tableNames().sessionUser() + " su WHERE su.user_id = ? AND (")
             .append(prefix).append(" = su.session_id").append(MONITOR_SLOT_COLLATE)
             .append(" OR ")
             .append(suffix).append(" = su.session_id").append(MONITOR_SLOT_COLLATE)
@@ -1242,7 +1255,7 @@ public class DebugApiController {
             //   框架 RemoteFilesystem 写入：item_key 带前导 "/"（如 /MEMORY.md），namespace 含 memory 段
             //   沙箱回写（WorkspaceSyncService）：item_key 无前导 "/"（如 MEMORY.md），namespace 为顶层 userId
             try (var stmt = conn.prepareStatement(
-                "SELECT namespace_path, item_key, value_json, updated_at FROM agent_fs "
+                "SELECT namespace_path, item_key, value_json, updated_at FROM " + tableNames().agentFs() + " "
                     + "WHERE item_key = '/MEMORY.md' OR item_key = 'MEMORY.md' "
                     + "OR item_key LIKE 'memory/%' OR item_key LIKE '/memory/%' "
                     + "ORDER BY namespace_path, item_key")) {
@@ -1455,7 +1468,7 @@ public class DebugApiController {
                 throw new IllegalArgumentException("Table not in stats whitelist: " + table);
             }
             try (var stmt = conn.createStatement();
-                 var rs = stmt.executeQuery("SELECT COUNT(*) FROM " + table)) {
+                 var rs = stmt.executeQuery("SELECT COUNT(*) FROM " + tableNames().resolve(table))) {
                 rs.next();
                 result.put(table, Map.of("rows", rs.getLong(1)));
             } catch (Exception e) {

@@ -9,6 +9,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,6 +36,7 @@ public class ToolAuditStore {
     private static final int BATCH_SIZE = 50;
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
     private final int retentionDays;
     private final Deque<AuditEntry> queue = new ArrayDeque<>();
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -49,6 +51,11 @@ public class ToolAuditStore {
     }
 
     public ToolAuditStore(DataSource dataSource, int retentionDays) {
+        this(dataSource, retentionDays, DbTableNames.unprefixed());
+    }
+
+    public ToolAuditStore(DataSource dataSource, int retentionDays, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
         this.retentionDays = retentionDays;
         flushScheduled();
@@ -84,10 +91,10 @@ public class ToolAuditStore {
             }
             try (var conn = dataSource.getConnection();
                  var stmt = conn.prepareStatement("""
-                     INSERT INTO tool_audit_log
+                     INSERT INTO __TBL_tool_audit_log__
                        (session_id, tool_name, tool_call_id, state, result_state, payload_json, created_at)
                      VALUES (?, ?, ?, ?, ?, ?, ?)
-                     """)) {
+                     """.replace("__TBL_tool_audit_log__", tableNames.toolAuditLog()))) {
                 for (var e : batch) {
                     stmt.setString(1, e.sessionId());
                     stmt.setString(2, e.toolName());
@@ -110,7 +117,7 @@ public class ToolAuditStore {
     /** 清理保留期之外的审计记录（默认 30 天） */
     public void deleteBefore(Instant cutoff) {
         try (var conn = dataSource.getConnection();
-             var stmt = conn.prepareStatement("DELETE FROM tool_audit_log WHERE created_at < ?")) {
+             var stmt = conn.prepareStatement("DELETE FROM " + tableNames.toolAuditLog() + " WHERE created_at < ?")) {
             stmt.setTimestamp(1, java.sql.Timestamp.from(cutoff));
             var n = stmt.executeUpdate();
             if (n > 0) {

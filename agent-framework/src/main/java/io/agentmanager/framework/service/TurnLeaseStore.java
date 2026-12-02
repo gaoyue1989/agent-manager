@@ -3,6 +3,7 @@ package io.agentmanager.framework.service;
 import java.time.Duration;
 import java.util.UUID;
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +37,7 @@ public class TurnLeaseStore implements SessionTurnGate {
     private static final long POLL_INTERVAL_MS = 500;
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
     private final Duration ttl;
     private final Duration renewInterval;
 
@@ -48,6 +50,11 @@ public class TurnLeaseStore implements SessionTurnGate {
     }
 
     public TurnLeaseStore(DataSource dataSource, Duration ttl, Duration renewInterval) {
+        this(dataSource, ttl, renewInterval, DbTableNames.unprefixed());
+    }
+
+    public TurnLeaseStore(DataSource dataSource, Duration ttl, Duration renewInterval, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
         this.ttl = ttl;
         this.renewInterval = renewInterval;
@@ -94,9 +101,9 @@ public class TurnLeaseStore implements SessionTurnGate {
         var token = UUID.randomUUID().toString();
         try (var conn = dataSource.getConnection();
              var insert = conn.prepareStatement("""
-                 INSERT INTO turn_lease (session_id, token, expires_at, created_at)
+                 INSERT INTO __TBL_turn_lease__ (session_id, token, expires_at, created_at)
                  VALUES (?, ?, DATE_ADD(NOW(3), INTERVAL ? SECOND), NOW(3))
-                 """)) {
+                 """.replace("__TBL_turn_lease__", tableNames.turnLease()))) {
             insert.setString(1, sessionId);
             insert.setString(2, token);
             insert.setInt(3, (int) ttl.toSeconds());
@@ -115,7 +122,7 @@ public class TurnLeaseStore implements SessionTurnGate {
     private String takeoverIfExpired(String sessionId) {
         try (var conn = dataSource.getConnection();
              var delete = conn.prepareStatement(
-                 "DELETE FROM turn_lease WHERE session_id = ? AND expires_at < NOW(3)")) {
+                 "DELETE FROM " + tableNames.turnLease() + " WHERE session_id = ? AND expires_at < NOW(3)")) {
             delete.setString(1, sessionId);
             if (delete.executeUpdate() != 1) {
                 // 未过期（其他执行段活跃）或被其他副本抢先接管 → 排队等待
@@ -134,9 +141,9 @@ public class TurnLeaseStore implements SessionTurnGate {
         var token = UUID.randomUUID().toString();
         try (var conn = dataSource.getConnection();
              var insert = conn.prepareStatement("""
-                 INSERT INTO turn_lease (session_id, token, expires_at, created_at)
+                 INSERT INTO __TBL_turn_lease__ (session_id, token, expires_at, created_at)
                  VALUES (?, ?, DATE_ADD(NOW(3), INTERVAL ? SECOND), NOW(3))
-                 """)) {
+                 """.replace("__TBL_turn_lease__", tableNames.turnLease()))) {
             insert.setString(1, sessionId);
             insert.setString(2, token);
             insert.setInt(3, (int) ttl.toSeconds());
@@ -174,9 +181,9 @@ public class TurnLeaseStore implements SessionTurnGate {
     public RenewOutcome renew(String sessionId, String token) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 UPDATE turn_lease SET expires_at = DATE_ADD(NOW(3), INTERVAL ? SECOND)
+                 UPDATE __TBL_turn_lease__ SET expires_at = DATE_ADD(NOW(3), INTERVAL ? SECOND)
                  WHERE session_id = ? AND token = ?
-                 """)) {
+                 """.replace("__TBL_turn_lease__", tableNames.turnLease()))) {
             stmt.setInt(1, (int) ttl.toSeconds());
             stmt.setString(2, sessionId);
             stmt.setString(3, token);
@@ -191,7 +198,7 @@ public class TurnLeaseStore implements SessionTurnGate {
     public void release(String sessionId, String token) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "DELETE FROM turn_lease WHERE session_id = ? AND token = ?")) {
+                 "DELETE FROM " + tableNames.turnLease() + " WHERE session_id = ? AND token = ?")) {
             stmt.setString(1, sessionId);
             stmt.setString(2, token);
             stmt.executeUpdate();
@@ -209,7 +216,7 @@ public class TurnLeaseStore implements SessionTurnGate {
     public boolean isHeldStrict(String sessionId) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "SELECT 1 FROM turn_lease WHERE session_id = ? AND expires_at > NOW(3)")) {
+                 "SELECT 1 FROM " + tableNames.turnLease() + " WHERE session_id = ? AND expires_at > NOW(3)")) {
             stmt.setString(1, sessionId);
             var rs = stmt.executeQuery();
             return rs.next();
@@ -222,7 +229,7 @@ public class TurnLeaseStore implements SessionTurnGate {
     public boolean isHeld(String sessionId) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "SELECT 1 FROM turn_lease WHERE session_id = ? AND expires_at > NOW(3)")) {
+                 "SELECT 1 FROM " + tableNames.turnLease() + " WHERE session_id = ? AND expires_at > NOW(3)")) {
             stmt.setString(1, sessionId);
             var rs = stmt.executeQuery();
             return rs.next();
@@ -235,7 +242,7 @@ public class TurnLeaseStore implements SessionTurnGate {
     /** 清理已过期租约（崩溃兜底；正常路径由 TTL + release 覆盖） */
     public void cleanupExpired() {
         try (var conn = dataSource.getConnection();
-             var stmt = conn.prepareStatement("DELETE FROM turn_lease WHERE expires_at < NOW(3)")) {
+             var stmt = conn.prepareStatement("DELETE FROM " + tableNames.turnLease() + " WHERE expires_at < NOW(3)")) {
             var n = stmt.executeUpdate();
             if (n > 0) {
                 log.info("TurnLeaseStore: cleaned {} expired lease(s)", n);

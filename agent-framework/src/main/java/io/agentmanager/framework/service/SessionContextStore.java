@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 public class SessionContextStore {
 
@@ -20,69 +21,61 @@ public class SessionContextStore {
     static final int ORPHAN_BATCH_SIZE = 1000;
     static final int ORPHAN_MAX_BATCHES = 20;
 
-    private static final String CLAIM_SESSION_SQL = """
-        INSERT INTO session_user (session_id, user_id, created_at, updated_at)
-        VALUES (?, ?, NOW(3), NOW(3))
-        ON DUPLICATE KEY UPDATE updated_at = NOW(3)
-        """;
-
-    private static final String EXISTS_AS_USER_ID_SQL = """
-        SELECT 1 FROM session_user WHERE user_id = ? LIMIT 1
-        """;
-
-    private static final String LOCK_OWNER_SQL = """
-        SELECT user_id FROM session_user WHERE session_id = ? FOR UPDATE
-        """;
-
-    private static final String FIND_OWNER_SQL = """
-        SELECT user_id FROM session_user WHERE session_id = ?
-        """;
-
-    private static final String TAKE_OWNERSHIP_SQL = """
-        UPDATE session_user SET user_id = ? WHERE session_id = ?
-        """;
-
-    private static final String LOCK_ENTRIES_SQL = """
-        SELECT context_key, content_chars, title FROM session_context WHERE session_id = ? FOR UPDATE
-        """;
-
-    private static final String WRITE_SQL = """
-        INSERT INTO session_context (session_id, context_key, title, content, content_chars, user_id)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE title = VALUES(title), content = VALUES(content),
-            content_chars = VALUES(content_chars), user_id = VALUES(user_id)
-        """;
-
-    private static final String FIND_SQL = """
-        SELECT context_key, title, content, content_chars, created_at, updated_at
-        FROM session_context WHERE session_id = ? ORDER BY id
-        """;
-
-    private static final String DELETE_BY_KEY_SQL = """
-        DELETE FROM session_context WHERE session_id = ? AND context_key = ?
-        """;
-
-    private static final String DELETE_BY_SESSION_SQL = """
-        DELETE FROM session_context WHERE session_id = ?
-        """;
-
-    private static final String FIND_ORPHAN_IDS_SQL = """
-        SELECT c.id FROM session_context c
-        LEFT JOIN session_user u ON u.session_id = c.session_id
-        WHERE u.session_id IS NULL
-        ORDER BY c.id
-        LIMIT ?
-        """;
+    private final String claimSessionSql;
+    private final String existsAsUserIdSql;
+    private final String lockOwnerSql;
+    private final String findOwnerSql;
+    private final String takeOwnershipSql;
+    private final String lockEntriesSql;
+    private final String writeSql;
+    private final String findSql;
+    private final String deleteByKeySql;
+    private final String deleteBySessionSql;
+    private final String findOrphanIdsSql;
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
     private final int maxTotalChars;
 
     public SessionContextStore(DataSource dataSource, int maxTotalChars) {
+        this(dataSource, maxTotalChars, DbTableNames.unprefixed());
+    }
+
+    public SessionContextStore(DataSource dataSource, int maxTotalChars, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         if (maxTotalChars <= 0) {
             throw new IllegalArgumentException("maxTotalChars must be positive");
         }
         this.dataSource = dataSource;
         this.maxTotalChars = maxTotalChars;
+        var su = this.tableNames.sessionUser();
+        var sc = this.tableNames.sessionContext();
+        this.claimSessionSql = """
+            INSERT INTO __SU__ (session_id, user_id, created_at, updated_at)
+            VALUES (?, ?, NOW(3), NOW(3))
+            ON DUPLICATE KEY UPDATE updated_at = NOW(3)
+            """.replace("__SU__", su);
+        this.existsAsUserIdSql = "SELECT 1 FROM " + su + " WHERE user_id = ? LIMIT 1";
+        this.lockOwnerSql = "SELECT user_id FROM " + su + " WHERE session_id = ? FOR UPDATE";
+        this.findOwnerSql = "SELECT user_id FROM " + su + " WHERE session_id = ?";
+        this.takeOwnershipSql = "UPDATE " + su + " SET user_id = ? WHERE session_id = ?";
+        this.lockEntriesSql = "SELECT context_key, content_chars, title FROM " + sc + " WHERE session_id = ? FOR UPDATE";
+        this.writeSql = """
+            INSERT INTO __SC__ (session_id, context_key, title, content, content_chars, user_id)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE title = VALUES(title), content = VALUES(content),
+                content_chars = VALUES(content_chars), user_id = VALUES(user_id)
+            """.replace("__SC__", sc);
+        this.findSql = "SELECT context_key, title, content, content_chars, created_at, updated_at FROM " + sc + " WHERE session_id = ? ORDER BY id";
+        this.deleteByKeySql = "DELETE FROM " + sc + " WHERE session_id = ? AND context_key = ?";
+        this.deleteBySessionSql = "DELETE FROM " + sc + " WHERE session_id = ?";
+        this.findOrphanIdsSql = """
+            SELECT c.id FROM __SC__ c
+            LEFT JOIN __SU__ u ON u.session_id = c.session_id
+            WHERE u.session_id IS NULL
+            ORDER BY c.id
+            LIMIT ?
+            """.replace("__SC__", sc).replace("__SU__", su);
     }
 
     public record Entry(String key, String title, String content, int contentChars,
@@ -148,7 +141,7 @@ public class SessionContextStore {
                 conn.rollback();
                 return new UpsertOutcome.NotOwned();
             }
-            try (var claim = conn.prepareStatement(CLAIM_SESSION_SQL)) {
+            try (var claim = conn.prepareStatement(claimSessionSql)) {
                 claim.setString(1, sessionId);
                 claim.setString(2, requester);
                 claim.executeUpdate();
@@ -159,7 +152,7 @@ public class SessionContextStore {
                 return new UpsertOutcome.NotOwned();
             }
             if (SessionUserStore.PLACEHOLDER_USER.equals(owner)) {
-                try (var take = conn.prepareStatement(TAKE_OWNERSHIP_SQL)) {
+                try (var take = conn.prepareStatement(takeOwnershipSql)) {
                     take.setString(1, requester);
                     take.setString(2, sessionId);
                     take.executeUpdate();
@@ -182,7 +175,7 @@ public class SessionContextStore {
                 conn.rollback();
                 return new UpsertOutcome.BudgetExceeded(content.length(), totalRenderedChars, maxTotalChars);
             }
-            try (var write = conn.prepareStatement(WRITE_SQL)) {
+            try (var write = conn.prepareStatement(writeSql)) {
                 write.setString(1, sessionId);
                 write.setString(2, key);
                 write.setString(3, effectiveTitle);
@@ -215,7 +208,7 @@ public class SessionContextStore {
                 return new RemoveOutcome.NotOwned();
             }
             int rows;
-            try (var del = conn.prepareStatement(DELETE_BY_KEY_SQL)) {
+            try (var del = conn.prepareStatement(deleteByKeySql)) {
                 del.setString(1, sessionId);
                 del.setString(2, key);
                 rows = del.executeUpdate();
@@ -237,7 +230,7 @@ public class SessionContextStore {
 
     public String ownerOf(String sessionId) {
         try (var conn = dataSource.getConnection();
-             var query = conn.prepareStatement(FIND_OWNER_SQL)) {
+             var query = conn.prepareStatement(findOwnerSql)) {
             query.setString(1, sessionId);
             try (var rows = query.executeQuery()) {
                 return rows.next() ? rows.getString(1) : null;
@@ -249,7 +242,7 @@ public class SessionContextStore {
 
     public List<Entry> findBySession(String sessionId) {
         try (var conn = dataSource.getConnection();
-             var query = conn.prepareStatement(FIND_SQL)) {
+             var query = conn.prepareStatement(findSql)) {
             query.setString(1, sessionId);
             try (var rows = query.executeQuery()) {
                 var entries = new ArrayList<Entry>();
@@ -267,7 +260,7 @@ public class SessionContextStore {
 
     public int deleteBySession(String sessionId) {
         try (var conn = dataSource.getConnection();
-             var del = conn.prepareStatement(DELETE_BY_SESSION_SQL)) {
+             var del = conn.prepareStatement(deleteBySessionSql)) {
             del.setString(1, sessionId);
             return del.executeUpdate();
         } catch (SQLException e) {
@@ -280,7 +273,7 @@ public class SessionContextStore {
         try (var conn = dataSource.getConnection()) {
             for (int batch = 0; batch < ORPHAN_MAX_BATCHES; batch++) {
                 var ids = new ArrayList<Long>();
-                try (var query = conn.prepareStatement(FIND_ORPHAN_IDS_SQL)) {
+                try (var query = conn.prepareStatement(findOrphanIdsSql)) {
                     query.setInt(1, ORPHAN_BATCH_SIZE);
                     try (var rows = query.executeQuery()) {
                         while (rows.next()) {
@@ -292,7 +285,7 @@ public class SessionContextStore {
                     return removed;
                 }
                 var placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-                try (var del = conn.prepareStatement("DELETE FROM session_context WHERE id IN (" + placeholders + ")")) {
+                try (var del = conn.prepareStatement("DELETE FROM " + tableNames.sessionContext() + " WHERE id IN (" + placeholders + ")")) {
                     for (int i = 0; i < ids.size(); i++) {
                         del.setLong(i + 1, ids.get(i));
                     }
@@ -340,11 +333,11 @@ public class SessionContextStore {
         }
     }
 
-    private static boolean existsAsUserId(Connection conn, String userId) throws SQLException {
+    private boolean existsAsUserId(Connection conn, String userId) throws SQLException {
         if (userId == null || userId.isBlank() || SessionUserStore.PLACEHOLDER_USER.equals(userId)) {
             return false;
         }
-        try (var query = conn.prepareStatement(EXISTS_AS_USER_ID_SQL)) {
+        try (var query = conn.prepareStatement(existsAsUserIdSql)) {
             query.setString(1, userId);
             try (var rows = query.executeQuery()) {
                 return rows.next();
@@ -352,8 +345,8 @@ public class SessionContextStore {
         }
     }
 
-    private static String lockOwner(Connection conn, String sessionId) throws SQLException {
-        try (var lock = conn.prepareStatement(LOCK_OWNER_SQL)) {
+    private String lockOwner(Connection conn, String sessionId) throws SQLException {
+        try (var lock = conn.prepareStatement(lockOwnerSql)) {
             lock.setString(1, sessionId);
             try (var rows = lock.executeQuery()) {
                 return rows.next() ? rows.getString(1) : null;
@@ -361,12 +354,12 @@ public class SessionContextStore {
         }
     }
 
-    private static LockedEntries lockEntries(Connection conn, String sessionId, String key) throws SQLException {
+    private LockedEntries lockEntries(Connection conn, String sessionId, String key) throws SQLException {
         int otherChars = 0;
         int otherRenderedChars = 0;
         int otherCount = 0;
         boolean keyExists = false;
-        try (var lock = conn.prepareStatement(LOCK_ENTRIES_SQL)) {
+        try (var lock = conn.prepareStatement(lockEntriesSql)) {
             lock.setString(1, sessionId);
             try (var rows = lock.executeQuery()) {
                 while (rows.next()) {

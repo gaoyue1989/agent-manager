@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,8 +56,15 @@ public class SessionMessageStore {
                               String traceId, String msgJson, Timestamp createdAt) {}
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
 
     public SessionMessageStore(DataSource dataSource) {
+        this(dataSource, DbTableNames.unprefixed());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public SessionMessageStore(DataSource dataSource, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
     }
 
@@ -108,7 +116,7 @@ public class SessionMessageStore {
                 return;
             }
             var placeholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
-            var selectSql = "SELECT msg_id, msg_data FROM session_message WHERE session_id = ? AND msg_id IN ("
+            var selectSql = "SELECT msg_id, msg_data FROM " + tableNames.sessionMessage() + " WHERE session_id = ? AND msg_id IN ("
                 + placeholders + ")";
             try (var conn = dataSource.getConnection();
                  var ps = conn.prepareStatement(selectSql)) {
@@ -126,7 +134,7 @@ public class SessionMessageStore {
             // 2. 合并 + 3. 批量 upsert（trace_id 一次取当前 span，整批同轮）
             var traceId = currentTraceId();
             var upsertSql = """
-                INSERT INTO session_message
+                INSERT INTO __TBL_session_message__
                   (session_id, msg_id, kind, role, reply_id, trace_id, msg_data, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
                 ON DUPLICATE KEY UPDATE
@@ -136,7 +144,7 @@ public class SessionMessageStore {
                   trace_id = IF(trace_id IS NULL OR trace_id = '', VALUES(trace_id), trace_id),
                   msg_data = VALUES(msg_data),
                   updated_at = NOW(3)
-                """;
+                """.replace("__TBL_session_message__", tableNames.sessionMessage());
             try (var conn = dataSource.getConnection();
                  var ps = conn.prepareStatement(upsertSql)) {
                 int batch = 0;
@@ -211,7 +219,7 @@ public class SessionMessageStore {
         if (sessionId == null || sessionId.isBlank()) {
             return result;
         }
-        var sql = "SELECT id, msg_id, kind, role, reply_id, trace_id, msg_data, created_at FROM session_message "
+        var sql = "SELECT id, msg_id, kind, role, reply_id, trace_id, msg_data, created_at FROM " + tableNames.sessionMessage() + " "
             + "WHERE (session_id = ? "
             +   "OR session_id LIKE CONCAT(?, ':%') ESCAPE '!' "
             +   "OR session_id LIKE CONCAT(?, '!_!_%') ESCAPE '!' "
@@ -260,7 +268,7 @@ public class SessionMessageStore {
         if (sessionId == null || sessionId.isBlank()) {
             return ids;
         }
-        var sql = "SELECT DISTINCT msg_id FROM session_message "
+        var sql = "SELECT DISTINCT msg_id FROM " + tableNames.sessionMessage() + " "
             + "WHERE session_id = ? "
             +   "OR session_id LIKE CONCAT(?, ':%') ESCAPE '!' "
             +   "OR session_id LIKE CONCAT(?, '!_!_%') ESCAPE '!' "
@@ -289,7 +297,7 @@ public class SessionMessageStore {
         if (sessionId == null || sessionId.isBlank()) {
             return 0;
         }
-        var sql = "DELETE FROM session_message "
+        var sql = "DELETE FROM " + tableNames.sessionMessage() + " "
             + "WHERE session_id = ? "
             +   "OR session_id LIKE CONCAT(?, ':%') ESCAPE '!' "
             +   "OR session_id LIKE CONCAT(?, '!_!_%') ESCAPE '!' "
@@ -312,7 +320,7 @@ public class SessionMessageStore {
     /** 保留期清理：删除 updated_at 早于 cutoff 的归档（与 agent_state 7 天保留语义一致） */
     public int deleteBefore(Instant cutoff) {
         try (var conn = dataSource.getConnection();
-             var ps = conn.prepareStatement("DELETE FROM session_message WHERE updated_at < ?")) {
+             var ps = conn.prepareStatement("DELETE FROM " + tableNames.sessionMessage() + " WHERE updated_at < ?")) {
             ps.setTimestamp(1, Timestamp.from(cutoff));
             return ps.executeUpdate();
         } catch (Exception e) {

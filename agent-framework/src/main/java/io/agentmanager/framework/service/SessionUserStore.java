@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,8 +36,15 @@ public class SessionUserStore {
     private static final java.util.Set<String> UPDATABLE_COLUMNS = java.util.Set.of("model", "remark");
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
 
     public SessionUserStore(DataSource dataSource) {
+        this(dataSource, DbTableNames.unprefixed());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public SessionUserStore(DataSource dataSource, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
     }
 
@@ -49,10 +57,10 @@ public class SessionUserStore {
     public void upsert(String sessionId, String userId) {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement("""
-                INSERT INTO session_user (session_id, user_id, created_at, updated_at)
+                INSERT INTO __TBL_session_user__ (session_id, user_id, created_at, updated_at)
                 VALUES (?, ?, NOW(3), NOW(3))
                 ON DUPLICATE KEY UPDATE user_id = VALUES(user_id), updated_at = NOW(3)
-                """)) {
+                """.replace("__TBL_session_user__", tableNames.sessionUser()))) {
             ps.setString(1, sessionId);
             ps.setString(2, userId);
             ps.executeUpdate();
@@ -71,7 +79,7 @@ public class SessionUserStore {
         var result = new ArrayList<String>();
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "SELECT session_id FROM session_user WHERE user_id = ? ORDER BY updated_at DESC")) {
+                 "SELECT session_id FROM " + tableNames.sessionUser() + " WHERE user_id = ? ORDER BY updated_at DESC")) {
             ps.setString(1, userId);
             var rs = ps.executeQuery();
             while (rs.next()) {
@@ -115,7 +123,7 @@ public class SessionUserStore {
     public String findUserIdBySession(String sessionId) {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "SELECT user_id FROM session_user WHERE session_id = ?")) {
+                 "SELECT user_id FROM " + tableNames.sessionUser() + " WHERE session_id = ?")) {
             ps.setString(1, sessionId);
             var rs = ps.executeQuery();
             if (rs.next()) {
@@ -177,7 +185,7 @@ public class SessionUserStore {
         }
         try (var conn = dataSource.getConnection()) {
             try (var ps = conn.prepareStatement(
-                    "UPDATE session_user SET " + column + " = ?, updated_at = NOW(3) WHERE session_id = ?")) {
+                    "UPDATE " + tableNames.sessionUser() + " SET " + column + " = ?, updated_at = NOW(3) WHERE session_id = ?")) {
                 ps.setString(1, value);
                 ps.setString(2, sessionId);
                 if (ps.executeUpdate() > 0) {
@@ -186,7 +194,7 @@ public class SessionUserStore {
             }
             // 补建行：ON DUPLICATE KEY 兜住并发插入竞态（此时以已存在行为准，仅补列值）
             try (var ps = conn.prepareStatement(
-                    "INSERT INTO session_user (session_id, user_id, " + column + ", created_at, updated_at) "
+                    "INSERT INTO " + tableNames.sessionUser() + " (session_id, user_id, " + column + ", created_at, updated_at) "
                         + "VALUES (?, '" + PLACEHOLDER_USER + "', ?, NOW(3), NOW(3)) "
                         + "ON DUPLICATE KEY UPDATE " + column + " = VALUES(" + column + "), updated_at = NOW(3)")) {
                 ps.setString(1, sessionId);
@@ -205,7 +213,7 @@ public class SessionUserStore {
         }
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "SELECT " + column + " FROM session_user WHERE session_id = ?")) {
+                 "SELECT " + column + " FROM " + tableNames.sessionUser() + " WHERE session_id = ?")) {
             ps.setString(1, sessionId);
             var rs = ps.executeQuery();
             if (rs.next()) {
@@ -226,7 +234,7 @@ public class SessionUserStore {
      */
     public int deleteBefore(Instant cutoff) {        try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "DELETE FROM session_user WHERE updated_at < ?")) {
+                 "DELETE FROM " + tableNames.sessionUser() + " WHERE updated_at < ?")) {
             ps.setTimestamp(1, Timestamp.from(cutoff));
             var n = ps.executeUpdate();
             if (n > 0) {
@@ -244,7 +252,7 @@ public class SessionUserStore {
             return false;
         }
         try (var conn = dataSource.getConnection();
-             var ps = conn.prepareStatement("SELECT 1 FROM session_user WHERE user_id = ? LIMIT 1")) {
+             var ps = conn.prepareStatement("SELECT 1 FROM " + tableNames.sessionUser() + " WHERE user_id = ? LIMIT 1")) {
             ps.setString(1, userId);
             try (var rs = ps.executeQuery()) {
                 return rs.next();

@@ -2,6 +2,7 @@ package io.agentmanager.framework.service;
 
 import java.time.Duration;
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,8 +42,15 @@ public class TurnIntentStore {
     public record Intent(String replyId, boolean failed, String error) {}
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
 
     public TurnIntentStore(DataSource dataSource) {
+        this(dataSource, DbTableNames.unprefixed());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public TurnIntentStore(DataSource dataSource, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
     }
 
@@ -57,7 +65,7 @@ public class TurnIntentStore {
         }
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement("""
-                 INSERT INTO turn_intent
+                 INSERT INTO __TBL_turn_intent__
                      (session_id, reply_id, state, error_text, created_at, expires_at)
                  VALUES (?, ?, 'QUEUED', NULL, NOW(3), DATE_ADD(NOW(3), INTERVAL ? SECOND))
                  ON DUPLICATE KEY UPDATE
@@ -66,7 +74,7 @@ public class TurnIntentStore {
                      error_text = NULL,
                      created_at = VALUES(created_at),
                      expires_at = VALUES(expires_at)
-                 """)) {
+                 """.replace("__TBL_turn_intent__", tableNames.turnIntent()))) {
             ps.setString(1, sessionId);
             ps.setString(2, replyId);
             ps.setInt(3, (int) Math.max(1, ttl.toSeconds()));
@@ -91,14 +99,14 @@ public class TurnIntentStore {
         }
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement("""
-                 INSERT INTO turn_intent
+                 INSERT INTO __TBL_turn_intent__
                      (session_id, reply_id, state, error_text, created_at, expires_at)
                  VALUES (?, ?, 'FAILED', ?, NOW(3), DATE_ADD(NOW(3), INTERVAL ? SECOND))
                  ON DUPLICATE KEY UPDATE
                      state = IF(reply_id = VALUES(reply_id), 'FAILED', state),
                      error_text = IF(reply_id = VALUES(reply_id), VALUES(error_text), error_text),
                      expires_at = IF(reply_id = VALUES(reply_id), VALUES(expires_at), expires_at)
-                 """)) {
+                 """.replace("__TBL_turn_intent__", tableNames.turnIntent()))) {
             ps.setString(1, sessionId);
             ps.setString(2, replyId);
             ps.setString(3, truncate(error));
@@ -117,7 +125,7 @@ public class TurnIntentStore {
         }
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "DELETE FROM turn_intent WHERE session_id = ? AND reply_id = ?")) {
+                 "DELETE FROM " + tableNames.turnIntent() + " WHERE session_id = ? AND reply_id = ?")) {
             ps.setString(1, sessionId);
             ps.setString(2, replyId);
             ps.executeUpdate();
@@ -136,9 +144,9 @@ public class TurnIntentStore {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement("""
                  SELECT reply_id, state, error_text
-                   FROM turn_intent
+                   FROM __TBL_turn_intent__
                   WHERE session_id = ? AND expires_at > NOW(3)
-                 """)) {
+                 """.replace("__TBL_turn_intent__", tableNames.turnIntent()))) {
             ps.setString(1, sessionId);
             try (var rs = ps.executeQuery()) {
                 if (!rs.next()) {
@@ -157,7 +165,7 @@ public class TurnIntentStore {
     /** 清理过期行（每日兜底；读路径已按 expires_at 过滤）。 */
     public int deleteExpired() {
         try (var conn = dataSource.getConnection();
-             var ps = conn.prepareStatement("DELETE FROM turn_intent WHERE expires_at < NOW(3)")) {
+             var ps = conn.prepareStatement("DELETE FROM " + tableNames.turnIntent() + " WHERE expires_at < NOW(3)")) {
             return ps.executeUpdate();
         } catch (Exception e) {
             log.warn("TurnIntentStore: deleteExpired failed: {}", e.getMessage());

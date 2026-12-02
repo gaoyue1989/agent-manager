@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Optional;
 
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,8 +53,14 @@ public class SandboxBindingStore {
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
 
     public SandboxBindingStore(DataSource dataSource) {
+        this(dataSource, DbTableNames.unprefixed());
+    }
+
+    public SandboxBindingStore(DataSource dataSource, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
     }
 
@@ -82,7 +89,7 @@ public class SandboxBindingStore {
     /** 按会话查绑定行（排除 PENDING 行——PENDING 是本会话在途占位，不构成可复用沙箱，§4.2 ①） */
     public Optional<BindingRow> findBySessionId(String sessionId) {
         String sql = "SELECT id, user_key, session_id, sandbox_id, expires_at, updated_at "
-            + "FROM sandbox_binding WHERE session_id = ? AND sandbox_id NOT LIKE 'pending:%' LIMIT 1";
+            + "FROM " + tableNames.sandboxBinding() + " WHERE session_id = ? AND sandbox_id NOT LIKE 'pending:%' LIMIT 1";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, sessionId);
@@ -102,7 +109,7 @@ public class SandboxBindingStore {
      * 会话键与用户身份共用字符串空间，仅靠 session_id 无法区分受害者的 USER(userId) 槽位。
      */
     public boolean ownedByUserKey(String sandboxId, String userKey) {
-        String sql = "SELECT 1 FROM sandbox_binding WHERE sandbox_id = ? AND user_key = ? "
+        String sql = "SELECT 1 FROM " + tableNames.sandboxBinding() + " WHERE sandbox_id = ? AND user_key = ? "
             + "AND sandbox_id NOT LIKE 'pending:%' LIMIT 1";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -123,7 +130,7 @@ public class SandboxBindingStore {
      * affected=0 → 绑定已被他副本改绑或懒剔除，调用方放弃复用视同 miss。
      */
     public boolean touchOnReuse(long id, String sessionId) {
-        String sql = "UPDATE sandbox_binding SET updated_at = NOW(3) "
+        String sql = "UPDATE " + tableNames.sandboxBinding() + " SET updated_at = NOW(3) "
             + "WHERE id = ? AND session_id = ? AND sandbox_id NOT LIKE 'pending:%'";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -166,15 +173,15 @@ public class SandboxBindingStore {
             try {
                 // 锚行兜底存在（首见用户）；INSERT IGNORE 对已存在行幂等
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "INSERT IGNORE INTO sandbox_user (user_key) VALUES (?)")) {
+                        "INSERT IGNORE INTO " + tableNames.sandboxUser() + " (user_key) VALUES (?)")) {
                     ps.setString(1, userKey);
                     ps.executeUpdate();
                 }
                 // 占额 CAS：quota<=0 不判满（仅记账），否则带上限条件
                 int affected;
                 String casSql = quota <= 0
-                    ? "UPDATE sandbox_user SET binding_count = binding_count + 1 WHERE user_key = ?"
-                    : "UPDATE sandbox_user SET binding_count = binding_count + 1 "
+                    ? "UPDATE " + tableNames.sandboxUser() + " SET binding_count = binding_count + 1 WHERE user_key = ?"
+                    : "UPDATE " + tableNames.sandboxUser() + " SET binding_count = binding_count + 1 "
                         + "WHERE user_key = ? AND binding_count < ?";
                 try (PreparedStatement ps = conn.prepareStatement(casSql)) {
                     ps.setString(1, userKey);
@@ -189,7 +196,7 @@ public class SandboxBindingStore {
                 }
                 // PENDING 占位：expires_at 固定 NOW()+10min（终审 R2：显式带上，豁免 ⑤a 过期行删除）
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "INSERT INTO sandbox_binding (user_key, session_id, sandbox_id, expires_at) "
+                        "INSERT INTO " + tableNames.sandboxBinding() + " (user_key, session_id, sandbox_id, expires_at) "
                             + "VALUES (?, ?, ?, DATE_ADD(NOW(3), INTERVAL "
                             + PENDING_EXPIRES_WINDOW_MINUTES + " MINUTE))")) {
                     ps.setString(1, userKey);
@@ -220,7 +227,7 @@ public class SandboxBindingStore {
      * 计数不动（删方已递减），孤儿沙箱靠服务端 TTL GC，不重复递减破坏不变量。
      */
     public boolean promotePending(String pendingSandboxId, String realSandboxId, String serverExpiresAt) {
-        String sql = "UPDATE sandbox_binding SET sandbox_id = ?, expires_at = ?, updated_at = NOW(3) "
+        String sql = "UPDATE " + tableNames.sandboxBinding() + " SET sandbox_id = ?, expires_at = ?, updated_at = NOW(3) "
             + "WHERE sandbox_id = ? AND sandbox_id LIKE 'pending:%'";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -294,7 +301,7 @@ public class SandboxBindingStore {
             try {
                 int count;
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "SELECT binding_count FROM sandbox_user WHERE user_key = ? FOR UPDATE")) {
+                        "SELECT binding_count FROM " + tableNames.sandboxUser() + " WHERE user_key = ? FOR UPDATE")) {
                     ps.setString(1, userKey);
                     try (ResultSet rs = ps.executeQuery()) {
                         if (!rs.next()) {
@@ -304,15 +311,15 @@ public class SandboxBindingStore {
                     }
                 }
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "UPDATE sandbox_user SET binding_count = "
-                            + "(SELECT COUNT(*) FROM sandbox_binding WHERE user_key = ? AND expires_at >= NOW(3)) "
+                        "UPDATE " + tableNames.sandboxUser() + " SET binding_count = "
+                            + "(SELECT COUNT(*) FROM " + tableNames.sandboxBinding() + " WHERE user_key = ? AND expires_at >= NOW(3)) "
                             + "WHERE user_key = ?")) {
                     ps.setString(1, userKey);
                     ps.setString(2, userKey);
                     ps.executeUpdate();
                 }
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "SELECT binding_count FROM sandbox_user WHERE user_key = ?")) {
+                        "SELECT binding_count FROM " + tableNames.sandboxUser() + " WHERE user_key = ?")) {
                     ps.setString(1, userKey);
                     try (ResultSet rs = ps.executeQuery()) {
                         count = rs.next() ? rs.getInt(1) : 0;
@@ -338,7 +345,7 @@ public class SandboxBindingStore {
     public List<BindingRow> listLive(String userKey, int graceSeconds) {
         String sql = "SELECT id, user_key, session_id, sandbox_id, expires_at, updated_at, "
             + "(updated_at >= DATE_SUB(NOW(3), INTERVAL ? SECOND)) AS fresh "
-            + "FROM sandbox_binding WHERE user_key = ? AND expires_at >= NOW(3) "
+            + "FROM " + tableNames.sandboxBinding() + " WHERE user_key = ? AND expires_at >= NOW(3) "
             + "AND sandbox_id NOT LIKE 'pending:%' ORDER BY expires_at ASC";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -361,7 +368,7 @@ public class SandboxBindingStore {
      * P3 占位写一旦先提交，updated_at 已变 → affected=0（终审 d2 互斥证明）。
      */
     public boolean rebind(long id, String fromSessionId, String toSessionId, String expectedUpdatedAt) {
-        String sql = "UPDATE sandbox_binding SET session_id = ?, updated_at = NOW(3) "
+        String sql = "UPDATE " + tableNames.sandboxBinding() + " SET session_id = ?, updated_at = NOW(3) "
             + "WHERE id = ? AND session_id = ? AND updated_at = ?";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -392,7 +399,7 @@ public class SandboxBindingStore {
             return false;
         }
         String placeholders = String.join(",", java.util.Collections.nCopies(executorSessionIds.size(), "?"));
-        String sql = "UPDATE sandbox_binding SET updated_at = NOW(3) "
+        String sql = "UPDATE " + tableNames.sandboxBinding() + " SET updated_at = NOW(3) "
             + "WHERE sandbox_id = ? AND session_id IN (" + placeholders + ") "
             + "AND sandbox_id NOT LIKE 'pending:%'";
         try (Connection conn = dataSource.getConnection();
@@ -409,7 +416,7 @@ public class SandboxBindingStore {
 
     /** T2/T3 终刷：renew 响应的服务端绝对 expiresAt 回填（fresh 同步刷新，busy 判定第二事实源） */
     public boolean touchExpiresAt(String sandboxId, String serverExpiresAt) {
-        String sql = "UPDATE sandbox_binding SET expires_at = ?, updated_at = NOW(3) "
+        String sql = "UPDATE " + tableNames.sandboxBinding() + " SET expires_at = ?, updated_at = NOW(3) "
             + "WHERE sandbox_id = ? AND sandbox_id NOT LIKE 'pending:%'";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -427,7 +434,7 @@ public class SandboxBindingStore {
      * 与「多副本协调只靠共享存储」纪律对齐。
      */
     public void heartbeat(String sandboxId) {
-        String sql = "UPDATE sandbox_binding SET updated_at = NOW(3) "
+        String sql = "UPDATE " + tableNames.sandboxBinding() + " SET updated_at = NOW(3) "
             + "WHERE sandbox_id = ? AND sandbox_id NOT LIKE 'pending:%'";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -442,8 +449,8 @@ public class SandboxBindingStore {
     public List<BindingRow> listAll(int graceSeconds, int limit) {
         String sql = "SELECT b.id, b.user_key, b.session_id, b.sandbox_id, b.expires_at, b.updated_at, "
             + "(b.updated_at >= DATE_SUB(NOW(3), INTERVAL ? SECOND) OR t.session_id IS NOT NULL) AS fresh "
-            + "FROM sandbox_binding b "
-            + "LEFT JOIN turn_lease t ON t.session_id = b.session_id AND t.expires_at > NOW(3) "
+            + "FROM " + tableNames.sandboxBinding() + " b "
+            + "LEFT JOIN " + tableNames.turnLease() + " t ON t.session_id = b.session_id AND t.expires_at > NOW(3) "
             + "ORDER BY b.updated_at DESC LIMIT " + Math.max(1, limit);
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -475,7 +482,7 @@ public class SandboxBindingStore {
             List<String> affectedUsers = new ArrayList<>();
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement ps = conn.prepareStatement(
-                     "SELECT DISTINCT user_key FROM sandbox_binding WHERE expires_at < ?")) {
+                     "SELECT DISTINCT user_key FROM " + tableNames.sandboxBinding() + " WHERE expires_at < ?")) {
                 ps.setString(1, cutoffStr);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
@@ -500,7 +507,7 @@ public class SandboxBindingStore {
             try {
                 int deleted;
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "SELECT binding_count FROM sandbox_user WHERE user_key = ? FOR UPDATE")) {
+                        "SELECT binding_count FROM " + tableNames.sandboxUser() + " WHERE user_key = ? FOR UPDATE")) {
                     ps.setString(1, userKey);
                     try (ResultSet rs = ps.executeQuery()) {
                         if (!rs.next()) {
@@ -510,14 +517,14 @@ public class SandboxBindingStore {
                     }
                 }
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "DELETE FROM sandbox_binding WHERE user_key = ? AND expires_at < ?")) {
+                        "DELETE FROM " + tableNames.sandboxBinding() + " WHERE user_key = ? AND expires_at < ?")) {
                     ps.setString(1, userKey);
                     ps.setString(2, cutoffStr);
                     deleted = ps.executeUpdate();
                 }
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "UPDATE sandbox_user SET binding_count = "
-                            + "(SELECT COUNT(*) FROM sandbox_binding WHERE user_key = ?) WHERE user_key = ?")) {
+                        "UPDATE " + tableNames.sandboxUser() + " SET binding_count = "
+                            + "(SELECT COUNT(*) FROM " + tableNames.sandboxBinding() + " WHERE user_key = ?) WHERE user_key = ?")) {
                     ps.setString(1, userKey);
                     ps.setString(2, userKey);
                     ps.executeUpdate();
@@ -536,8 +543,8 @@ public class SandboxBindingStore {
     /** 锚表防膨胀：清理后已无绑定行且 updated_at 超保留窗口的 sandbox_user 行删除 */
     public int cleanupEmptyAnchors(Instant cutoff) {
         String cutoffStr = SQL_DT.format(LocalDateTime.ofInstant(cutoff, java.time.ZoneOffset.UTC));
-        String sql = "DELETE FROM sandbox_user WHERE updated_at < ? "
-            + "AND NOT EXISTS (SELECT 1 FROM sandbox_binding b WHERE b.user_key = sandbox_user.user_key)";
+        String sql = "DELETE FROM " + tableNames.sandboxUser() + " WHERE updated_at < ? "
+            + "AND NOT EXISTS (SELECT 1 FROM " + tableNames.sandboxBinding() + " b WHERE b.user_key = " + tableNames.sandboxUser() + ".user_key)";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, cutoffStr);
@@ -555,7 +562,7 @@ public class SandboxBindingStore {
             List<Long> ids = new ArrayList<>();
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement ps = conn.prepareStatement(
-                     "SELECT id FROM sandbox_binding WHERE " + selectCond)) {
+                     "SELECT id FROM " + tableNames.sandboxBinding() + " WHERE " + selectCond)) {
                 ps.setString(1, userKey);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
@@ -589,7 +596,7 @@ public class SandboxBindingStore {
             try {
                 String userKey;
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "SELECT user_key FROM sandbox_binding WHERE " + whereCond)) {
+                        "SELECT user_key FROM " + tableNames.sandboxBinding() + " WHERE " + whereCond)) {
                     binder.accept(ps);
                     try (ResultSet rs = ps.executeQuery()) {
                         userKey = rs.next() ? rs.getString(1) : null;
@@ -600,14 +607,14 @@ public class SandboxBindingStore {
                     return null;
                 }
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "SELECT binding_count FROM sandbox_user WHERE user_key = ? FOR UPDATE")) {
+                        "SELECT binding_count FROM " + tableNames.sandboxUser() + " WHERE user_key = ? FOR UPDATE")) {
                     ps.setString(1, userKey);
                     try (ResultSet rs = ps.executeQuery()) {
                         rs.next();
                     }
                 }
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "DELETE FROM sandbox_binding WHERE " + whereCond)) {
+                        "DELETE FROM " + tableNames.sandboxBinding() + " WHERE " + whereCond)) {
                     binder.accept(ps);
                     if (ps.executeUpdate() == 0) {
                         conn.commit();
@@ -615,7 +622,7 @@ public class SandboxBindingStore {
                     }
                 }
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "UPDATE sandbox_user SET binding_count = binding_count - 1 "
+                        "UPDATE " + tableNames.sandboxUser() + " SET binding_count = binding_count - 1 "
                             + "WHERE user_key = ? AND binding_count > 0")) {
                     ps.setString(1, userKey);
                     ps.executeUpdate();

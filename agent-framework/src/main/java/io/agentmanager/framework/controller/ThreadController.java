@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,6 +63,16 @@ public class ThreadController {
             + "OR SUBSTRING_INDEX(a.session_id, ':', -1) = su.session_id ";
 
     private final DataSource dataSource;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DbTableNames tableNames;
+
+    private DbTableNames tableNames() {
+        return tableNames != null ? tableNames : DbTableNames.unprefixed();
+    }
+
+    public void setTableNames(DbTableNames tableNames) {
+        this.tableNames = tableNames;
+    }
     private final LLMLogger llmLogger;
     private final ConfirmContextStore confirmContextStore;
     private final SessionUserStore sessionUserStore;
@@ -177,7 +188,7 @@ public class ThreadController {
                 try (var ps = conn.prepareStatement(
                         "SELECT su.session_id, su.remark, su.model, "
                             + "GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) AS updated_at "
-                            + "FROM session_user su LEFT JOIN agent_state a "
+                            + "FROM " + tableNames().sessionUser() + " su LEFT JOIN " + tableNames().agentState() + " a "
                             + AGENT_STATE_JOIN
                             + "WHERE su.user_id = ? "
                             + "GROUP BY su.session_id, su.remark, su.model, su.updated_at, su.created_at "
@@ -205,7 +216,7 @@ public class ThreadController {
                      var rs = stmt.executeQuery(
                          "SELECT su.session_id, su.user_id, su.remark, su.model, "
                              + "GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) AS updated_at "
-                             + "FROM session_user su LEFT JOIN agent_state a "
+                             + "FROM " + tableNames().sessionUser() + " su LEFT JOIN " + tableNames().agentState() + " a "
                              + AGENT_STATE_JOIN
                              + "GROUP BY su.session_id, su.user_id, su.remark, su.model, su.updated_at, su.created_at "
                              + "ORDER BY GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) DESC")) {
@@ -340,7 +351,7 @@ public class ThreadController {
         // 历史消息 loadMessages/AgentStateReader 的多形态探测同理）
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "SELECT MAX(updated_at) AS updated_at FROM agent_state "
+                 "SELECT MAX(updated_at) AS updated_at FROM " + tableNames().agentState() + " "
                      + "WHERE SUBSTRING_INDEX(session_id, ':', 1) = ? "
                      + "OR SUBSTRING_INDEX(session_id, ':', -1) = ?")) {
             ps.setString(1, sessionId);
@@ -549,7 +560,7 @@ public class ThreadController {
         var files = new ArrayList<Map<String, Object>>();
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "SELECT id, file_name, mime_type, size, reply_id FROM file_asset "
+                 "SELECT id, file_name, mime_type, size, reply_id FROM " + tableNames().fileAsset() + " "
                      + "WHERE session_id = ? AND origin = 'generated' ORDER BY created_at")) {
             ps.setString(1, sessionId);
             try (var rs = ps.executeQuery()) {
@@ -608,10 +619,11 @@ public class ThreadController {
             throw new IllegalArgumentException("Table not in delete whitelist: " + table);
         }
         var needsSlotMatch = java.util.Set.of("agent_state", "agent_fs");
+        var physicalTable = tableNames().resolve(table);
         var sql = needsSlotMatch.contains(table)
-            ? "DELETE FROM " + table + " WHERE SUBSTRING_INDEX(session_id, ':', 1) = ? "
+            ? "DELETE FROM " + physicalTable + " WHERE SUBSTRING_INDEX(session_id, ':', 1) = ? "
                 + "OR SUBSTRING_INDEX(session_id, ':', -1) = ?"
-            : "DELETE FROM " + table + " WHERE session_id = ?";
+            : "DELETE FROM " + physicalTable + " WHERE session_id = ?";
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(sql)) {
             ps.setString(1, sessionId);
@@ -630,7 +642,7 @@ public class ThreadController {
         int count = 0;
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "SELECT id, storage_key FROM file_asset WHERE session_id = ? AND origin = 'generated'")) {
+                 "SELECT id, storage_key FROM " + tableNames().fileAsset() + " WHERE session_id = ? AND origin = 'generated'")) {
             ps.setString(1, sessionId);
             var rs = ps.executeQuery();
             var toDelete = new ArrayList<String[]>();
@@ -638,7 +650,7 @@ public class ThreadController {
                 toDelete.add(new String[]{rs.getString("id"), rs.getString("storage_key")});
             }
             for (var entry : toDelete) {
-                try (var del = conn.prepareStatement("DELETE FROM file_asset WHERE id = ?")) {
+                try (var del = conn.prepareStatement("DELETE FROM " + tableNames().fileAsset() + " WHERE id = ?")) {
                     del.setString(1, entry[0]);
                     del.executeUpdate();
                 }
@@ -741,7 +753,7 @@ public class ThreadController {
         var placeholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
-                 "SELECT id, file_name, mime_type, size FROM file_asset WHERE id IN (" + placeholders + ")")) {
+                 "SELECT id, file_name, mime_type, size FROM " + tableNames().fileAsset() + " WHERE id IN (" + placeholders + ")")) {
             int i = 1;
             for (var id : ids) {
                 ps.setString(i++, id);

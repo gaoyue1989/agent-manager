@@ -3,6 +3,7 @@ package io.agentmanager.framework.service;
 import java.sql.Timestamp;
 import java.util.Optional;
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,8 +39,15 @@ public class UiContextStore {
     public static final String METADATA_SESSION_KEY = "uiContextSessionId";
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
 
     public UiContextStore(DataSource dataSource) {
+        this(dataSource, DbTableNames.unprefixed());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public UiContextStore(DataSource dataSource, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
     }
 
@@ -74,13 +82,13 @@ public class UiContextStore {
         var structuredJson = structuredContent == null ? null : toJson(structuredContent);
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 INSERT INTO ui_context (session_id, content, structured_context, updated_at)
+                 INSERT INTO __TBL_ui_context__ (session_id, content, structured_context, updated_at)
                  VALUES (?, ?, ?, NOW(3))
                  ON DUPLICATE KEY UPDATE
                    content = VALUES(content),
                    structured_context = VALUES(structured_context),
                    updated_at = NOW(3)
-                 """)) {
+                 """.replace("__TBL_ui_context__", tableNames.uiContext()))) {
             stmt.setString(1, sessionId);
             stmt.setString(2, content == null || content.isBlank() ? null : content);
             stmt.setString(3, structuredJson);
@@ -96,7 +104,7 @@ public class UiContextStore {
         validateSessionId(sessionId);
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "SELECT content, structured_context, updated_at FROM ui_context WHERE session_id = ?")) {
+                 "SELECT content, structured_context, updated_at FROM " + tableNames.uiContext() + " WHERE session_id = ?")) {
             stmt.setString(1, sessionId);
             var rs = stmt.executeQuery();
             if (!rs.next()) {

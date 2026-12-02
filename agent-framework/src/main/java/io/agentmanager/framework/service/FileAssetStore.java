@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Optional;
 
 import javax.sql.DataSource;
+import io.agentmanager.framework.config.DbTableNames;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,8 +27,15 @@ public class FileAssetStore {
     private static final Logger log = LoggerFactory.getLogger(FileAssetStore.class);
 
     private final DataSource dataSource;
+    private final DbTableNames tableNames;
 
     public FileAssetStore(DataSource dataSource) {
+        this(dataSource, DbTableNames.unprefixed());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public FileAssetStore(DataSource dataSource, DbTableNames tableNames) {
+        this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.dataSource = dataSource;
     }
 
@@ -52,11 +60,11 @@ public class FileAssetStore {
     public void insert(FileAsset asset) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 INSERT INTO file_asset
+                 INSERT INTO __TBL_file_asset__
                    (id, user_key, session_id, reply_id, file_name, workspace_path, mime_type, size,
                     storage_type, storage_key, origin, status, created_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3))
-                 """)) {
+                 """.replace("__TBL_file_asset__", tableNames.fileAsset()))) {
             stmt.setString(1, asset.id());
             stmt.setString(2, asset.userKey());
             stmt.setString(3, asset.sessionId());
@@ -78,7 +86,7 @@ public class FileAssetStore {
     /** 主键查询（下载/消息构造入口） */
     public Optional<FileAsset> get(String id) {
         try (var conn = dataSource.getConnection();
-             var stmt = conn.prepareStatement("SELECT * FROM file_asset WHERE id = ?")) {
+             var stmt = conn.prepareStatement("SELECT * FROM " + tableNames.fileAsset() + " WHERE id = ?")) {
             stmt.setString(1, id);
             try (var rs = stmt.executeQuery()) {
                 return rs.next() ? Optional.of(map(rs)) : Optional.empty();
@@ -102,10 +110,10 @@ public class FileAssetStore {
         var result = new ArrayList<FileAsset>();
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 SELECT * FROM file_asset
+                 SELECT * FROM __TBL_file_asset__
                  WHERE status = 'pending' AND session_id = ? AND user_key = ?
                  ORDER BY created_at
-                 """)) {
+                 """.replace("__TBL_file_asset__", tableNames.fileAsset()))) {
             stmt.setString(1, sessionId != null ? sessionId : "");
             stmt.setString(2, userKey != null ? userKey : "");
             try (var rs = stmt.executeQuery()) {
@@ -129,9 +137,9 @@ public class FileAssetStore {
         var result = new ArrayList<String>();
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 SELECT DISTINCT workspace_path FROM file_asset
+                 SELECT DISTINCT workspace_path FROM __TBL_file_asset__
                  WHERE workspace_path IS NOT NULL AND session_id = ?
-                 """)) {
+                 """.replace("__TBL_file_asset__", tableNames.fileAsset()))) {
             stmt.setString(1, sessionId != null ? sessionId : "");
             try (var rs = stmt.executeQuery()) {
                 while (rs.next()) {
@@ -153,7 +161,7 @@ public class FileAssetStore {
     public boolean bindSession(String id, String sessionId) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "UPDATE file_asset SET session_id = ? WHERE id = ? AND session_id IS NULL")) {
+                 "UPDATE " + tableNames.fileAsset() + " SET session_id = ? WHERE id = ? AND session_id IS NULL")) {
             stmt.setString(1, sessionId);
             stmt.setString(2, id);
             return stmt.executeUpdate() > 0;
@@ -167,7 +175,7 @@ public class FileAssetStore {
     public int countPending(String userKey) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "SELECT COUNT(*) FROM file_asset WHERE user_key = ? AND status = 'pending'")) {
+                 "SELECT COUNT(*) FROM " + tableNames.fileAsset() + " WHERE user_key = ? AND status = 'pending'")) {
             stmt.setString(1, userKey);
             try (var rs = stmt.executeQuery()) {
                 return rs.next() ? rs.getInt(1) : 0;
@@ -185,7 +193,7 @@ public class FileAssetStore {
         }
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "UPDATE file_asset SET status = 'injected' WHERE id = ? AND status = 'pending'")) {
+                 "UPDATE " + tableNames.fileAsset() + " SET status = 'injected' WHERE id = ? AND status = 'pending'")) {
             for (var id : ids) {
                 stmt.setString(1, id);
                 stmt.addBatch();
@@ -200,7 +208,7 @@ public class FileAssetStore {
     public void updateWorkspacePath(String id, String workspacePath) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "UPDATE file_asset SET workspace_path = ? WHERE id = ?")) {
+                 "UPDATE " + tableNames.fileAsset() + " SET workspace_path = ? WHERE id = ?")) {
             stmt.setString(1, workspacePath);
             stmt.setString(2, id);
             stmt.executeUpdate();
@@ -224,9 +232,9 @@ public class FileAssetStore {
     public int resetInjectedToPending(String sessionId) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
-                 UPDATE file_asset SET status = 'pending'
+                 UPDATE __TBL_file_asset__ SET status = 'pending'
                  WHERE origin = 'upload' AND status = 'injected' AND session_id = ?
-                 """)) {
+                 """.replace("__TBL_file_asset__", tableNames.fileAsset()))) {
             stmt.setString(1, sessionId != null ? sessionId : "");
             var n = stmt.executeUpdate();
             if (n > 0) {
@@ -243,7 +251,7 @@ public class FileAssetStore {
     public void updateReplyId(String id, String replyId) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "UPDATE file_asset SET reply_id = ? WHERE id = ?")) {
+                 "UPDATE " + tableNames.fileAsset() + " SET reply_id = ? WHERE id = ?")) {
             stmt.setString(1, replyId);
             stmt.setString(2, id);
             stmt.executeUpdate();
@@ -256,7 +264,7 @@ public class FileAssetStore {
     public void updateSessionId(String id, String sessionId) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "UPDATE file_asset SET session_id = ? WHERE id = ?")) {
+                 "UPDATE " + tableNames.fileAsset() + " SET session_id = ? WHERE id = ?")) {
             stmt.setString(1, sessionId);
             stmt.setString(2, id);
             stmt.executeUpdate();
@@ -269,7 +277,7 @@ public class FileAssetStore {
     public Optional<FileAsset> findByStorage(String storageType, String storageKey) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
-                 "SELECT * FROM file_asset WHERE storage_type = ? AND storage_key = ? LIMIT 1")) {
+                 "SELECT * FROM " + tableNames.fileAsset() + " WHERE storage_type = ? AND storage_key = ? LIMIT 1")) {
             stmt.setString(1, storageType);
             stmt.setString(2, storageKey);
             try (var rs = stmt.executeQuery()) {

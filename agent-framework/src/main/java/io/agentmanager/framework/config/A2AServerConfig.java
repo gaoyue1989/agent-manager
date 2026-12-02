@@ -25,7 +25,8 @@ public class A2AServerConfig {
     @Bean
     @DependsOn("harnessAgent")
     public AgentScopeA2aServer a2aServer(A2aAgentRefHolder a2aAgentRefHolder, OafConfig oafConfig,
-                                         DataSource dataSource, AgentManagerProperties props) {
+                                         DataSource dataSource, AgentManagerProperties props,
+                                         DbTableNames tableNames) {
         var serverCfg = props.server();
         // 0.0.0.0 是监听通配地址，不能作为对外注册地址；多实例/非标准端口场景
         // 经 SERVER_HOST/SERVER_PORT 注入实际可达地址
@@ -48,7 +49,7 @@ public class A2AServerConfig {
         var server = AgentScopeA2aServer.builder(runner)
             .agentCard(card)
             .withTransport(transportProps)
-            .taskStore(new MySqlTaskStore(dataSource))
+            .taskStore(new MySqlTaskStore(dataSource, tableNames))
             .build();
 
         server.postEndpointReady();
