@@ -683,4 +683,70 @@ public class FileControllerTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void downloadShouldSupportPdfInlineWithoutCspSandboxAndByteRanges() throws Exception {
+        var pdfId = "11111111-1111-1111-1111-111111111111";
+        var content = "0123456789".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var asset = new FileAssetStore.FileAsset(
+            pdfId, "alice", "s1", "r1", "report.pdf", "outputs/report.pdf",
+            "application/pdf", content.length, "local", "generated/202612/report.pdf",
+            "generated", "injected", java.time.LocalDateTime.now());
+        when(fileAssetStore.get(pdfId)).thenReturn(java.util.Optional.of(asset));
+        when(fileStorage.exists(asset.storageKey())).thenReturn(true);
+        when(fileStorage.read(asset.storageKey()))
+            .thenAnswer(inv -> new java.io.ByteArrayInputStream(content));
+
+        var inlineResp = controller.download(pdfId, 1, null);
+        assertEquals(org.springframework.http.HttpStatus.OK, inlineResp.getStatusCode());
+        assertTrue(inlineResp.getHeaders().getFirst("Content-Disposition").contains("inline"));
+        assertNull(inlineResp.getHeaders().getFirst("Content-Security-Policy"));
+        assertEquals("bytes", inlineResp.getHeaders().getFirst("Accept-Ranges"));
+
+        var rangeResp = controller.download(pdfId, 1, "bytes=2-5");
+        assertEquals(org.springframework.http.HttpStatus.PARTIAL_CONTENT, rangeResp.getStatusCode());
+        assertEquals("bytes 2-5/10", rangeResp.getHeaders().getFirst("Content-Range"));
+        assertEquals(4L, rangeResp.getHeaders().getContentLength());
+        var out = new java.io.ByteArrayOutputStream();
+        rangeResp.getBody().writeTo(out);
+        assertEquals("2345", out.toString(java.nio.charset.StandardCharsets.UTF_8));
+
+        var badRange = controller.download(pdfId, 1, "bytes=99-120");
+        assertEquals(org.springframework.http.HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE, badRange.getStatusCode());
+    }
+
+    @Test
+    void downloadShouldSandboxInlineXmlAndHandleSuffixOpenAndInvalidRanges() throws Exception {
+        var xmlId = "22222222-2222-2222-2222-222222222222";
+        var content = "<root>hello</root>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var asset = new FileAssetStore.FileAsset(
+            xmlId, "alice", "s1", "r1", "doc.xml", "outputs/doc.xml",
+            "application/xml", content.length, "local", "generated/202612/doc.xml",
+            "generated", "injected", java.time.LocalDateTime.now());
+        when(fileAssetStore.get(xmlId)).thenReturn(java.util.Optional.of(asset));
+        when(fileStorage.exists(asset.storageKey())).thenReturn(true);
+        when(fileStorage.read(asset.storageKey()))
+            .thenAnswer(inv -> new java.io.ByteArrayInputStream(content));
+
+        var xmlInline = controller.download(xmlId, 1, null);
+        assertEquals(org.springframework.http.HttpStatus.OK, xmlInline.getStatusCode());
+        assertEquals("sandbox", xmlInline.getHeaders().getFirst("Content-Security-Policy"));
+
+        var suffix = controller.download(xmlId, 1, "BYTES=-7");
+        assertEquals(org.springframework.http.HttpStatus.PARTIAL_CONTENT, suffix.getStatusCode());
+        var out = new java.io.ByteArrayOutputStream();
+        suffix.getBody().writeTo(out);
+        assertEquals("</root>", out.toString(java.nio.charset.StandardCharsets.UTF_8));
+
+        var openEnd = controller.download(xmlId, 1, "bytes=11-");
+        assertEquals(org.springframework.http.HttpStatus.PARTIAL_CONTENT, openEnd.getStatusCode());
+        var out2 = new java.io.ByteArrayOutputStream();
+        openEnd.getBody().writeTo(out2);
+        assertEquals("</root>", out2.toString(java.nio.charset.StandardCharsets.UTF_8));
+
+        assertEquals(org.springframework.http.HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE,
+            controller.download(xmlId, 1, "bytes=0-1,2-3").getStatusCode());
+        assertEquals(org.springframework.http.HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE,
+            controller.download(xmlId, 1, "bytes=-0").getStatusCode());
+    }
 }
