@@ -1,19 +1,19 @@
 package io.agentmanager.framework.tool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
-import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,8 +23,20 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import io.agentmanager.framework.config.AgentManagerProperties;
+import io.agentmanager.framework.config.AgentScopeConfig;
+import io.agentmanager.framework.config.OafConfigHolder;
+import io.agentmanager.framework.model.OafConfig;
+import io.agentmanager.framework.service.HarnessAgentFactory;
 import io.agentmanager.framework.service.InternalToolRegistry;
+import io.agentmanager.framework.service.McpToolRegistrar;
+import io.agentmanager.framework.service.RemoteConfirmBridge;
+import io.agentmanager.framework.service.SessionToolScopeService;
+import io.agentmanager.framework.service.SkillManageService;
+import io.agentmanager.framework.service.UserSkillService;
+import io.agentmanager.framework.service.WorkspaceInitializer;
 
 /**
  * 插件装配语义集成测试：BFPP 注册的手工单例必须被 {@code List<CustomTool>} 注入解析到——
@@ -62,10 +74,55 @@ class ToolPluginAssemblyTest {
                 if (ctx.getStartupFailure() != null) {
                     throw new AssertionError("上下文启动失败", ctx.getStartupFailure());
                 }
-                var consumer = ctx.getBean(CustomToolConsumer.class);
-                assertNotNull(consumer);
-                assertEquals(1, consumer.tools.size(), "List<CustomTool> 注入应含且仅含插件工具");
-                assertTrue(consumer.toolNames.contains("echo_query"));
+                assertEquals(Set.of("echo_query"),
+                    ctx.getBean(InternalToolRegistry.class).runtimeCustomToolNames(),
+                    "List<CustomTool> 注入应含且仅含插件工具");
+            });
+    }
+
+    @Test
+    void pluginToolsShouldReachRealConsumersAlongsideFrameworkTools() {
+        new ApplicationContextRunner()
+            .withUserConfiguration(BootstrapperImport.class, ConsumerConfig.class)
+            .withBean(BusinessTools.class)
+            .withBean(FileTools.class, () -> mock(FileTools.class))
+            .withBean(AgentManagerProperties.class, () -> new AgentManagerProperties(
+                new AgentManagerProperties.LLMConfig(
+                    "k", "m", "http://localhost", "openai", 0.7, 4096, 120, true, 0, "", null),
+                new AgentManagerProperties.ServerConfig("0.0.0.0", 8100),
+                new AgentManagerProperties.CheckpointConfig(
+                    "jdbc:mysql://localhost:3306/cp", "u", "p", "cp"),
+                "/config", "", new AgentManagerProperties.CleanupConfig(30, 60, 20, 30, 7),
+                new AgentManagerProperties.FileConfig(true, 20, 20,
+                    "image/*,text/plain,text/markdown,text/csv,application/pdf",
+                    5, 15, 50, true, 7, "local", "/data/files", "", "", "", "agent-files", ""),
+                new AgentManagerProperties.SseConfig(20, 5, 256, 300), AgentManagerProperties.HarnessConfig.defaults()))
+            .withBean(WorkspaceInitializer.class, () -> mock(WorkspaceInitializer.class))
+            .withBean(McpToolRegistrar.class, () -> mock(McpToolRegistrar.class))
+            .withBean(RemoteConfirmBridge.class, () -> mock(RemoteConfirmBridge.class))
+            .withBean(UserSkillService.class, () -> mock(UserSkillService.class))
+            .withBean(SkillManageService.class, () -> mock(SkillManageService.class))
+            .withBean(SessionToolScopeService.class, () -> mock(SessionToolScopeService.class))
+            .withBean(HarnessAgentFactory.class)
+            .run(ctx -> {
+                if (ctx.getStartupFailure() != null) {
+                    throw new AssertionError("上下文启动失败", ctx.getStartupFailure());
+                }
+                var businessTools = ctx.getBean(BusinessTools.class);
+                var fileTools = ctx.getBean(FileTools.class);
+                var factoryTools = (List<?>) ReflectionTestUtils.getField(
+                    ctx.getBean(HarnessAgentFactory.class), "customTools");
+                assertEquals(
+                    Set.of(businessTools.getClass().getName(), fileTools.getClass().getName(), ECHO_PLUGIN),
+                    Set.copyOf(factoryTools.stream().map(t -> t.getClass().getName()).toList()),
+                    "HarnessAgentFactory 构造注入应含框架工具与插件工具");
+
+                var expectedNames = new HashSet<>(InternalToolRegistry.extractToolNames(businessTools));
+                expectedNames.addAll(InternalToolRegistry.extractToolNames(fileTools));
+                expectedNames.add("echo_query");
+                assertEquals(expectedNames,
+                    ctx.getBean(InternalToolRegistry.class).runtimeCustomToolNames(),
+                    "InternalToolRegistry 应含框架工具与插件工具");
             });
     }
 
@@ -91,13 +148,17 @@ class ToolPluginAssemblyTest {
             "上下文关闭后插件 close() 应回调（DisposableBean 路径）");
     }
 
-    /** 模拟 HarnessAgentFactory / InternalToolRegistry 的消费形态：构造器注入 List<CustomTool> */
     @Configuration
     static class ConsumerConfig {
 
         @Bean
-        CustomToolConsumer customToolConsumer(List<CustomTool> customTools) {
-            return new CustomToolConsumer(customTools);
+        OafConfigHolder oafConfigHolder() {
+            return new OafConfigHolder(mock(OafConfig.class));
+        }
+
+        @Bean
+        InternalToolRegistry internalToolRegistry(OafConfigHolder oafConfigHolder, List<CustomTool> customTools) {
+            return new AgentScopeConfig().internalToolRegistry(oafConfigHolder, customTools);
         }
     }
 
@@ -105,19 +166,6 @@ class ToolPluginAssemblyTest {
     @Configuration
     @Import(ToolPluginBootstrapper.class)
     static class BootstrapperImport {
-    }
-
-    static class CustomToolConsumer {
-
-        final List<CustomTool> tools;
-        final Set<String> toolNames;
-
-        CustomToolConsumer(List<CustomTool> tools) {
-            this.tools = List.copyOf(tools);
-            this.toolNames = tools.stream()
-                .flatMap(t -> InternalToolRegistry.extractToolNames(t).stream())
-                .collect(Collectors.toUnmodifiableSet());
-        }
     }
 
     private void buildPluginJar(Path pluginsDir, String jarName, String providerClass) throws IOException {
