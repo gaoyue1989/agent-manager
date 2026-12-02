@@ -95,7 +95,7 @@ public class LlmLoggingMiddleware implements MiddlewareBase {
     }
 
     /** Msg → {role, content} 简化结构，供前端弹窗直接渲染 */
-    static final int MAX_MESSAGE_CONTENT_CHARS = 4096;
+    static final int MAX_MESSAGE_CONTENT_CHARS = 65_536;
 
     private Map<String, Object> toSimpleMessage(Msg m) {
         var text = new StringBuilder();
