@@ -35,22 +35,22 @@ public class SandboxUserKeyMiddleware implements MiddlewareBase {
 
     private final OpenSandboxFilesystemSpec spec;
     private final SessionKeyResolver sessionKeyResolver;
-    private final io.agentmanager.framework.service.SandboxOutputAutoPresenter outputAutoPresenter;
+    private final java.util.function.Supplier<io.agentmanager.framework.service.SandboxOutputAutoPresenter> outputAutoPresenterSupplier;
 
     public SandboxUserKeyMiddleware(OpenSandboxFilesystemSpec spec) {
         this(spec, null);
     }
 
     public SandboxUserKeyMiddleware(OpenSandboxFilesystemSpec spec, SessionKeyResolver sessionKeyResolver) {
-        this(spec, sessionKeyResolver, null);
+        this(spec, sessionKeyResolver, () -> null);
     }
 
     public SandboxUserKeyMiddleware(OpenSandboxFilesystemSpec spec,
                                     SessionKeyResolver sessionKeyResolver,
-                                    io.agentmanager.framework.service.SandboxOutputAutoPresenter outputAutoPresenter) {
+                                    java.util.function.Supplier<io.agentmanager.framework.service.SandboxOutputAutoPresenter> outputAutoPresenterSupplier) {
         this.spec = spec;
         this.sessionKeyResolver = sessionKeyResolver;
-        this.outputAutoPresenter = outputAutoPresenter;
+        this.outputAutoPresenterSupplier = outputAutoPresenterSupplier != null ? outputAutoPresenterSupplier : () -> null;
     }
 
     @Override
@@ -122,8 +122,9 @@ public class SandboxUserKeyMiddleware implements MiddlewareBase {
                 // 会话开始物化 L4：把管理面写入/从包内下发的用户技能投影进容器，
                 // 否则沙箱档会话读的仍是容器内旧副本（管理面只写 KV，不回注容器）
                 sandbox.materializeUserSkills();
-                if (outputAutoPresenter != null && pendingSessionId != null && !pendingSessionId.isBlank()) {
-                    outputAutoPresenter.recordTurnStart(pendingSessionId, sandbox);
+                var autoPresenter = outputAutoPresenterSupplier.get();
+                if (autoPresenter != null && pendingSessionId != null && !pendingSessionId.isBlank()) {
+                    autoPresenter.recordTurnStart(pendingSessionId, sandbox);
                 }
             }
             // 立即清除 ThreadLocal：本 turn 已把 userKey 直接绑定到沙箱实例，残留值会被
