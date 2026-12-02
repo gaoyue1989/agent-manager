@@ -107,6 +107,9 @@ public class SessionModelMiddleware implements MiddlewareBase {
                 log.debug("[session-model] session '{}' routed to model '{}'", key, modelId);
                 return resolved.get();
             }
+            if (warnedUnknownIds.size() >= 4096) {
+                warnedUnknownIds.clear();
+            }
             if (warnedUnknownIds.add(modelId)) {
                 log.warn("[session-model] session '{}' references unavailable model '{}' "
                     + "(deleted/disabled/unknown), falling back to default model", key, modelId);

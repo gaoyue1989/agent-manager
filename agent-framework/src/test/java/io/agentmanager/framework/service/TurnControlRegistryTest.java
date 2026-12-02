@@ -64,4 +64,20 @@ class TurnControlRegistryTest {
         registry.register(" ", org.mockito.Mockito.mock(HarnessAgent.class), "p", "gw");
         assertEquals(0, registry.size());
     }
+
+    @Test
+    void removeIfSameShouldOnlyRemoveMatchingAgent() {
+        var registry = new TurnControlRegistry();
+        var agent1 = org.mockito.Mockito.mock(HarnessAgent.class);
+        var agent2 = org.mockito.Mockito.mock(HarnessAgent.class);
+        registry.register("s1", agent1, "p", "gw");
+        registry.register("s1", agent2, "p", "gw");
+
+        registry.removeIfSame("s1", agent1);
+        assertEquals(1, registry.size());
+
+        registry.removeIfSame("s1", agent2);
+        assertEquals(0, registry.size());
+    }
+
 }

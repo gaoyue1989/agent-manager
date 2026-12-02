@@ -72,4 +72,19 @@ class LLMLoggerTest {
         assertTrue(logger.getCalls("x_abc").isEmpty());
         assertTrue(logger.getCalls("abc").isEmpty());
     }
+
+    @Test
+    void logCallShouldEvictLeastRecentlyUsedThreadWhenMaxThreadsExceeded() {
+        var logger = new LLMLogger(10, 2);
+        logger.logCall("t1", Map.of("n", 1), Map.of());
+        logger.logCall("t2", Map.of("n", 2), Map.of());
+        logger.getCalls("t1");
+        logger.logCall("t3", Map.of("n", 3), Map.of());
+
+        assertEquals(2, logger.threadCount());
+        assertEquals(1, logger.getCalls("t1").size());
+        assertTrue(logger.getCalls("t2").isEmpty());
+        assertEquals(1, logger.getCalls("t3").size());
+    }
+
 }

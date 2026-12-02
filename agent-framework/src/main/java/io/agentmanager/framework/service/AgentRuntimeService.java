@@ -203,7 +203,7 @@ public class AgentRuntimeService {
         return Flux.create(sink -> {
             sink.next(Map.of("type", "task_update", "id", tid, "state", "working"));
 
-            getAgent(fullThreadId).streamEvents(List.of(userMsg), ctx)
+            var upstream = getAgent(fullThreadId).streamEvents(List.of(userMsg), ctx)
                 .doOnNext(event -> forwardEvent(sink, event, tid, fullThreadId, null))
                 .doOnError(e -> {
                     log.error("[invokeStream] stream error: threadId={}, error={}", fullThreadId, e.getMessage(), e);
@@ -218,6 +218,7 @@ public class AgentRuntimeService {
                     }
                 })
                 .subscribe();
+            sink.onDispose(upstream);
         });
     }
 
@@ -622,7 +623,7 @@ public class AgentRuntimeService {
                 var confirmCtx = resolveConfirmContext(fullThreadId);   // 优先 state（无 TTL），回落 confirm_context
                 var ctx = buildResumeContext(confirmCtx, fullThreadId, userId, null);
                 var resumeMsg = buildResumeMsg(confirmCtx, results);
-                getAgent(fullThreadId).streamEvents(List.of(resumeMsg), ctx)
+                var upstream = getAgent(fullThreadId).streamEvents(List.of(resumeMsg), ctx)
                     .doOnNext(event -> forwardEvent(sink, event, tid, fullThreadId, confirmCtx.skills()))
                     .doOnError(e -> {
                         log.error("[resume-confirm-stream] error: threadId={}, error={}", fullThreadId, e.getMessage(), e);
@@ -637,6 +638,7 @@ public class AgentRuntimeService {
                         }
                     })
                     .subscribe();
+                sink.onDispose(upstream);
             } catch (ConfirmContextNotFoundException | ConfirmAlreadyConsumedException e) {
                 log.warn("[resume-confirm-stream] rejected: threadId={}, error={}", fullThreadId, e.getMessage());
                 // DB miss / 已消费：以 error 事件帧返回（与 confirm-stream 预检一致）

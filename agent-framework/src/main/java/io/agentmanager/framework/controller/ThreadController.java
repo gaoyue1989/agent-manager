@@ -417,6 +417,10 @@ public class ThreadController {
         // 6. file_asset（产出文件：按 session_id 精确过滤）
         totalDeleted += deleteGeneratedFiles(sessionId);
 
+        if (llmLogger != null) {
+            llmLogger.clearThread(sessionId);
+        }
+
         log.info("Thread deleted: {} (total rows affected: {})", sessionId, totalDeleted);
         return ResponseEntity.ok(Map.of(
             "session_id", sessionId,

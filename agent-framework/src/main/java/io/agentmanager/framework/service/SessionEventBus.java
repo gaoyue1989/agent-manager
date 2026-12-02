@@ -288,8 +288,10 @@ public class SessionEventBus {
      * 在 agent 开始执行前调用，保证事件有输出通道。
      */
     public Sinks.Many<SessionEventStore.EnvelopedEvent> ensureSink(String sessionId) {
-        return sinks.computeIfAbsent(sessionId, k ->
-            Sinks.many().multicast().onBackpressureBuffer(bufferSize));
+        return sinks.computeIfAbsent(sessionId, k -> {
+            touchActive(k);
+            return Sinks.many().multicast().onBackpressureBuffer(bufferSize);
+        });
     }
 
     /**

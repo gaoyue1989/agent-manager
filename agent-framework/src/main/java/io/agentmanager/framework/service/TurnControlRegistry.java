@@ -1,5 +1,6 @@
 package io.agentmanager.framework.service;
 
+import java.lang.ref.WeakReference;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.slf4j.Logger;
@@ -40,7 +41,9 @@ public class TurnControlRegistry {
     /** 一次登记的控制三元组：agent 实例 + 生效的运行时键（网关改写后） */
     public record Control(Agent agent, String userId, String sessionId) {}
 
-    private final ConcurrentHashMap<String, Control> controls = new ConcurrentHashMap<>();
+    private record WeakControl(WeakReference<Agent> agentRef, String userId, String sessionId) {}
+
+    private final ConcurrentHashMap<String, WeakControl> controls = new ConcurrentHashMap<>();
 
     /**
      * 会话 → 当前执行段 replyId（turn 代际栅栏）。
@@ -69,7 +72,7 @@ public class TurnControlRegistry {
                 MAX_ENTRIES);
             controls.clear();
         }
-        controls.put(canonicalSessionId, new Control(agent, userId, sessionId));
+        controls.put(canonicalSessionId, new WeakControl(new WeakReference<>(agent), userId, sessionId));
     }
 
     /** 绑定当前执行段 replyId（turn 起跑时由 TurnStopWatcher.register 调用）。 */
@@ -102,14 +105,19 @@ public class TurnControlRegistry {
         if (control == null) {
             return false;
         }
+        var agent = control.agentRef().get();
+        if (agent == null) {
+            controls.remove(canonicalSessionId, control);
+            return false;
+        }
         try {
-            if (control.agent() instanceof HarnessAgent harness) {
+            if (agent instanceof HarnessAgent harness) {
                 harness.interrupt(control.userId(), control.sessionId());
-            } else if (control.agent() instanceof ReActAgent react) {
+            } else if (agent instanceof ReActAgent react) {
                 react.interrupt(control.userId(), control.sessionId());
             } else {
                 // 兼容路径（测试/嵌入式）：只有无参中断，退化为 agent 级
-                control.agent().interrupt();
+                agent.interrupt();
             }
             return true;
         } catch (Exception e) {
@@ -125,6 +133,16 @@ public class TurnControlRegistry {
             controls.remove(canonicalSessionId);
             boundTurns.remove(canonicalSessionId);
         }
+    }
+
+    public void removeIfSame(String canonicalSessionId, Agent agent) {
+        if (canonicalSessionId == null || agent == null) {
+            return;
+        }
+        controls.computeIfPresent(canonicalSessionId, (k, cur) -> {
+            var currentAgent = cur.agentRef().get();
+            return (currentAgent == null || currentAgent == agent) ? null : cur;
+        });
     }
 
     public int size() {

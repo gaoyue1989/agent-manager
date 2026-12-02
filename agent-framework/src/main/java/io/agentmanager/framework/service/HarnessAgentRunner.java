@@ -53,10 +53,20 @@ public class HarnessAgentRunner implements AgentRunner {
                 options.getUserId() != null ? options.getUserId() : "anonymous"))
             .build();
 
-        taskSessionMap.put(options.getTaskId(), options.getSessionId());
+        String taskId = options.getTaskId();
+        String sessionId = options.getSessionId();
 
         return agentHolder.get().streamEvents(requestMessages, ctx)
-            .doFinally(signal -> taskSessionMap.remove(options.getTaskId()));
+            .doOnSubscribe(s -> {
+                if (taskId != null && sessionId != null) {
+                    taskSessionMap.put(taskId, sessionId);
+                }
+            })
+            .doFinally(signal -> {
+                if (taskId != null) {
+                    taskSessionMap.remove(taskId);
+                }
+            });
     }
 
     @Override

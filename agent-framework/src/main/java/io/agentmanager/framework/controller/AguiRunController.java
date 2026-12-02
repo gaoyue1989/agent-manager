@@ -459,6 +459,7 @@ public class AguiRunController {
                 : null;
             var renderer = new AguiTailRenderer(threadId, runId);
             var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+            var busSub = new java.util.concurrent.atomic.AtomicReference<reactor.core.Disposable>();
 
             try {
                 eventBus.beginTurn(threadId);
@@ -510,7 +511,7 @@ public class AguiRunController {
                 }
 
                 var sub = eventBus.subscribeEnveloped(threadId, 0, runId);
-                sub.events()
+                busSub.set(sub.events()
                     .flatMapIterable(e -> renderer.render(e, threadId))
                     .mergeWith(heartbeatFlux().takeUntilOther(sub.completion()))
                     .subscribe(
@@ -520,7 +521,7 @@ public class AguiRunController {
                                 threadId, e.getMessage());
                             sink.error(e);
                         },
-                        sink::complete);
+                        sink::complete));
 
                 var agent = runtimeService.getAgent(threadId);
                 if (agent == null) {
@@ -558,6 +559,10 @@ public class AguiRunController {
 
             sink.onCancel(() -> {
                 log.info("[agui] SSE disconnected, run continues (sid={}, rid={})", threadId, runId);
+                var activeBusSub = busSub.getAndSet(null);
+                if (activeBusSub != null) {
+                    activeBusSub.dispose();
+                }
                 orphanTurnWatchdog.schedule(() -> {
                     if (!turnEnded.get()) {
                         log.warn("[agui] orphan turn grace expired ({}ms), force-releasing lease (sid={}, rid={})",
@@ -693,7 +698,7 @@ public class AguiRunController {
             }
 
             var sub = eventBus.subscribeEnveloped(threadId, 0, runId);
-            sub.events()
+            var resumeBusSub = sub.events()
                 .flatMapIterable(e -> renderer.render(e, threadId))
                 .mergeWith(heartbeatFlux().takeUntilOther(sub.completion()))
                 .subscribe(
@@ -719,6 +724,7 @@ public class AguiRunController {
             sink.onCancel(() -> {
                 log.info("[agui] SSE disconnected on resume, agent continues (sid={}, rid={})",
                     threadId, runId);
+                resumeBusSub.dispose();
                 orphanTurnWatchdog.schedule(() -> {
                     if (!turnEnded.get()) {
                         endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys);

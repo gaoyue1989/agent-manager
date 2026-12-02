@@ -54,12 +54,14 @@ public class TurnInterruptMiddleware implements MiddlewareBase {
     @Override
     public Flux<AgentEvent> onAgent(Agent agent, RuntimeContext ctx, AgentInput input,
                                     Function<AgentInput, Flux<AgentEvent>> next) {
+        String registeredCanonical = null;
         if (registry != null && ctx != null) {
             try {
                 var canonical = sessionKeyResolver != null
                     ? sessionKeyResolver.canonicalSessionId(ctx)
                     : ctx.getSessionId();
                 registry.register(canonical, agent, ctx.getUserId(), ctx.getSessionId());
+                registeredCanonical = canonical;
                 if (turnStopWatcher != null) {
                     turnStopWatcher.onControlRegistered(canonical);
                 }
@@ -68,6 +70,11 @@ public class TurnInterruptMiddleware implements MiddlewareBase {
                 log.warn("TurnInterruptMiddleware: register failed: {}", e.getMessage());
             }
         }
-        return next.apply(input);
+        Flux<AgentEvent> stream = next.apply(input);
+        if (registeredCanonical != null) {
+            final String canonicalKey = registeredCanonical;
+            return stream.doFinally(sig -> registry.removeIfSame(canonicalKey, agent));
+        }
+        return stream;
     }
 }

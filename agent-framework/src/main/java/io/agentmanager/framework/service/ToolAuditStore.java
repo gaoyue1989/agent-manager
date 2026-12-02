@@ -34,12 +34,16 @@ public class ToolAuditStore {
     private static final long FLUSH_INTERVAL_MS = 100;
     /** 单批最大条数 */
     private static final int BATCH_SIZE = 50;
+    static final int MAX_QUEUE_SIZE = 10_000;
+    private static final long OVERFLOW_WARN_INTERVAL_MS = 60_000L;
 
     private final DataSource dataSource;
     private final DbTableNames tableNames;
     private final int retentionDays;
     private final Deque<AuditEntry> queue = new ArrayDeque<>();
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicLong lastOverflowWarnAt =
+        new java.util.concurrent.atomic.AtomicLong(0L);
     private final ScheduledExecutorService flusher = Executors.newSingleThreadScheduledExecutor(r -> {
         var t = new Thread(r, "tool-audit-flusher");
         t.setDaemon(true);
@@ -68,10 +72,33 @@ public class ToolAuditStore {
     /** 异步入队（不阻塞事件流）；幂等。resultState 仅 TOOL_RESULT_END 行携带（success/error），其余行传 null */
     public void record(String sessionId, String toolName, String toolCallId, String state,
                        String resultState, String payloadJson) {
+        boolean dropped = false;
         synchronized (queue) {
+            while (queue.size() >= MAX_QUEUE_SIZE) {
+                queue.removeFirst();
+                dropped = true;
+            }
             queue.addLast(new AuditEntry(sessionId, toolName, toolCallId, state, resultState,
                 payloadJson, Instant.now()));
         }
+        if (dropped) {
+            long now = System.currentTimeMillis();
+            long prev = lastOverflowWarnAt.get();
+            if (now - prev >= OVERFLOW_WARN_INTERVAL_MS && lastOverflowWarnAt.compareAndSet(prev, now)) {
+                log.warn("ToolAuditStore: queue reached cap {}, dropping oldest entries", MAX_QUEUE_SIZE);
+            }
+        }
+    }
+
+    int queueSize() {
+        synchronized (queue) {
+            return queue.size();
+        }
+    }
+
+    @jakarta.annotation.PreDestroy
+    void shutdown() {
+        flusher.shutdownNow();
     }
 
     /** 批量落库（定时触发；错误静默降级，避免影响主链路） */

@@ -95,12 +95,24 @@ public class LlmLoggingMiddleware implements MiddlewareBase {
     }
 
     /** Msg → {role, content} 简化结构，供前端弹窗直接渲染 */
+    static final int MAX_MESSAGE_CONTENT_CHARS = 4096;
+
     private Map<String, Object> toSimpleMessage(Msg m) {
         var text = new StringBuilder();
         if (m.getContent() != null) {
             for (var block : m.getContent()) {
-                if (block instanceof TextBlock tb) {
-                    text.append(tb.getText());
+                if (block instanceof TextBlock tb && tb.getText() != null) {
+                    int remaining = MAX_MESSAGE_CONTENT_CHARS - text.length();
+                    if (remaining <= 0) {
+                        text.append("...(truncated)");
+                        break;
+                    }
+                    String part = tb.getText();
+                    if (part.length() > remaining) {
+                        text.append(part, 0, remaining).append("...(truncated)");
+                        break;
+                    }
+                    text.append(part);
                 }
             }
         }
