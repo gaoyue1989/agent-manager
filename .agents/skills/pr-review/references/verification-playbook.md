@@ -39,6 +39,11 @@ echo "<加锁语句>; SELECT '[A] got lock';" >&3
 sleep 1
 echo "<加锁语句>; SELECT '[B] got lock';" >&4
 sleep 4
+echo "COMMIT;" >&3
+echo "COMMIT;" >&4
+exec 3>&- 4>&-
+wait
+cat "$D/a.out" "$D/b.out"
 ```
 
 取证：`SHOW ENGINE INNODB STATUS\G` 的 `LATEST DETECTED DEADLOCK` 段，每个事务的 `lock mode S|X … locks rec but not gap` 与 `waiting`。

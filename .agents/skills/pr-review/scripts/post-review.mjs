@@ -48,10 +48,6 @@ export function parseSpec(markdown) {
   return { body: bodySegments[0].text, comments };
 }
 
-function toCount(countText) {
-  return countText === undefined ? 1 : Number(countText);
-}
-
 function toNewPath(newFileHeader) {
   if (newFileHeader === "/dev/null") {
     return null;
@@ -86,8 +82,8 @@ export function commentableLines(unifiedDiff) {
     if (!hunk || currentPath === null) {
       continue;
     }
-    remainingOld = toCount(hunk[2]);
-    remainingNew = toCount(hunk[4]);
+    remainingOld = Number(hunk[2] ?? 1);
+    remainingNew = Number(hunk[4] ?? 1);
     if (remainingNew === 0) {
       continue;
     }
@@ -101,25 +97,24 @@ export function commentableLines(unifiedDiff) {
   return result;
 }
 
-function describeLines(lines) {
+function commentableHint(lines, target) {
   const sorted = [...lines].sort((a, b) => a - b);
   const ranges = [];
   let rangeStart = sorted[0];
   let previous = sorted[0];
-  for (const number of sorted.slice(1)) {
-    if (number !== previous + 1) {
+  let nearest = sorted[0];
+  for (const number of sorted) {
+    if (Math.abs(number - target) < Math.abs(nearest - target)) {
+      nearest = number;
+    }
+    if (number > previous + 1) {
       ranges.push(rangeStart === previous ? `${rangeStart}` : `${rangeStart}-${previous}`);
       rangeStart = number;
     }
     previous = number;
   }
   ranges.push(rangeStart === previous ? `${rangeStart}` : `${rangeStart}-${previous}`);
-  return ranges.join(", ");
-}
-
-function nearestLine(lines, target) {
-  return [...lines].reduce((nearest, number) =>
-    Math.abs(number - target) < Math.abs(nearest - target) ? number : nearest);
+  return `可评论行 ${ranges.join(", ")}，最近的是第 ${nearest} 行`;
 }
 
 export function validateComments(spec, commentable) {
@@ -131,7 +126,7 @@ export function validateComments(spec, commentable) {
       continue;
     }
     if (!lines.has(comment.line)) {
-      violations.push(`${comment.path}:${comment.line} 不在 diff hunk 内；可评论行：${describeLines(lines)}，最近的是第 ${nearestLine(lines, comment.line)} 行`);
+      violations.push(`${comment.path}:${comment.line} 不在 diff hunk 内；${commentableHint(lines, comment.line)}`);
     }
   }
   return violations;
@@ -151,6 +146,8 @@ export function buildPayload(spec, headSha, event) {
   };
 }
 
+const VALUE_OPTIONS = { "--repo": "repo", "--base": "base", "--event": "event", "--repo-dir": "repoDir" };
+
 function parseArgs(argv) {
   const options = { dryRun: false, fetch: true, base: "master", event: "COMMENT", repoDir: "." };
   const positional = [];
@@ -160,13 +157,12 @@ function parseArgs(argv) {
       options.dryRun = true;
     } else if (arg === "--no-fetch") {
       options.fetch = false;
-    } else if (arg === "--repo" || arg === "--base" || arg === "--event" || arg === "--repo-dir") {
+    } else if (Object.hasOwn(VALUE_OPTIONS, arg)) {
       const value = argv[index + 1];
       if (value === undefined) {
         throw new Error(`${arg} 缺少参数值`);
       }
-      const key = { "--repo": "repo", "--base": "base", "--event": "event", "--repo-dir": "repoDir" }[arg];
-      options[key] = value;
+      options[VALUE_OPTIONS[arg]] = value;
       index += 1;
     } else {
       positional.push(arg);
@@ -186,7 +182,7 @@ function git(options, args) {
   return execFileSync("git", args, { cwd: options.repoDir, encoding: "utf-8" });
 }
 
-export function main(argv) {
+function main(argv) {
   const { pr, specPath, options } = parseArgs(argv);
   const repo = options.repo ?? gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]).trim();
   const pull = JSON.parse(gh(["pr", "view", pr, "--repo", repo, "--json", "state,headRefOid,headRefName"]));
