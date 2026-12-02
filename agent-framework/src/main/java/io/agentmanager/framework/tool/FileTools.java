@@ -272,7 +272,7 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
             return err("url not in configured external prefixes: " + u);
         }
         var registered = normalized.toString();
-        var name = sanitizeDisplayName(fileName);
+        var name = io.agentmanager.framework.service.ExternalUrlArtifactExtractor.sanitizeDisplayName(fileName);
         if (name == null) {
             return err("invalid file_name: " + fileName);
         }
@@ -296,20 +296,6 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
         }
         log.info("present_url: registered {} -> {}", name, registered);
         return resultJson(id, name, mime, sz);
-    }
-
-    /** 展示文件名 sanitize：basename、去控制字符、非空 */
-    private static String sanitizeDisplayName(String name) {
-        if (name == null || name.isBlank()) {
-            return null;
-        }
-        var base = name.replace('\\', '/');
-        int slash = base.lastIndexOf('/');
-        if (slash >= 0) {
-            base = base.substring(slash + 1);
-        }
-        base = base.replaceAll("[\\p{Cntrl}]", "_").trim();
-        return base.isBlank() || ".".equals(base) || "..".equals(base) ? null : base;
     }
 
     private static String resultJson(String id, String name, String mime, long size) {

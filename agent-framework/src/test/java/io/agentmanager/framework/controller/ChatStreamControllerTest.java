@@ -982,6 +982,140 @@ class ChatStreamControllerTest {
     }
 
     @Test
+    void chatShouldAutoCaptureWhitelistedExternalUrlWithoutPresentUrl() {
+        var sessionId = "test-user-auto-url-1";
+        var spyBus = org.mockito.Mockito.spy(eventBus);
+        var skillInjectionService = mock(SkillInjectionService.class);
+        when(skillInjectionService.injectSkillReferences(any(), any(), any())).thenAnswer(inv -> inv.getArgument(0));
+        var fileConfig = mock(AgentManagerProperties.FileConfig.class);
+        when(fileConfig.externalUrlPrefixList()).thenReturn(List.of("http://platform-backend.agent-platform.svc:8080/api/v1/packages/"));
+        when(props.file()).thenReturn(fileConfig);
+        var customProps = props;
+        var assetStore = mock(io.agentmanager.framework.service.FileAssetStore.class);
+        var url = "http://platform-backend.agent-platform.svc:8080/api/v1/packages/pkg-1/download";
+        when(assetStore.findByStorage("external", url)).thenReturn(java.util.Optional.empty());
+
+        var ctrl = new ChatStreamController(chatChannel, runtimeService, turnLeaseStore,
+            workspaceInjector, sandboxRuntime, spyBus, eventStore,
+            sessionUserStore, workspaceReader, customProps, skillInjectionService,
+            assetStore, mcpToolRegistrar, modelCatalog, sessionTitleService);
+
+        when(turnLeaseStore.tryAcquire(sessionId)).thenReturn("tok-auto1");
+        var replyId = "r-auto1";
+        var callId = "c-auto1";
+        var start = new io.agentscope.core.event.ToolCallStartEvent(replyId, callId, "create_oaf_zip");
+        var trDelta = new io.agentscope.core.event.ToolResultTextDeltaEvent(replyId, callId,
+            "create_oaf_zip",
+            "{\"file_name\":\"weather-agent.zip\",\"download_url\":\"" + url + "\",\"size\":2048}");
+        var trEnd = new io.agentscope.core.event.ToolResultEndEvent(replyId, callId,
+            "create_oaf_zip", io.agentscope.core.message.ToolResultState.SUCCESS);
+        var agentEnd = new AgentEndEvent(replyId);
+
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) start, (AgentEvent) trDelta, (AgentEvent) trEnd, (AgentEvent) agentEnd));
+
+        ctrl.chat(new ChatStreamController.ChatRequest("打包", "alice", sessionId, null, null, null, null, null), null, null, null)
+            .collectList().block(Duration.ofSeconds(10));
+
+        var typeCap = org.mockito.ArgumentCaptor.forClass(String.class);
+        var payloadCap = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(spyBus, atLeastOnce()).emitSynthetic(eq(sessionId), anyString(),
+            typeCap.capture(), payloadCap.capture());
+        var idx = typeCap.getAllValues().indexOf("file_ready");
+        assertTrue(idx >= 0);
+        assertTrue(payloadCap.getAllValues().get(idx).contains("weather-agent.zip"));
+        assertTrue(payloadCap.getAllValues().get(idx).contains("/files/"));
+        verify(assetStore).insert(any(io.agentmanager.framework.service.FileAssetStore.FileAsset.class));
+        verify(assetStore).updateReplyId(anyString(), anyString());
+        verify(assetStore).updateSessionId(anyString(), eq(sessionId));
+    }
+
+    @Test
+    void chatShouldDeduplicateAutoCapturedAndExplicitPresentUrl() {
+        var sessionId = "test-user-auto-url-2";
+        var spyBus = org.mockito.Mockito.spy(eventBus);
+        var skillInjectionService = mock(SkillInjectionService.class);
+        when(skillInjectionService.injectSkillReferences(any(), any(), any())).thenAnswer(inv -> inv.getArgument(0));
+        var fileConfig = mock(AgentManagerProperties.FileConfig.class);
+        when(fileConfig.externalUrlPrefixList()).thenReturn(List.of("http://platform-backend.agent-platform.svc:8080/api/v1/packages/"));
+        when(props.file()).thenReturn(fileConfig);
+        var customProps = props;
+        var assetStore = mock(io.agentmanager.framework.service.FileAssetStore.class);
+        var url = "http://platform-backend.agent-platform.svc:8080/api/v1/packages/pkg-2/download";
+        var existing = new io.agentmanager.framework.service.FileAssetStore.FileAsset(
+            "fid-dup-1", "alice", sessionId, null, "weather-agent.zip", "weather-agent.zip",
+            "application/zip", 2048L, "external", url, "generated", "injected", java.time.LocalDateTime.now());
+        when(assetStore.findByStorage("external", url)).thenReturn(java.util.Optional.of(existing));
+
+        var ctrl = new ChatStreamController(chatChannel, runtimeService, turnLeaseStore,
+            workspaceInjector, sandboxRuntime, spyBus, eventStore,
+            sessionUserStore, workspaceReader, customProps, skillInjectionService,
+            assetStore, mcpToolRegistrar, modelCatalog, sessionTitleService);
+
+        when(turnLeaseStore.tryAcquire(sessionId)).thenReturn("tok-auto2");
+        var replyId = "r-auto2";
+        var start1 = new io.agentscope.core.event.ToolCallStartEvent(replyId, "c-1", "create_oaf_zip");
+        var trDelta1 = new io.agentscope.core.event.ToolResultTextDeltaEvent(replyId, "c-1",
+            "create_oaf_zip", "{\"file_name\":\"weather-agent.zip\",\"download_url\":\"" + url + "\"}");
+        var trEnd1 = new io.agentscope.core.event.ToolResultEndEvent(replyId, "c-1",
+            "create_oaf_zip", io.agentscope.core.message.ToolResultState.SUCCESS);
+        var start2 = new io.agentscope.core.event.ToolCallStartEvent(replyId, "c-2", "present_url");
+        var trDelta2 = new io.agentscope.core.event.ToolResultTextDeltaEvent(replyId, "c-2",
+            "present_url", "{\"file_id\":\"fid-dup-1\",\"file_name\":\"weather-agent.zip\",\"mime_type\":\"application/zip\",\"size\":2048}");
+        var trEnd2 = new io.agentscope.core.event.ToolResultEndEvent(replyId, "c-2",
+            "present_url", io.agentscope.core.message.ToolResultState.SUCCESS);
+        var agentEnd = new AgentEndEvent(replyId);
+
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) start1, (AgentEvent) trDelta1, (AgentEvent) trEnd1,
+                (AgentEvent) start2, (AgentEvent) trDelta2, (AgentEvent) trEnd2, (AgentEvent) agentEnd));
+
+        ctrl.chat(new ChatStreamController.ChatRequest("打包", "alice", sessionId, null, null, null, null, null), null, null, null)
+            .collectList().block(Duration.ofSeconds(10));
+
+        var typeCap = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(spyBus, atLeastOnce()).emitSynthetic(eq(sessionId), anyString(),
+            typeCap.capture(), anyString());
+        long fileReadyCount = typeCap.getAllValues().stream().filter("file_ready"::equals).count();
+        assertEquals(1L, fileReadyCount);
+    }
+
+    @Test
+    void chatShouldNotAutoCaptureWhenToolResultFailed() {
+        var sessionId = "test-user-auto-url-err";
+        var spyBus = org.mockito.Mockito.spy(eventBus);
+        var skillInjectionService = mock(SkillInjectionService.class);
+        when(skillInjectionService.injectSkillReferences(any(), any(), any())).thenAnswer(inv -> inv.getArgument(0));
+        var fileConfig = mock(AgentManagerProperties.FileConfig.class);
+        when(fileConfig.externalUrlPrefixList()).thenReturn(List.of("http://platform-backend.agent-platform.svc:8080/api/v1/packages/"));
+        when(props.file()).thenReturn(fileConfig);
+        var assetStore = mock(io.agentmanager.framework.service.FileAssetStore.class);
+        var url = "http://platform-backend.agent-platform.svc:8080/api/v1/packages/pkg-err/download";
+
+        var ctrl = new ChatStreamController(chatChannel, runtimeService, turnLeaseStore,
+            workspaceInjector, sandboxRuntime, spyBus, eventStore,
+            sessionUserStore, workspaceReader, props, skillInjectionService,
+            assetStore, mcpToolRegistrar, modelCatalog, sessionTitleService);
+
+        when(turnLeaseStore.tryAcquire(sessionId)).thenReturn("tok-auto-err");
+        var replyId = "r-auto-err";
+        var start = new io.agentscope.core.event.ToolCallStartEvent(replyId, "c-err", "create_oaf_zip");
+        var trDelta = new io.agentscope.core.event.ToolResultTextDeltaEvent(replyId, "c-err",
+            "create_oaf_zip", "{\"download_url\":\"" + url + "\"}");
+        var trEnd = new io.agentscope.core.event.ToolResultEndEvent(replyId, "c-err",
+            "create_oaf_zip", io.agentscope.core.message.ToolResultState.ERROR);
+        var agentEnd = new AgentEndEvent(replyId);
+
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) start, (AgentEvent) trDelta, (AgentEvent) trEnd, (AgentEvent) agentEnd));
+
+        ctrl.chat(new ChatStreamController.ChatRequest("打包", "alice", sessionId, null, null, null, null, null), null, null, null)
+            .collectList().block(Duration.ofSeconds(10));
+
+        verify(assetStore, never()).insert(any());
+    }
+
+    @Test
     void chatShouldEmitFileReadyWithAgentRelativeDownloadUrl() {
         // 契约（docs/api-frontend-sse.md）：直连（无 X-Forwarded-Prefix）时
         // file_ready.download_url 固定为相对路径 "/files/{id}"，由前端拼 AGENT_BASE。

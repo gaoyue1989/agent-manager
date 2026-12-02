@@ -305,4 +305,53 @@ class AguiRunControllerParityTest {
         assertTrue(frames.stream().anyMatch(f -> f.data() != null && f.data().contains("confirm_routed")));
         assertTrue(frames.stream().anyMatch(f -> f.data() != null && f.data().contains("RUN_FINISHED")));
     }
+
+    @Test
+    void runsShouldAutoCaptureWhitelistedExternalUrlAndDeduplicate() {
+        var threadId = "t-auto-url-1";
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-auto");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+
+        var fileConfig = mock(io.agentmanager.framework.config.AgentManagerProperties.FileConfig.class);
+        when(fileConfig.externalUrlPrefixList()).thenReturn(List.of("http://platform-backend.agent-platform.svc:8080/api/v1/packages/"));
+        var mockProps = mock(io.agentmanager.framework.config.AgentManagerProperties.class);
+        when(mockProps.file()).thenReturn(fileConfig);
+        var assetStore = mock(io.agentmanager.framework.service.FileAssetStore.class);
+        var url = "http://platform-backend.agent-platform.svc:8080/api/v1/packages/pkg-agui/download";
+        var existing = new io.agentmanager.framework.service.FileAssetStore.FileAsset(
+            "fid-agui-1", "u-1", null, null, "agent-pkg.zip", "agent-pkg.zip",
+            "application/zip", 1024L, "external", url, "generated", "injected", java.time.LocalDateTime.now());
+        when(assetStore.findByStorage("external", url)).thenReturn(java.util.Optional.of(existing));
+        ReflectionTestUtils.setField(controller, "fileAssetStore", assetStore);
+        ReflectionTestUtils.setField(controller, "cachedFileDelivery",
+            new io.agentmanager.framework.service.FileDeliveryService(assetStore, mockProps));
+
+        var s1 = new io.agentscope.core.event.ToolCallStartEvent("r-au", "c-1", "create_oaf_zip");
+        var d1 = new io.agentscope.core.event.ToolResultTextDeltaEvent("r-au", "c-1", "create_oaf_zip",
+            "{\"file_name\":\"agent-pkg.zip\",\"download_url\":\"" + url + "\"}");
+        var e1 = new io.agentscope.core.event.ToolResultEndEvent("r-au", "c-1", "create_oaf_zip",
+            io.agentscope.core.message.ToolResultState.SUCCESS);
+        var s2 = new io.agentscope.core.event.ToolCallStartEvent("r-au", "c-2", "present_url");
+        var d2 = new io.agentscope.core.event.ToolResultTextDeltaEvent("r-au", "c-2", "present_url",
+            "{\"file_id\":\"fid-agui-1\",\"file_name\":\"agent-pkg.zip\",\"mime_type\":\"application/zip\",\"size\":1024}");
+        var e2 = new io.agentscope.core.event.ToolResultEndEvent("r-au", "c-2", "present_url",
+            io.agentscope.core.message.ToolResultState.SUCCESS);
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just(s1, d1, e1, s2, d2, e2, new AgentEndEvent("r-au")));
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-au",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "pack")), null),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        long fileReadyCount = frames.stream()
+            .filter(f -> f.data() != null && f.data().contains("file_ready") && f.data().contains("fid-agui-1"))
+            .count();
+        assertEquals(1L, fileReadyCount);
+        verify(assetStore).updateReplyId("fid-agui-1", "r-au");
+        verify(assetStore).updateSessionId("fid-agui-1", threadId);
+    }
 }

@@ -201,6 +201,7 @@ public class ChatStreamController {
         new java.util.concurrent.ConcurrentHashMap<>();
 
     private static final int PRESENT_FILE_BUFFER_MAX = 64 * 1024;
+    private volatile io.agentmanager.framework.service.FileDeliveryService cachedFileDelivery;
 
     private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
         new com.fasterxml.jackson.databind.ObjectMapper();
@@ -646,6 +647,7 @@ public class ChatStreamController {
             // 按 turn 粒度隔离：清理只删本 turn 登记过的 key，toolCallId 跨 session 不可能
             // 撞 key，并行 turn 的桶不受影响（A4）
             var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+            var emittedFileIds = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
 
             // 工具摘要累积器（turn 级）：累积 delta 参数/结果，在 END 事件合成人可读摘要帧。
             // 与 turn 同生命周期——放在订阅回调之外创建，避免被 Reactor 的取消回调连带清理。
@@ -809,7 +811,7 @@ public class ChatStreamController {
                     .subscribe(
                         event -> handleEventAndEmit(event, finalSessionId, replyId, lease,
                             finalUserId, sink, turnEnded, turnStartedAt, sandboxRebuildNotified,
-                            turnBucketKeys, toolSummary, forwardedPrefix, body.skills(), usage,
+                            turnBucketKeys, emittedFileIds, toolSummary, forwardedPrefix, body.skills(), usage,
                             directReturnSignal, directReturnJoiner, stageProgress),
                         e -> {
                             log.warn("session chat stream error (sid={}): {}", finalSessionId, e.getMessage());
@@ -934,6 +936,7 @@ public class ChatStreamController {
                                     java.util.concurrent.atomic.AtomicLong turnStartedAt,
                                     java.util.concurrent.atomic.AtomicBoolean sandboxRebuildNotified,
                                     java.util.Set<String> turnBucketKeys,
+                                    java.util.Set<String> emittedFileIds,
                                     TurnToolSummaryTracker toolSummary,
                                     String forwardedPrefix,
                                     java.util.List<String> turnSkills,
@@ -1013,12 +1016,15 @@ public class ChatStreamController {
             }
         }
 
-        // 产出文件工具（present_file/present_url）结果累积（同样按登记名判定）
         if (event instanceof ToolResultTextDeltaEvent trd
-                && (isTool(trd.getToolCallId(), "present_file", trd.getToolCallName())
-                    || isTool(trd.getToolCallId(), "present_url", trd.getToolCallName()))) {
-            turnBucketKeys.add(trd.getToolCallId());
-            accumulatePresentFile(trd.getToolCallId(), String.valueOf(trd.getDelta()));
+                && trd.getToolCallId() != null
+                && !AgentEventSseSerializer.isRemoteForwarded(event)) {
+            boolean explicitFileTool = isTool(trd.getToolCallId(), "present_file", trd.getToolCallName())
+                || isTool(trd.getToolCallId(), "present_url", trd.getToolCallName());
+            if (explicitFileTool || fileDelivery().hasExternalUrlAllowlist()) {
+                turnBucketKeys.add(trd.getToolCallId());
+                accumulatePresentFile(trd.getToolCallId(), String.valueOf(trd.getDelta()), explicitFileTool);
+            }
         }
 
         // 工具摘要累积（tool_call_summary/tool_result_preview 帧的数据源）。
@@ -1078,12 +1084,17 @@ public class ChatStreamController {
         // （前端忽略该帧、e2e 终态归一仍取 permission_ask），closeSession 由紧随的
         // endTurn 统一执行——先刷缓冲/落库再放锁，confirm 排队抢锁时快照必然已可见。
 
-        // 产出文件工具完成合成 file_ready（present_url 与 present_file 返回同构 JSON，
-        // 复用同一条下载卡片链路；外部交付物经 /files/{id} 代理下载）
         if (event instanceof ToolResultEndEvent tre
-                && ("present_file".equals(tre.getToolCallName())
-                    || "present_url".equals(tre.getToolCallName()))) {
-            emitFileReadyViaEventBus(sessionId, replyId, tre.getToolCallId(), forwardedPrefix);
+                && tre.getToolCallId() != null
+                && !AgentEventSseSerializer.isRemoteForwarded(event)) {
+            if (tre.getState() != null && tre.getState() != io.agentscope.core.message.ToolResultState.SUCCESS) {
+                presentFileBuffers.remove(tre.getToolCallId());
+            } else if (isTool(tre.getToolCallId(), "present_file", tre.getToolCallName())
+                    || isTool(tre.getToolCallId(), "present_url", tre.getToolCallName())) {
+                emitFileReadyViaEventBus(sessionId, replyId, tre.getToolCallId(), forwardedPrefix, emittedFileIds);
+            } else if (fileDelivery().hasExternalUrlAllowlist()) {
+                captureAndEmitExternalUrls(sessionId, replyId, userId, tre.getToolCallId(), forwardedPrefix, emittedFileIds);
+            }
         }
 
         // AGENT_END（仅 lead 自身事件）：远程子 agent 转发的 AGENT_END（source 非空）只是
@@ -1250,27 +1261,58 @@ public class ChatStreamController {
         }
     }
 
-    private void accumulatePresentFile(String toolCallId, String delta) {
+    private void accumulatePresentFile(String toolCallId, String delta, boolean explicitFileTool) {
         if (toolCallId == null) return;
         var buf = presentFileBuffers.computeIfAbsent(toolCallId, k -> new StringBuilder());
         synchronized (buf) {
             int room = PRESENT_FILE_BUFFER_MAX - buf.length();
             if (room <= 0) {
-                log.warn("present_file result buffer overflow for toolCallId {}, dropping tail", toolCallId);
+                if (explicitFileTool) {
+                    log.warn("present_file result buffer overflow for toolCallId {}, dropping tail", toolCallId);
+                }
                 return;
             }
-            // 溢出保留头部、截去尾部（原实现单个 delta 超限会整段丢弃，桶里空无一字）：
-            // file_id/file_name 等元数据固定在 JSON 前部，头部留存即可被 parseFileResult 正则救回
             if (delta.length() > room) {
-                log.warn("present_file result buffer overflow for toolCallId {}, dropping tail", toolCallId);
+                if (explicitFileTool) {
+                    log.warn("present_file result buffer overflow for toolCallId {}, dropping tail", toolCallId);
+                }
                 delta = delta.substring(0, room);
             }
             buf.append(delta);
         }
     }
 
+    private io.agentmanager.framework.service.FileDeliveryService fileDelivery() {
+        var cached = cachedFileDelivery;
+        if (cached == null) {
+            cached = new io.agentmanager.framework.service.FileDeliveryService(fileAssetStore, props);
+            cachedFileDelivery = cached;
+        }
+        return cached;
+    }
+
+    private void captureAndEmitExternalUrls(String sessionId, String replyId, String userId,
+                                            String toolCallId, String forwardedPrefix,
+                                            java.util.Set<String> emittedFileIds) {
+        var buf = presentFileBuffers.remove(toolCallId);
+        if (buf == null) return;
+        String raw;
+        synchronized (buf) { raw = buf.toString(); }
+        var delivery = fileDelivery();
+        for (var asset : delivery.captureExternalUrls(userId, raw)) {
+            if (emittedFileIds != null && !emittedFileIds.add(asset.id())) {
+                continue;
+            }
+            var payload = delivery.buildFileReadyPayload(asset, forwardedPrefix);
+            eventBus.emitSynthetic(sessionId, replyId, "file_ready",
+                AgentEventSseSerializer.payload(payload));
+            delivery.bindToSessionIfUnowned(asset, sessionId, replyId);
+            log.info("auto file_ready emitted for {} (sid={})", asset.fileName(), sessionId);
+        }
+    }
+
     private void emitFileReadyViaEventBus(String sessionId, String replyId, String toolCallId,
-                                         String forwardedPrefix) {
+                                         String forwardedPrefix, java.util.Set<String> emittedFileIds) {
         var buf = presentFileBuffers.remove(toolCallId);
         if (buf == null) return;
         String json;
@@ -1286,18 +1328,18 @@ public class ChatStreamController {
                 return;
             }
             var fileId = node.get("file_id").asText();
+            if (emittedFileIds != null && !emittedFileIds.add(fileId)) {
+                return;
+            }
             var payload = new LinkedHashMap<String, Object>();
             payload.put("type", "file_ready");
             payload.put("file_id", fileId);
             payload.put("file_name", node.get("file_name").asText());
             payload.put("mime_type", node.has("mime_type") ? node.get("mime_type").asText() : null);
             payload.put("size", node.has("size") ? node.get("size").asLong() : 0);
-            // subpath-routing-design §3.1：经代理（有 X-Forwarded-Prefix）访问时下发从域名根
-            // 解析的完整路径（客户端免拼前缀）；直连维持 /files/{id} 服务根相对路径（旧契约）
             payload.put("download_url", (forwardedPrefix == null ? "" : forwardedPrefix) + "/files/" + fileId);
             eventBus.emitSynthetic(sessionId, replyId, "file_ready",
                 AgentEventSseSerializer.payload(payload));
-            // 回写 reply_id 和 session_id 到 file_asset，供历史回放按消息/会话维度分发卡片
             fileAssetStore.updateReplyId(fileId, replyId);
             fileAssetStore.updateSessionId(fileId, sessionId);
             log.info("file_ready emitted for {} (sid={})", node.get("file_name").asText(), sessionId);
