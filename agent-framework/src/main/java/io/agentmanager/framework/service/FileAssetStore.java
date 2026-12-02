@@ -289,6 +289,43 @@ public class FileAssetStore {
         }
     }
 
+    public List<FileAsset> listGeneratedBySession(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return List.of();
+        }
+        return queryGenerated(sessionId, null);
+    }
+
+    public List<FileAsset> listGeneratedByReply(String sessionId, String replyId) {
+        if (sessionId == null || sessionId.isBlank() || replyId == null || replyId.isBlank()) {
+            return List.of();
+        }
+        return queryGenerated(sessionId, replyId);
+    }
+
+    private List<FileAsset> queryGenerated(String sessionId, String replyId) {
+        var result = new ArrayList<FileAsset>();
+        var sql = replyId == null
+            ? "SELECT * FROM " + tableNames.fileAsset() + " WHERE session_id = ? AND origin = 'generated' ORDER BY created_at ASC"
+            : "SELECT * FROM " + tableNames.fileAsset() + " WHERE session_id = ? AND reply_id = ? AND origin = 'generated' ORDER BY created_at ASC";
+        try (var conn = dataSource.getConnection();
+             var stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, sessionId);
+            if (replyId != null) {
+                stmt.setString(2, replyId);
+            }
+            try (var rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    result.add(map(rs));
+                }
+            }
+            return result;
+        } catch (Exception e) {
+            log.warn("FileAssetStore: queryGenerated failed (sid={}, rid={}): {}", sessionId, replyId, e.getMessage());
+            throw new IllegalStateException("failed to query generated file assets", e);
+        }
+    }
+
     private static FileAsset map(ResultSet rs) throws SQLException {
         return new FileAsset(
             rs.getString("id"),
