@@ -510,6 +510,9 @@ public class SessionEventStore {
      */
     private boolean tryRepairReplyIndex(String sessionId) {
         long now = System.currentTimeMillis();
+        if (lastIndexRepairAt.size() >= 4096) {
+            lastIndexRepairAt.clear();
+        }
         var prev = lastIndexRepairAt.putIfAbsent(sessionId, now);
         if (prev != null) {
             if (now - prev < INDEX_REPAIR_COOLDOWN_MS) {
@@ -652,6 +655,7 @@ public class SessionEventStore {
             pending.remove(sessionId);
         }
         releaseSeq(sessionId);
+        lastIndexRepairAt.remove(sessionId);
         try {
             return eventLog.deleteSession(sessionId);
         } catch (Exception e) {

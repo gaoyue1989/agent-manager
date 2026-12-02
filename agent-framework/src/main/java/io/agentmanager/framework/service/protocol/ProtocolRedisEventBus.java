@@ -261,6 +261,9 @@ public class ProtocolRedisEventBus implements AgentProtocolEventBus {
         long now = System.currentTimeMillis();
         var last = lastDegradedLogAt.get(key);
         if (last == null || now - last > 60_000) {
+            if (lastDegradedLogAt.size() >= 4096) {
+                lastDegradedLogAt.clear();
+            }
             lastDegradedLogAt.put(key, now);
             log.warn("[ProtocolEventBus] redis {} failed for task {}, degraded to in-memory bus: {}",
                 op, taskId, e.getMessage());

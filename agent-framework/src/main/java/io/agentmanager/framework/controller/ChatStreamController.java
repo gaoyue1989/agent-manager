@@ -622,6 +622,7 @@ public class ChatStreamController {
             // 模型连接池等）：每 15s 向 sink 直发一帧 waiting，首个 SDK 事件或任一终态即停。
             // 心跳帧不进 EventBus、不落库（与租约等待帧同词表，前端零改动、durable 续传不含）。
             var firstFeedbackSeen = new java.util.concurrent.atomic.AtomicBoolean(false);
+            var busSub = new java.util.concurrent.atomic.AtomicReference<reactor.core.Disposable>();
             var heartbeat = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<?>>(
                 WAIT_HEARTBEAT.scheduleAtFixedRate(() -> {
                     if (!firstFeedbackSeen.get()) {
@@ -746,7 +747,7 @@ public class ChatStreamController {
                 }
 
                 // ===== 5. 先订阅 EventBus =====
-                eventBus.subscribe(finalSessionId, 0, replyId)
+                busSub.set(eventBus.subscribe(finalSessionId, 0, replyId)
                     .subscribe(
                         sse -> {
                             // 首个**带 data** 的帧（SDK 事件/合成摘要/error）才算反馈：
@@ -776,7 +777,7 @@ public class ChatStreamController {
                         () -> {
                             cancelHeartbeat(heartbeat);
                             sink.complete();
-                        });
+                        }));
 
                 // ===== 6. 启动 agent 执行 =====
                 // sendStream 的**同步**异常也必须落在这个 try 里：它抛之前租约已经到手，
@@ -880,6 +881,10 @@ public class ChatStreamController {
             sink.onCancel(() -> {
                 log.info("[chat] SSE disconnected, agent execution continues (sid={}, rid={})",
                     finalSessionId, replyId);
+                var sub = busSub.getAndSet(null);
+                if (sub != null) {
+                    sub.dispose();
+                }
                 cancelHeartbeat(heartbeat);
                 orphanTurnWatchdog.schedule(() -> {
                     if (!turnEnded.get()) {

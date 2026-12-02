@@ -95,6 +95,13 @@ public class ConfirmController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private io.agentmanager.framework.sandbox.opensandbox.SandboxLifecycleManager sandboxLifecycle;
 
+    private final OrphanTurnWatchdog orphanTurnWatchdog = new OrphanTurnWatchdog();
+
+    @jakarta.annotation.PreDestroy
+    void shutdownWatchdog() {
+        orphanTurnWatchdog.shutdown();
+    }
+
     /** Spring 装配入口（含远程确认桥） */
     @org.springframework.beans.factory.annotation.Autowired
     public ConfirmController(AgentRuntimeService runtimeService,
@@ -403,7 +410,7 @@ public class ConfirmController {
             }
 
             // ===== 4. 先订阅 EventBus → SSE =====
-            eventBus.subscribe(finalSessionId, 0, replyId)
+            var busSub = eventBus.subscribe(finalSessionId, 0, replyId)
                 .subscribe(
                     sse -> sink.next(sse),
                     e -> {
@@ -451,6 +458,14 @@ public class ConfirmController {
             sink.onCancel(() -> {
                 log.info("SSE disconnected, agent execution continues on confirm-stream (sid={}, rid={})",
                     finalSessionId, replyId);
+                busSub.dispose();
+                orphanTurnWatchdog.schedule(() -> {
+                    if (!turnEnded.get()) {
+                        log.warn("orphan confirm turn grace expired ({}ms), force-releasing lease (sid={}, rid={})",
+                            OrphanTurnWatchdog.GRACE_MS, finalSessionId, replyId);
+                        endTurnAndLifecycle(eventBus, lease, finalSessionId, replyId, turnEnded);
+                    }
+                }, finalSessionId, replyId);
             });
 
         }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
