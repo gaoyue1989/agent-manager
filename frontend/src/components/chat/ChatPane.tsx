@@ -14,11 +14,17 @@ import { appendStageStep, groupRenderItems, setTurnSummary } from "@/lib/stage-p
 import { classifyConfirmFailure, createConfirmCard, type ConfirmCard, type ConfirmResult } from "@/lib/confirm-card";
 import { isQuotaError, makeQuotaError, parseQuota409, quotaFromSseError, stopThreadUrl } from "@/lib/sandbox-quota";
 import { contextMessagesFromHistory, isWelcomeState } from "@/lib/session-context";
+import { readSseStream } from "@/lib/sse";
 import MessageItem from "./MessageItem";
 import PermissionCard from "./PermissionCard";
 import QuotaErrorCard from "./QuotaErrorCard";
 import type { AttachItem, ChatMsg, FileCard, ModelOption, ThreadItem } from "./types";
 import { IconArrowUp, IconHistory, IconLoader, IconPaperclip, IconPlus, IconSparkles, IconX } from "./icons";
+
+// 订阅空闲阈值：服务端每 20s 写一帧 comment 心跳（AGENT_SSE_HEARTBEAT_SECONDS），
+// 超过 2× 心跳仍无任何字节即视为连接失效，按游标重订阅（durable 回放保证不丢事件）。
+const SUBSCRIBE_IDLE_TIMEOUT_MS = 45_000;
+const TERMINAL_EVENT_TYPES = new Set(["done", "interrupted", "error", "cancelled"]);
 
 // ChatPaneProps 对话面板通用化（M4 抽取自发布助手页，行为零差异回归）：
 // agentBase 数据面地址（proxy 反代 /agent/{short}/*，X-User-Id 由 proxy 注入）；
@@ -429,31 +435,6 @@ export default function ChatPane({
     return { handlePayload, finish };
   }, [updateLastAssistant]);
 
-  /** 读取 SSE 响应体并逐帧分发（POST /threads/chat 与 GET /subscribe 续传共用） */
-  const readSseResponse = useCallback(async (resp: Response, handlePayload: (line: string) => void) => {
-    if (!resp.body) throw new Error("空响应体");
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = "";
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const frames = buf.split(/\r?\n\r?\n/);
-        buf = frames.pop() ?? "";
-        for (const frame of frames) {
-          for (const line of frame.split(/\r?\n/)) {
-            if (line.startsWith("data:")) handlePayload(line.slice(5));
-          }
-        }
-      }
-    } finally {
-      await reader.cancel().catch(() => {});
-      reader.releaseLock();
-    }
-  }, []);
-
   /** 消费一次 SSE 单次流（对话主入口，POST） */
   const consumeStream = useCallback(async (url: string, body: object, onAsk: (card: ConfirmCard) => void) => {
     const resp = await fetch(url, {
@@ -473,16 +454,17 @@ export default function ChatPane({
     }
     const processor = createStreamProcessor(onAsk);
     try {
-      await readSseResponse(resp, processor.handlePayload);
+      await readSseStream(resp.body, { onFrame: processor.handlePayload });
     } finally {
       processor.finish();
     }
-  }, [agentBase, createStreamProcessor, readSseResponse]);
+  }, [createStreamProcessor]);
 
   /**
    * 刷新/切换会话恢复：turn 仍在执行时订阅 GET /subscribe 续传（durable SSE）。
    * afterSeq 取 /status 的 latest_event_seq——seq 单调递增，之后产生的事件必然 > 该值，
    * 状态查询与订阅建立之间的空窗不会漏事件；replyId 过滤本轮 turn，避免误吞并发新 turn 的事件。
+   * 连接空闲超过阈值（无 data/comment 任何字节）时按已收游标重订阅，半开连接不会让 UI 永远停在执行中。
    */
   const resumeTurn = useCallback(async (sid: string) => {
     if (resumeRef.current) return;
@@ -514,13 +496,39 @@ export default function ChatPane({
       setMessages((prev) => [...prev, { role: "assistant", content: "", confirm: card }]);
     });
     try {
-      const afterSeq = Number(status.latest_event_seq) || 0;
+      let cursor = Number(status.latest_event_seq) || 0;
+      let terminated = false;
+      let stalled = 0;
+      const handleFrame = (line: string) => {
+        try {
+          if (TERMINAL_EVENT_TYPES.has(JSON.parse(line)?.type)) terminated = true;
+        } catch { /* 非 JSON 数据帧交给业务处理器 */ }
+        processor.handlePayload(line);
+      };
       const reply = status.reply_id ? `&replyId=${encodeURIComponent(status.reply_id)}` : "";
-      const resp = await fetch(
-        `${agentBase}/threads/${encodeURIComponent(sid)}/subscribe?afterSeq=${afterSeq}${reply}`,
-        { headers: { Accept: "text/event-stream" }, signal: controller.signal });
-      if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
-      await readSseResponse(resp, processor.handlePayload);
+      for (;;) {
+        const resp = await fetch(
+          `${agentBase}/threads/${encodeURIComponent(sid)}/subscribe?afterSeq=${cursor}${reply}`,
+          { headers: { Accept: "text/event-stream" }, signal: controller.signal });
+        if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+        // 空闲超时（无任何字节，含心跳）或代理提前 EOF：按已收到的最大 seq 重订阅续传。
+        const { lastSeq } = await readSseStream(resp.body, {
+          onFrame: handleFrame,
+          idleTimeoutMs: SUBSCRIBE_IDLE_TIMEOUT_MS,
+        });
+        if (lastSeq > cursor) {
+          cursor = lastSeq;
+          stalled = 0;
+        }
+        if (terminated) break;
+        // 没有终态帧就收流：只有 /status 仍判活跃才重连，否则视为已结束。
+        const probe = await fetch(
+          `${agentBase}/threads/${encodeURIComponent(sid)}/status`, { signal: controller.signal });
+        if (!probe.ok) break;
+        const next = await probe.json();
+        if (next?.state !== "working" && next?.state !== "interrupted") break;
+        if (++stalled > 3) throw new Error("订阅多次重连仍未收到终态帧");
+      }
     } catch (e: any) {
       if (isQuotaError(e)) {
         // 续传中撞配额（SSE error 帧）：复用配额错误卡渲染明细（§6.3）
@@ -539,7 +547,7 @@ export default function ChatPane({
       setBusy(false);
       loadThreads();
     }
-  }, [agentBase, createStreamProcessor, readSseResponse, updateLastAssistant, loadThreads]);
+  }, [agentBase, createStreamProcessor, updateLastAssistant, loadThreads]);
 
   /** 切换到历史会话：更新本地会话 id → 回放历史消息（上下文由后端 checkpoint 自动恢复） */
   const selectSession = useCallback(async (item: ThreadItem) => {
