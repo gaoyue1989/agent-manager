@@ -1,6 +1,6 @@
 # OAF 跨集群导出发布设计（测试环境 → 生产跨集群交付）— 设计文档
 
-**日期**：2026-10-29　**状态**：设计定稿（2026-10-29）；v1 已实施合入 master（2026-10-30 PR #209，2026-11-03 PR #220 修复迭代），实施偏差见 [docs/implementation/cross-cluster-export-contract.md](../implementation/cross-cluster-export-contract.md) §9（D1-D14）
+**日期**：2026-12-02　**状态**：设计定稿（2026-10-29）；v1 已实施合入 master（2026-10-30 PR #209，2026-11-03 PR #220 修复迭代）；2026-12-02 chart 0.2.0 生产化改造（§6 注记），实施偏差见 [docs/implementation/cross-cluster-export-contract.md](../implementation/cross-cluster-export-contract.md) §9（D1-D14）
 
 > 本文档记录 2026-10-29 评审定稿的跨集群导出发布方案。四项关键决议见 §0，正文按决议编写；被否决的备选路径（独立镜像同步服务、values 占位符脱敏）仅在 §0 与 §13 v2 演进中留痕。配套可交互原型 [demo/cross-cluster-export-demo.html](demo/cross-cluster-export-demo.html)（单文件离线可开：导出发布页 / 运维默认配置 / 生产部署 / 交付包与 DoD）。
 
@@ -101,12 +101,21 @@
 与控制面 chart `charts/oaf-platform`（backend/frontend/router 自举）完全分离，新增 `charts/oaf-agent`，**只渲染单个业务 agent 运行时**，交付时固定版本。模板清单：
 
 - `deployment.yaml`：initContainer 注入配置 + 主容器（基础镜像）+ probes；
-- `service.yaml`、`ingress.yaml`：路由双模式（router/host），语义对齐 `INGRESS_HOST_SUFFIX`；
+- `service.yaml`、`ingress.yaml`、`blocked-backend.yaml`：host 模式 Ingress（可选），内置内部路径排除表；
 - `configmap.yaml` / `secret.yaml`：`envFrom` 两源（对齐平台既有 per-service CM + Secret 模式）；
-- `mysql-init-job.yaml`（可选，`mysql.createDatabase: true` 时启用）：pre-install hook Job 幂等建库（`CREATE DATABASE IF NOT EXISTS`）；
-- `serviceaccount.yaml`、`_helpers.tpl`、`NOTES.txt`。
+- `_helpers.tpl`、`NOTES.txt`。
 
-deployment 核心节选：
+> **2026-12-02 chart 0.2.0 生产化改造**（本节与 §7.3 示例、§11、§13 中涉及下列各项的表述以本注记为准，实施口径见 [实施契约 §6](../implementation/cross-cluster-export-contract.md)）：
+>
+> - 不建库：移除 `mysql-init-job.yaml`，checkpoint 库由运维在部署前建好；
+> - 不含 router 子路径模式：`ingress.enabled=false` 时不渲染 Ingress，子路径路由由生产环境单独配置的 nginx 直连 Service 承接；
+> - 不创建 ServiceAccount：业务 Pod 落 namespace default SA，Pod 级 `automountServiceAccountToken: false` 不变；
+> - 只挂已存在 PVC（chart 不创建 PV/PVC）：`persistence.existingClaim` 以两个 subPath 把 `/config` 与 `/data/files` 可写挂进 Pod，包目录为空才播种，之后 PVC 为准——`/config` 可原位修改（skills 下一轮生效，AGENTS.md / mcp-configs 改后 `POST /admin/reload`）；
+> - 新增 `nodeSelector`、`podSecurityContext` 透传。
+>
+> values 契约与外部 nginx 接管约定的单一信息源是 [charts/oaf-agent/README.md](../../charts/oaf-agent/README.md)。backend 导出渲染未随本次改动调整，仍写出 `ingress.mode`、`mysql.createDatabase` 等已被 chart 忽略的键。
+
+deployment 核心节选（0.1.0 形态，未挂 PVC 时的默认渲染仍然如此）：
 
 ```yaml
 initContainers:
@@ -131,7 +140,7 @@ volumes:
 设计说明：
 
 - initContainer 替代单集群的 PVC subPath 挂载——生产环境无共享 PVC 依赖，配置随镜像分发；
-- checkpoint 库名沿用 issue #142 派生规则 `{基库}_{k8s名}`（如 `oaf_checkpoint_travel_agent`），由 hook Job 幂等建库或运维预建；
+- checkpoint 库名沿用 issue #142 派生规则 `{基库}_{k8s名}`（如 `oaf_checkpoint_travel_agent`），由运维在部署前建好（chart 0.2.0 起不建库）；
 - 默认 `replicas >= 2`、无 `sessionAffinity`，多副本横向扩展语义与单集群一致；
 - **自包含性（4 件套可独立部署，v1 验收前提）**：chart 不硬编码 namespace（release 名与 `-n` 由部署方指定）、不引用平台任何对象（共享 PVC `platform-data` / platform-router / platform backend / platform_config）；MySQL/Redis/OTel/沙箱地址、`imagePullSecrets`、路由 host 全部来自 values——满足后在任一全新 namespace 仅凭 4 件套即可部署成功（见 §13 DoD）。
 
@@ -345,7 +354,7 @@ v1 中 `approving → approved → deploying` 由运维在平台人工推进（�
 
 - chart 无本地有状态：`/config` 为 emptyDir 只读副本（每次 Pod 重建即恢复，可丢弃/可重建）；checkpoint/Redis/OTel 全部指向生产共享存储；
 - 默认 replicas ≥ 2、无 `sessionAffinity`，任意请求可落任意副本；
-- 多服务隔离沿用 per-service 派生：checkpoint 库 `{基库}_{k8s名}`（幂等建库 hook）、Redis 前缀 `{k8s名}:`，与 issue #142 规则一致。
+- 多服务隔离沿用 per-service 派生：checkpoint 库 `{基库}_{k8s名}`（部署前建好）、Redis 前缀 `{k8s名}:`，与 issue #142 规则一致。
 
 ## 12. 安全与审计
 
@@ -363,10 +372,10 @@ v1 中 `approving → approved → deploying` 由运维在平台人工推进（�
 2. 导出发布页（前端）+ `export/preview` / `POST export` API + 导出单状态机；
 3. go-containerregistry 构建并直推指定镜像仓库；
 4. values（四层合并 + 明文 secretEnv）/ manifest 渲染与下载；
-5. 新 chart `charts/oaf-agent`（initContainer / 双模式 ingress / mysql hook）；
+5. 新 chart `charts/oaf-agent`（initContainer / host 模式 ingress / 已存在 PVC 挂载）；
 6. 人工状态推进；审批通过后人工调用已有 HTTP 部署接口。
 
-**v1 完成定义（DoD）**：仅凭 4 件套（chart 固定版本 + 基础镜像 + OAF 镜像 + values）在任一**全新 namespace** 执行一次 `helm upgrade --install` 部署成功——建库 hook 执行、initContainer 注入 /config、Pod Ready、`/.well-known/agent-card.json` 可达，全程不依赖平台 backend / 共享 PVC / platform_config；验证手段为 charts-ci 增加 `oaf-agent` 的 helm lint + template 渲染矩阵（CI 占位必填值渲染全量对象）+ kind 集群以样例 values 部署冒烟。
+**v1 完成定义（DoD）**：仅凭 4 件套（chart 固定版本 + 基础镜像 + OAF 镜像 + values）在任一**全新 namespace** 执行一次 `helm upgrade --install` 部署成功——库预先建好（v1 为建库 hook 执行）、initContainer 注入 /config、Pod Ready、`/.well-known/agent-card.json` 可达，全程不依赖平台 backend / 共享 PVC / platform_config；验证手段为 charts-ci 增加 `oaf-agent` 的 helm lint + template 渲染矩阵（CI 占位必填值渲染全量对象）+ kind 集群以样例 values 部署冒烟。
 
 **v2（可选演进）**：
 
@@ -383,4 +392,4 @@ v1 中 `approving → approved → deploying` 由运维在平台人工推进（�
 - [package-online-edit-design.md](package-online-edit-design.md) — 配置包文本编辑复用其在线编辑交互与安全校验思路；导出快照落 `export_package_marks` 表（不派生 oaf_packages 记录）；
 - [platform-default-config-secret-design.md](platform-default-config-secret-design.md) — sensitiveKeys 清单与「普通键 CM / 敏感键 Secret」路由模式同源；
 - [console-user-workspace-split-design.md](console-user-workspace-split-design.md) — workspaces 实体与角色模型（owner/admin/member）；
-- [subpath-routing-design.md](subpath-routing-design.md) — router/host 双模式路由语义，chart ingress 段对齐。
+- [subpath-routing-design.md](subpath-routing-design.md) — 平台自身的 router/host 双模式路由语义；oaf-agent chart 0.2.0 起只含 host 模式 Ingress，子路径由外部 nginx 承接。

@@ -1,7 +1,7 @@
 # OAF 跨集群导出发布 · 文件级实施契约
 
 上游设计：[../design/cross-cluster-export-design.md](../design/cross-cluster-export-design.md)（下文引用为「设计 §N」）
-日期：2026-10-29　状态：契约定稿（2026-10-29）；已实施（2026-10-30 PR #209，偏差记录见 §9）
+日期：2026-12-02　状态：契约定稿（2026-10-29）；已实施（2026-10-30 PR #209，偏差记录见 §9）；2026-12-02 chart 0.2.0 生产化改造（§6，backend 导出渲染未动）
 
 本文档把设计拆解为 5 个可独立开工/验收的施工单元，给出**到文件级**的改动清单与签名契约。所有签名/路径均已对照当前代码核实（引用 `file:line`）；与设计的偏差集中记录于 §9。
 
@@ -323,7 +323,7 @@ Handler 文件：`backend/internal/handler/export.go`（U2）；workspaceconfig 
 | 键 | 取值 | 实现依据 |
 |----|------|----------|
 | `AGENT_CONFIG_DIR` / `AGENT_WORKSPACE_DIR` / `SERVER_HOST` / `SERVER_PORT` | `/config` / `/workspace` / `0.0.0.0` / `8100` | 平台保留键（objects.go:18-19，AgentPort=8100 objects.go:27） |
-| `CHECKPOINT_JDBC_URL` | L1 `CHECKPOINT_JDBC_BASE` 派生 `{基库}_{short}`（`-`→`_`，总长 ≤64）+ `createDatabaseIfNotExist=true` | **复用** `deriveCheckpointURL`/`checkpointDBNameFor`（publishisolation.go:50-101，传 short 名，不复制逻辑）；建库另有 chart hook Job 双保险（§6） |
+| `CHECKPOINT_JDBC_URL` | L1 `CHECKPOINT_JDBC_BASE` 派生 `{基库}_{short}`（`-`→`_`，总长 ≤64）+ `createDatabaseIfNotExist=true` | **复用** `deriveCheckpointURL`/`checkpointDBNameFor`（publishisolation.go:50-101，传 short 名，不复制逻辑）；库须在部署前建好，chart 不含建库逻辑（§6；库已存在时该参数为 no-op，kind 实测受限账号可启动） |
 | `AGENT_REDIS_PREFIX` | `{short}:` | 复用 `redisPrefixFor`（publishisolation.go:105-107） |
 | `image.base` / `image.oaf` / `image.oafDigest` | 请求 baseImage / `{REGISTRY_ADDRESS}/{REGISTRY_NAMESPACE}/oaf-{short}:{marker}` / 构建回填 | 设计 §4/§5 tag 规则 |
 | `podAnnotations` | `oaf.platform/export-id: EXP-…`、`oaf.platform/package-checksum: sha256:…`（mark checksum） | 设计 §7.3 |
@@ -333,7 +333,7 @@ Handler 文件：`backend/internal/handler/export.go`（U2）；workspaceconfig 
 
 ### 5.5 values.yaml 形状（对齐设计 §7.3 示例）
 
-顶层键：`fullnameOverride`、`image.{base,oaf,oafDigest}`、`imagePullSecrets`（L1 csv 拆分）、`env`、`secretEnv`、`configInjection.{mode: initContainer, dir: /config}`、`replicas`（可选 L2，缺省走 L0）、`ingress.{mode,tls,hostSuffix}`（L1 ROUTING_*）、`mysql.createDatabase`（L1 有 `CHECKPOINT_JDBC_BASE` 即 true）、`podAnnotations`。YAML 序列化用既有直依 `gopkg.in/yaml.v3`（go.mod，**零新增依赖**），map 序列化键序为字典序（与示例顺序差异可接受，注释头部为拼接字符串：导出单号/服务/工作空间/源包版本链/chart 版本/基底镜像/明文敏感值警示行，照设计 §7.3 注释块）。
+顶层键：`fullnameOverride`、`image.{base,oaf,oafDigest}`、`imagePullSecrets`（L1 csv 拆分）、`env`、`secretEnv`、`configInjection.{mode: initContainer, dir: /config}`、`replicas`（可选 L2，缺省走 L0）、`ingress.{mode,tls,hostSuffix}`（L1 ROUTING_*）、`mysql.createDatabase`（L1 有 `CHECKPOINT_JDBC_BASE` 即 true）、`podAnnotations`。其中 `ingress.mode`、`mysql.createDatabase` 与 router 模式的 `ingress.pathPrefix` 自 chart 0.2.0 起为惰性键——chart 不再消费，导出渲染保持不变（§6.3）。YAML 序列化用既有直依 `gopkg.in/yaml.v3`（go.mod，**零新增依赖**），map 序列化键序为字典序（与示例顺序差异可接受，注释头部为拼接字符串：导出单号/服务/工作空间/源包版本链/chart 版本/基底镜像/明文敏感值警示行，照设计 §7.3 注释块）。
 
 ### 5.6 快照与 checksum
 
@@ -371,46 +371,44 @@ values/manifest 下载成功 → `log.Printf("[export_download] order=%d user=%s
 
 ## 6. charts/oaf-agent（U4，设计 §6）
 
-### 6.1 文件清单（全部新建）
+chart 0.2.0（2026-12-02 生产化改造）起：不建库、不创建 ServiceAccount、不含 router 子路径模式、只挂已存在 PVC。values 契约、外部 nginx 接管约定与部署步骤的唯一信息源是 chart 自带的 [README.md](../../charts/oaf-agent/README.md)，本节只列实施口径。
+
+### 6.1 文件清单
 
 ```
 charts/oaf-agent/
-├── Chart.yaml               # name: oaf-agent, version: 0.1.0, appVersion: "0.1.0", type: application（形态对齐 charts/oaf-platform/Chart.yaml）
+├── Chart.yaml               # name: oaf-agent, version: 0.2.0, appVersion: "0.2.0", type: application（形态对齐 charts/oaf-platform/Chart.yaml）
 ├── values.yaml              # L0 默认（§6.2）
 ├── ci-values.yaml           # CI 渲染全量对象用的占位必填值（§6.4）
 ├── .helmignore              # 常规
 ├── templates/
-│   ├── _helpers.tpl         # oaf-agent.fullname / .labels / .selectorLabels / .imageBase / .imageOaf / oaf-agent.validate（required 守卫，先例 _helpers.tpl:15-40 的 oaf.fullname/oaf.labels 与 :84 起的 oaf.validate）
-│   ├── deployment.yaml      # initContainer inject-oaf（image.oaf，command sh -c "cp -a /oaf/. /config/"，emptyDir /config）+ 主容器 agent（image.base，envFrom 两源：secret 在前 CM 在后，对齐平台 envFrom 顺序 backend/AGENTS.md）+ /health 探针（AgentPort 8100）+ HOST_NAME 注入；automountServiceAccountToken: false（issue #232 最小 SA，与单集群业务 Deployment objects.go 同款；charts-ci 有渲染断言锁）
-│   ├── service.yaml         # {fullname}-svc:8100（命名规则与单集群一致：objects.go:27-28 前缀语义由 fullname 承担）
-│   ├── ingress.yaml         # 双模式（§6.3）
-│   ├── configmap.yaml       # {fullname}-env：values.env（非敏感）
+│   ├── _helpers.tpl         # oaf-agent.fullname / .labels / .selectorLabels / .imageBase / .imageOaf / oaf-agent.validate（required 守卫，先例 oaf-platform _helpers.tpl）
+│   ├── configmap.yaml       # {fullname}-env：values.env（非敏感）；首行挂载 oaf-agent.validate（渲染期校验唯一挂载点）
 │   ├── secret.yaml          # {fullname}-env-secret：values.secretEnv（stringData）
-│   ├── mysql-init-job.yaml  # {{- if .Values.mysql.createDatabase }}：pre-install hook Job（命名 {fullname}-mysql-init；镜像用独立值 mysql.jobImage 缺省 mysql:8.0——agent-framework Java 基底不含 mysql CLI），CREATE DATABASE IF NOT EXISTS `{基库}_{short}`；helm.sh/hook: pre-install + hook-weight + hook-delete-policy；automountServiceAccountToken: false（issue #232 最小 SA，与单集群业务 Deployment objects.go 同款；charts-ci 有渲染断言锁）
-│   ├── serviceaccount.yaml  # {fullname}-sa（最小；业务 Pod 无 K8s API 依赖）；automountServiceAccountToken: false（issue #232 最小 SA，与单集群业务 Deployment objects.go 同款；charts-ci 有渲染断言锁）
-│   └── NOTES.txt            # 就绪自检：rollout status / kubectl wait job / agent-card curl 示例（风格对齐 oaf-platform NOTES.txt）
-└── README.md                # values 契约与 4 件套部署步骤
+│   ├── service.yaml         # {fullname}-svc:8100（命名规则与单集群一致：前缀语义由 fullname 承担）
+│   ├── blocked-backend.yaml # {fullname}-blocked：内部路径排除表的占位 Service（与 ingress.enabled 同开关）
+│   ├── ingress.yaml         # host 模式 Ingress（ingress.enabled=true 时渲染，§6.3）
+│   ├── deployment.yaml      # initContainer inject-oaf（image.oaf 注入 /config；挂 PVC 时目录为空才播种）+ 主容器 agent（image.base，envFrom 两源：secret 在前 CM 在后，对齐平台 envFrom 顺序 backend/AGENTS.md）+ /health 探针（AgentPort 8100）+ HOST_NAME 注入；Pod 级 automountServiceAccountToken: false（issue #232，与单集群业务 Deployment objects.go 同款；charts-ci 有渲染断言锁）
+│   └── NOTES.txt            # 就绪自检与运维说明（风格对齐 oaf-platform NOTES.txt）
+└── README.md                # values 契约、外部 nginx 接管约定与部署步骤
 ```
 
-### 6.2 必填 values（`_helpers.tpl` 的 `oaf-agent.validate` + required 守卫）
+0.1.0 的 `mysql-init-job.yaml`（pre-install 建库 hook）与 `serviceaccount.yaml`（`{fullname}-sa`）自 0.2.0 起移除：库须在部署前建好；业务 Pod 无 K8s API 依赖，落 namespace `default` SA，靠 Pod 级 `automountServiceAccountToken: false` 不投影 token。
 
-| 键 | 必填 | 说明 |
-|----|------|------|
-| `fullnameOverride` | ★ | 生产侧对象名基底（导出渲染恒写入） |
-| `image.base` | ★ | agent-framework 基础镜像完整 ref |
-| `image.oaf` | ★ | OAF 配置镜像完整 ref |
-| `env` / `secretEnv` | 可空 map | 空时 CM/Secret 仍渲染（空对象），保 envFrom 引用不悬空 |
-| `ingress.mode` | 缺省 host | `host` 需 `ingress.hostSuffix`（以 `.` 开头，validate 校验）；`router` 需 `ingress.pathPrefix` |
-| `mysql.createDatabase` | 缺省 false | true 时启用 hook Job，需 `mysql.jobImage` |
-| `imagePullSecrets` / `resources` / `replicas`（缺省 2）/ `podAnnotations` | 可选 | replicas ≥2 默认（设计 §6 无 sessionAffinity，service 不写 affinity 字段） |
+### 6.2 values 与渲染期守卫
+
+values 键、必填性与守卫清单以 chart README「values 必填项」为准（单一信息源，此处不复述）。实施口径补充两点：
+
+- `fullnameOverride` 上限 55 字符：现存最长且受 K8s 对象名 63 上限约束的派生名是 Service `{fullname}-blocked`（0.1.0 的 52 由已移除的 `{fullname}-mysql-init` 推出；K8s 并不限制 Deployment 名长度）。
+- `AGENT_WORKSPACE_DIR` 自 0.2.0 起必填且不得位于 `configInjection.dir` 之下：`/config` 挂 PVC 后可写，运行时对该变量的缺省回落会把工作区缓存写进包目录。
 
 自包含红线（设计 §6）：模板**不得出现** `platform-data`、`platform-router`、`platform_config`、平台 backend 地址；namespace 一律 `.Release.Namespace`（不硬编码，oaf-platform 先例 `_helpers.tpl:3-5` 的 oaf.namespace 语义）。
 
-### 6.3 ingress 双模式
+### 6.3 路由
 
-- `host`（默认，本工作流 E2E 验证面）：host=`{fullnameOverride}{ingress.hostSuffix}`、path `/`、pathType Prefix、仅 ssl-redirect=false 与 proxy-read/send-timeout=3600——与平台 host 模式不变量一致（backend/AGENTS.md「host 模式不变量」：无 rewrite/x-forwarded-prefix 注解）。
-- `router`：path=`/agent/{fullnameOverride}` + ingress-nginx `rewrite-target`/`use-regex`/`x-forwarded-prefix` 注解（生产集群无 platform-router，共享路由器语义由生产环境自担）——与平台「已删除注解 rewrite 模式」的差异记录 §9-D9；v1 仅 host 模式进 E2E。
-- `ingress.className` 可配（缺省空 = 集群默认 IngressClass，同 oaf-platform values.yaml ingress.className 语义）。
+- **host 模式 Ingress**（`ingress.enabled=true`，默认）：host=`{fullnameOverride}{ingress.hostSuffix}`、path `/`、pathType Prefix、仅 ssl-redirect=false 与 proxy-read/send-timeout=3600——与平台 host 模式不变量一致（backend/AGENTS.md「host 模式不变量」：无 rewrite/x-forwarded-prefix 注解）。`/internal`、`/actuator` 内部路径排除表（issue #351）改道 `{fullname}-blocked` 恒 503。`ingress.className` 可配。
+- **外部 nginx 接管**（`ingress.enabled=false`）：不渲染 Ingress 与 `{fullname}-blocked`，也不要求 `ingress.hostSuffix`；子路径等路由形态由生产环境单独配置的 nginx 直连 `{fullname}-svc:8100` 承接，剥前缀、`X-Forwarded-Prefix`、内部路径排除等约定见 chart README「外部 nginx 接管」（片段经 kind 实测）。
+- **与导出 values 的衔接**：§5.5 的导出渲染保持不变，仍会写出 `ingress.mode`、`mysql.createDatabase` 与 router 模式的 `ingress.pathPrefix`，chart 0.2.0 起不再消费这些键。`ROUTING_MODE=router` 的导出单 values 不含 `ingress.hostSuffix`，直接安装会被渲染期校验拒绝——安装前在生产覆盖文件里设 `ingress.enabled=false`（报错信息自带该指引）。
 
 ### 6.4 ci-values.yaml（helm template 渲染全量对象）
 
@@ -432,44 +430,13 @@ secretEnv:
   CHECKPOINT_PASSWORD: ci-pw
   AGENT_REDIS_URL: redis://redis:6379/0
 ingress:
-  mode: host
   hostSuffix: .ci.example.invalid
   className: nginx
-mysql:
-  createDatabase: true
-  jobImage: mysql:8.0
 ```
 
-### 6.5 charts-ci.yml 增加法（`.github/workflows/charts-ci.yml`）
+### 6.5 charts-ci（`.github/workflows/charts-ci.yml` 的 `lint-oaf-agent`）
 
-changes 过滤（charts-ci.yml:27-32 的 `charts: 'charts/**'`）已覆盖新目录，**无需改 filter**。在 `jobs` 下新增独立 job（与既有 lint 并列，未来转必需检查时单独勾选）：
-
-```yaml
-  lint-oaf-agent:
-    name: oaf-agent Chart 校验 (helm lint + template)
-    needs: changes
-    if: needs.changes.outputs.charts == 'true' || needs.changes.outputs.workflows == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
-        with:
-          version: v3.16.3
-      - name: helm lint
-        run: helm lint charts/oaf-agent
-      - name: helm template（CI 占位必填值，渲染全量对象）
-        run: |
-          helm template ci-export charts/oaf-agent -f charts/oaf-agent/ci-values.yaml > /tmp/oaf-agent-rendered.yaml
-          test -s /tmp/oaf-agent-rendered.yaml
-          grep -q 'kind: Deployment' /tmp/oaf-agent-rendered.yaml
-          grep -q 'kind: Job' /tmp/oaf-agent-rendered.yaml     # hook Job 必须渲染
-          grep -q 'kind: Ingress' /tmp/oaf-agent-rendered.yaml
-          grep -q 'kind: Secret' /tmp/oaf-agent-rendered.yaml
-```
-
-新增 job 默认非必需检查（根 AGENTS.md「分支保护」节）；转必需需仓库管理员在分支保护加勾。
-
-issue #232（2026-11-05）在此基础上追加「最小 SA 断言」步（charts-ci.yml:82-86）：`helm template --show-only` 逐对象 grep `automountServiceAccountToken: false`，锁定 serviceaccount.yaml/deployment.yaml/mysql-init-job.yaml 三处禁自动挂载（与单集群业务 Deployment objects.go:175 同款）。
+changes 过滤（`charts: 'charts/**'`）已覆盖该目录，job 定义以工作流文件为准。断言覆盖面：全量对象可渲染且不再出现 Job / ServiceAccount / `serviceAccountName`；Deployment Pod 级 `automountServiceAccountToken: false`（issue #232 回归锁，行首锚定匹配）；`ingress.enabled=false` 不渲染 Ingress 与 `-blocked`、缺 `hostSuffix` 必须 fail；已存在 PVC 双 subPath 与 `nodeSelector` 正确渲染，subPath 空 / 相同 / 嵌套与非法 `AGENT_WORKSPACE_DIR` 必须 fail；TLS 表形态缺 `secretName` 必须 fail（issue #291 回归锁）。新增 job 默认非必需检查（根 AGENTS.md「分支保护」节）。
 
 ---
 
@@ -591,7 +558,7 @@ curl -s -X PUT localhost:8080/api/v1/console/workspaces/1/config/runtime-default
 EOF
 ```
 
-（Redis URL 实测不含内嵌凭据，取自业务 secret `oaf-order-agent-env-secret` 的 AGENT_REDIS_URL 解码；同 namespace 短名等价。e2e 用 root 走通 hook 建库，生产用运维最小权限账号——§9-D10。）
+（Redis URL 实测不含内嵌凭据，取自业务 secret `oaf-order-agent-env-secret` 的 AGENT_REDIS_URL 解码；同 namespace 短名等价。checkpoint 库须在部署前建好——chart 0.2.0 起不含建库 hook，运行账号只需该库权限——§9-D10。）
 
 ### 8.5 打发布标记 → 导出
 
@@ -621,11 +588,10 @@ helm upgrade --install e2e-export /root/agent-manager/charts/oaf-agent -n oaf-ex
 
 ### 8.7 校验清单（逐条留输出证据）
 
-对象名约定：release `e2e-export` + `fullnameOverride=e2e-export-agent`（渲染 values）→ Deployment/Service/Job/Ingress 名均从 fullname 派生。
+对象名约定：release `e2e-export` + `fullnameOverride=e2e-export-agent`（渲染 values）→ Deployment/Service/Ingress 名均从 fullname 派生。
 
 ```bash
-# 1) hook Job 幂等建库执行完成
-kubectl -n oaf-export-e2e wait --for=condition=complete job/e2e-export-agent-mysql-init --timeout=120s
+# 1) checkpoint 库在部署前已建好（chart 0.2.0 起不建库）
 kubectl -n agent-platform exec deploy/oaf-mysql -- mysql -uroot -p"$MYSQL_ROOT_PW" -e "SHOW DATABASES LIKE 'oaf_checkpoint_e2e_export_agent'"
 # 2) 工作负载可用（replicas=2）
 kubectl -n oaf-export-e2e wait --for=condition=available deploy/e2e-export-agent --timeout=300s
@@ -665,8 +631,8 @@ kill %1   # 停 backend 与 port-forward；/tmp/oaf-data、/tmp/e2e-*.yaml 删�
 | D6 | 设计内矛盾取舍 | 设计 §8 `ExportOrder.ExportPackageID` 注释「在线编辑派生的新包（复用 copy-on-write）」与 §14「导出快照落 export_package_marks 表（不派生 oaf_packages 记录）」矛盾；v1 取 §14：快照只落 marks，`ExportPackageID` 恒 0（字段保留，v2 可启用）。 |
 | D7 | 边界风险 | mark 快照 FilesJSON 含二进制 base64，mediumtext 16MB 上限：超限 400 并提示改用更小包；源包自包含快照使构建不回读源包（可复现、防源包换版竞态），代价是快照体积 ≈ 包体积 ×1.33。 |
 | D8 | 运行依赖 | ImageBuilder 构建期需拉基底镜像（remote.Image）：backend 运行环境必须可达 `EXPORT_BASE_IMAGE` 指向的仓库；离线/内网部署必须显式覆盖该 env（缺省 `busybox:1.36` 指向 docker.io）。推送凭证经 backend 进程 env 注入（设计 §12.3），v1 凭证全局一份（非 per-workspace）。 |
-| D9 | 语义差异 | oaf-agent chart 的 `ingress.mode: router` 需渲染 ingress-nginx rewrite 注解（生产集群无 platform-router 承接剥前缀）——与平台「已删除注解 rewrite 模式」（subpath-routing v2 决议）不冲突：该决议针对平台自举的 router 形态，oaf-agent 的 router 模式是生产环境自担的共享路由器接线。v1 E2E 只验证 host 模式；router 模式模板存在但不进本工作流验收。 |
-| D10 | e2e 取舍 | e2e hook 建库用 root 凭据（保证 CREATE DATABASE 必然成功）；生产 values 应使用具备 `{基库}_%` 授权的最小权限账号（对齐 publishisolation.go:5-6 前提）。e2e 的本地 backend 与集群内 backend 各自独立元数据库（oaf_platform_export_e2e），但**共享同一 kind 集群**：e2e 服务名带 `e2e-export` 前缀隔离；测试集群内源服务 Pod 状态不阻塞导出链路。 |
+| D9 | 语义差异 | oaf-agent chart 的 `ingress.mode: router` 需渲染 ingress-nginx rewrite 注解（生产集群无 platform-router 承接剥前缀）——与平台「已删除注解 rewrite 模式」（subpath-routing v2 决议）不冲突：该决议针对平台自举的 router 形态，oaf-agent 的 router 模式是生产环境自担的共享路由器接线。v1 E2E 只验证 host 模式；router 模式模板存在但不进本工作流验收。**2026-12-02 chart 0.2.0 起移除 router 模式**（子路径路由改由生产环境单独配置的 nginx 承接，`ingress.enabled=false`），本条仅存历史。 |
+| D10 | e2e 取舍 | v1 e2e 用 root 凭据走通 chart 0.1.0 的 hook 建库（保证 CREATE DATABASE 必然成功）；生产 values 应使用具备 `{基库}_%` 授权的最小权限账号（对齐 publishisolation.go:5-6 前提）。e2e 的本地 backend 与集群内 backend 各自独立元数据库（oaf_platform_export_e2e），但**共享同一 kind 集群**：e2e 服务名带 `e2e-export` 前缀隔离；测试集群内源服务 Pod 状态不阻塞导出链路。2026-12-02 chart 0.2.0 起不再含建库 hook Job：库由运维在部署前建好，运行账号只需该库权限。 |
 | D11 | 放弃方案 | 沿用设计 §0 四项决议的否决项：values 占位符脱敏（决议 ①，v2 渲染层可加）、平台自建生产部署接口（决议 ②）、独立镜像同步服务（决议 ③，改用 backend 内 go-containerregistry 直推）、生产 A2A 目录登记（决议 ④）。工程层另放弃：Kaniko（设计 §5 对比表，需特权）；导出单状态事件表（v1 单行 status+error 足够，v2 需要时间线时再加）；L2 覆盖 L1 的「临时改基线」能力（设计 §10 锁定语义，撞键 400）。 |
 | D12 | 命名 | OAF 镜像 repo/派生键统一用 `short`（`k8s.ShortName` 去 `oaf-` 前缀，objects.go:81-83）：设计 §4/§5 的 `oaf-{k8s名}` 模板自带 oaf- 前缀、§7.3 示例 `oaf_checkpoint_travel_agent`/`travel-agent:` 均为 short 口径；复用 `checkpointDBNameFor`/`redisPrefixFor`（publishisolation.go:80-107，函数对任意名字成立）。镜像 tag 直接用 marker（`{包版本}-e{序号}`），语义版本含 `+` 时替换为 `-`（docker tag 字符集）。 |
 | R1 | 风险 | 异步构建 goroutine 与既有 `asyncWaitAndRegister`（publish.go:350-377）同属「进程内后台推进」：backend 重启丢 in-flight 构建，导出单停留 building——v1 靠「重新创建导出单」解救（同 marker 幂等重推，镜像内容寻址不变）；恢复扫描留 v2。导出链路对测试集群 K8s 零写入（只读包目录与 DB），不触碰原则一红线。 |
