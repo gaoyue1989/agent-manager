@@ -652,24 +652,6 @@ public class AgentScopeConfig {
     }
 
     /**
-     * 自定义工具集合：在此注册 @Tool 注解的工具类。
-     * HarnessAgent 创建时会注册到 Toolkit。
-     * 使用特定 List<BusinessTools> 类型避免收集全部 Bean 造成循环依赖；
-     * FileTools 与 BusinessTools 无继承关系，故这里用 Object 泛型显式聚合
-     * （Spring 对 List<Object> 参数仍按参数类型注入，不自动收集——只有无参
-     * 或按 Object 类型自动装配时才会收集全部 Bean，此处显式声明参数安全）。
-     */
-    @Bean
-    public List<io.agentmanager.framework.tool.CustomTool> customTools(
-        io.agentmanager.framework.tool.BusinessTools businessTools,
-        io.agentmanager.framework.tool.FileTools fileTools
-    ) {
-        // 泛型收窄为 CustomTool 标记接口：List<Object> 会把全部 Bean 扫为候选，
-        // 与 OafReloadService/HarnessAgentFactory 形成循环依赖（见 CustomTool javadoc）
-        return java.util.Arrays.asList(businessTools, fileTools);
-    }
-
-    /**
      * 内置工具运行时注册表（issue #28）：/tools includeInternal 中 CustomTool 段的事实源。
      * 与 customTools 同源（同一批 @Tool bean），deniedTools 类粒度剔除语义与 harnessAgent
      * 装配一致；经 OafConfigHolder 每请求取值，OAF reload（deniedTools 变更）即时反映。
