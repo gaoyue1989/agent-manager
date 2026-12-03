@@ -3,6 +3,7 @@ package io.agentmanager.framework.service.storage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
@@ -108,9 +109,20 @@ public class S3SkillStore {
         if (!Files.isDirectory(localDir)) {
             throw new IOException("Local skill dir does not exist: " + localDir);
         }
+        Path realRoot = localDir.toRealPath();
         List<Path> files;
         try (var walk = Files.walk(localDir)) {
-            files = walk.filter(Files::isRegularFile).sorted().toList();
+            files = walk
+                .filter(p -> !Files.isSymbolicLink(p) && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+                .filter(p -> {
+                    try {
+                        return p.toRealPath().startsWith(realRoot);
+                    } catch (IOException e) {
+                        return false;
+                    }
+                })
+                .sorted()
+                .toList();
         }
         var uploaded = new LinkedHashSet<String>();
         for (Path file : files) {
@@ -241,12 +253,47 @@ public class S3SkillStore {
         return prefix + "/" + rel;
     }
 
-    private static boolean isUnsafeRelativePath(String rel) {
-        if (rel.startsWith("/") || rel.startsWith(".")) {
+    public boolean downloadSkillDir(String skillDirName, Path targetDir) throws IOException {
+        String dirPrefix = objectPrefix(skillDirName + "/");
+        List<String> rels = listRelativeKeys(dirPrefix);
+        if (rels.isEmpty()) {
+            return false;
+        }
+        Files.createDirectories(targetDir);
+        Path normalizedRoot = targetDir.toAbsolutePath().normalize();
+        boolean downloadedAny = false;
+        for (String rel : rels) {
+            if (rel.isEmpty() || rel.endsWith("/") || isUnsafeRelativePath(rel)) {
+                continue;
+            }
+            Path dest = normalizedRoot.resolve(rel).normalize();
+            if (!dest.startsWith(normalizedRoot)) {
+                continue;
+            }
+            String key = dirPrefix + rel;
+            Files.createDirectories(dest.getParent());
+            boolean executable = false;
+            try (var in = client.getObject(GetObjectArgs.builder().bucket(bucket).object(key).build())) {
+                String execHeader = in.headers().get("x-amz-meta-" + META_EXECUTABLE);
+                executable = "true".equalsIgnoreCase(execHeader);
+                Files.copy(in, dest, StandardCopyOption.REPLACE_EXISTING);
+            } catch (Exception e) {
+                throw new IOException("S3 getObject failed (" + key + "): " + e.getMessage(), e);
+            }
+            if (executable) {
+                applyExecutablePermission(dest);
+            }
+            downloadedAny = true;
+        }
+        return downloadedAny;
+    }
+
+    static boolean isUnsafeRelativePath(String rel) {
+        if (rel == null || rel.isEmpty() || rel.contains("\\") || rel.startsWith("/") || rel.startsWith(".")) {
             return true;
         }
-        for (String seg : rel.split("/")) {
-            if ("..".equals(seg) || seg.isEmpty()) {
+        for (String seg : rel.split("/", -1)) {
+            if (".".equals(seg) || "..".equals(seg) || seg.isEmpty()) {
                 return true;
             }
         }

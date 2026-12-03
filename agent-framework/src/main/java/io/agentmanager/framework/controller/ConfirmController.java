@@ -108,13 +108,6 @@ public class ConfirmController {
     private static final com.fasterxml.jackson.databind.ObjectMapper FILE_JSON =
         new com.fasterxml.jackson.databind.ObjectMapper();
 
-    private final OrphanTurnWatchdog orphanTurnWatchdog = new OrphanTurnWatchdog();
-
-    @jakarta.annotation.PreDestroy
-    void shutdownWatchdog() {
-        orphanTurnWatchdog.shutdown();
-    }
-
     /** Spring 装配入口（含远程确认桥） */
     @org.springframework.beans.factory.annotation.Autowired
     public ConfirmController(AgentRuntimeService runtimeService,
@@ -478,13 +471,6 @@ public class ConfirmController {
                 log.info("SSE disconnected, agent execution continues on confirm-stream (sid={}, rid={})",
                     finalSessionId, replyId);
                 busSub.dispose();
-                orphanTurnWatchdog.schedule(() -> {
-                    if (!turnEnded.get()) {
-                        log.warn("orphan confirm turn grace expired ({}ms), force-releasing lease (sid={}, rid={})",
-                            OrphanTurnWatchdog.GRACE_MS, finalSessionId, replyId);
-                        endTurnAndLifecycle(eventBus, lease, finalSessionId, replyId, turnEnded);
-                    }
-                }, finalSessionId, replyId);
             });
 
         }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());

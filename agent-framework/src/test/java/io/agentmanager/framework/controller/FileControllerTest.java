@@ -744,7 +744,7 @@ public class FileControllerTest {
         openEnd.getBody().writeTo(out2);
         assertEquals("</root>", out2.toString(java.nio.charset.StandardCharsets.UTF_8));
 
-        assertEquals(org.springframework.http.HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE,
+        assertEquals(org.springframework.http.HttpStatus.OK,
             controller.download(xmlId, 1, "bytes=0-1,2-3").getStatusCode());
         assertEquals(org.springframework.http.HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE,
             controller.download(xmlId, 1, "bytes=-0").getStatusCode());

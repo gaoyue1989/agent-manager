@@ -47,4 +47,18 @@ public record SkillStorageProperties(
         String prefix = normalizedPrefix();
         return prefix.isEmpty() ? bucket : bucket + "/" + prefix;
     }
+
+    @Override
+    public String toString() {
+        return "SkillStorageProperties[type=" + type
+            + ", stagingDir=" + stagingDir
+            + ", packageVersion=" + packageVersion
+            + ", s3Endpoint=" + s3Endpoint
+            + ", s3AccessKey=" + (s3AccessKey == null || s3AccessKey.isBlank() ? "" : "***")
+            + ", s3SecretKey=" + (s3SecretKey == null || s3SecretKey.isBlank() ? "" : "***")
+            + ", s3Bucket=" + s3Bucket
+            + ", s3Prefix=" + s3Prefix
+            + ", syncIntervalMs=" + syncIntervalMs
+            + ", upgradePolicy=" + upgradePolicy + "]";
+    }
 }

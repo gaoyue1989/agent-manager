@@ -138,13 +138,6 @@ public class AguiRunController {
     @Autowired(required = false)
     private io.agentmanager.framework.service.RemoteConfirmBridge remoteConfirmBridge;
 
-    private final OrphanTurnWatchdog orphanTurnWatchdog = new OrphanTurnWatchdog();
-
-    @jakarta.annotation.PreDestroy
-    void shutdownWatchdog() {
-        orphanTurnWatchdog.shutdown();
-    }
-
     private final java.util.concurrent.ConcurrentHashMap<String, String> toolCallNames =
         new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -572,13 +565,6 @@ public class AguiRunController {
                 if (activeBusSub != null) {
                     activeBusSub.dispose();
                 }
-                orphanTurnWatchdog.schedule(() -> {
-                    if (!turnEnded.get()) {
-                        log.warn("[agui] orphan turn grace expired ({}ms), force-releasing lease (sid={}, rid={})",
-                            OrphanTurnWatchdog.GRACE_MS, threadId, runId);
-                        endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys);
-                    }
-                }, threadId, runId);
             });
         }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
     }
@@ -746,11 +732,6 @@ public class AguiRunController {
                 log.info("[agui] SSE disconnected on resume, agent continues (sid={}, rid={})",
                     threadId, runId);
                 resumeBusSub.dispose();
-                orphanTurnWatchdog.schedule(() -> {
-                    if (!turnEnded.get()) {
-                        endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys);
-                    }
-                }, threadId, runId);
             });
         }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
     }

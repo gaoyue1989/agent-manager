@@ -226,16 +226,18 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
             }
             recentFingerprints.addLast(fingerprint);
 
-            if (consecutiveSameCount >= cfg.toolSameArgsConsecutiveLimit()) {
+            boolean exempt = isExemptTool(toolName, cfg.exemptTools());
+            if (!exempt && consecutiveSameCount >= cfg.toolSameArgsConsecutiveLimit()) {
                 return "tool_same_args_consecutive";
             }
-            if (total >= cfg.toolSameArgsTotalLimit()) {
+            if (!exempt && total >= cfg.toolSameArgsTotalLimit()) {
                 return "tool_same_args_total";
             }
             if (consecutiveErrorCounts.getOrDefault(toolName, 0) >= cfg.toolConsecutiveErrorLimit()) {
+                consecutiveErrorCounts.remove(toolName);
                 return "tool_error_loop";
             }
-            if (isPingPongCycle()) {
+            if (!exempt && isPingPongCycle()) {
                 return "tool_ping_pong";
             }
             return null;
@@ -250,6 +252,45 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
             } else {
                 consecutiveErrorCounts.remove(toolName);
             }
+        }
+
+        static boolean isExemptTool(String toolName, String exemptSpec) {
+            if (toolName == null || toolName.isBlank() || exemptSpec == null || exemptSpec.isBlank()) {
+                return false;
+            }
+            String lower = toolName.trim().toLowerCase(java.util.Locale.ROOT);
+            for (String raw : exemptSpec.split(",")) {
+                String pat = raw.trim().toLowerCase(java.util.Locale.ROOT);
+                if (pat.isEmpty()) {
+                    continue;
+                }
+                if (matchesGlob(lower, pat)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static boolean matchesGlob(String text, String pattern) {
+            int t = 0, p = 0, starIdx = -1, matchIdx = 0;
+            while (t < text.length()) {
+                if (p < pattern.length() && (pattern.charAt(p) == '?' || pattern.charAt(p) == text.charAt(t))) {
+                    t++;
+                    p++;
+                } else if (p < pattern.length() && pattern.charAt(p) == '*') {
+                    starIdx = p++;
+                    matchIdx = t;
+                } else if (starIdx != -1) {
+                    p = starIdx + 1;
+                    t = ++matchIdx;
+                } else {
+                    return false;
+                }
+            }
+            while (p < pattern.length() && pattern.charAt(p) == '*') {
+                p++;
+            }
+            return p == pattern.length();
         }
 
         synchronized int incrementIntervention() {

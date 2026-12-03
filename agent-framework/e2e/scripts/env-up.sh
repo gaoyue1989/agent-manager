@@ -28,7 +28,7 @@ SANDBOX_CONFIRM_HOLD_MINUTES="${SANDBOX_CONFIRM_HOLD_MINUTES:-1}"
 SANDBOX_POOL_REF="${SANDBOX_POOL_REF:-}"
 # JVM 系统属性：grace 下限压至 6s（生产 120s）、注册表超龄下限压至 2min（生产 2h）——
 # 仅生命周期链路读取，对非 lifecycle 组无行为影响；lifecycle 两组追加 turn_lease 硬寿命 1min
-# （L12 租约硬释放场景，属性已存在于 TurnLeaseGuard.java:70，默认 10min）；先例同 turn-lease TTL 压低
+# （L12 租约硬释放场景，属性已存在于 TurnLeaseGuard.java，默认 15min）；先例同 turn-lease TTL 压低
 AGENT_JVM_OPTS="${AGENT_JVM_OPTS:--Dagent.sandbox.lifecycle.grace-floor-seconds=6 -Dagent.sandbox.lifecycle.registry-overage-minutes=2}"
 case "$E2E_GROUP" in lifecycle|lifecycle-reuse) AGENT_JVM_OPTS="$AGENT_JVM_OPTS -Dagent.cleanup.turn-lease-max-lifetime-minutes=1";; esac
 # start-agent.sh（R4 retry 重建副本）复用同组变量，export 透传子进程保持覆盖语义一致

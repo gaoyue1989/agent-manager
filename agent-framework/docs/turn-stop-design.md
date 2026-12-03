@@ -17,7 +17,7 @@
 | debug 页 Stop 按钮 | 只 `abort()` 本地 SSE，任务后台继续 |
 | HITL 挂起 | 可用 `confirm {approved:false}` 干净终止（非「运行中」语义） |
 
-`OrphanTurnWatchdog` 只是断连 180s 后强制收尾租约，不下发中断。
+`OrphanTurnWatchdog` 原先会在断连 180s 后强制收尾租约且不下发中断（2026-12-03 已移除：长任务委托场景下用户切页断连属常态，断连不触发定时强收，兜底统一由 `TurnLeaseGuard` 15 分钟硬寿命承担）。
 
 ### 1.2 目标
 
@@ -193,7 +193,7 @@ X-User-Id: <网关注入；归属校验同其他 /threads 端点>
 新 turn 的 state（同 `stateless-single-stream-plan` R3 的已知风险族）。因此 P0 选择：
 
 - 超时只 WARN，租约保持到 SDK 真正收尾；
-- 兜底仍是既有 `TurnLeaseGuard` 10 分钟硬寿命 + 租约 TTL；
+- 兜底仍是既有 `TurnLeaseGuard` 15 分钟硬寿命 + 租约 TTL；
 - 若未来需要强制收尾，中断侧的 replyId 代际栅栏（§3.4）已就位，但还需要**写入侧**
   代际栅栏（旧执行段的 append/save 一律丢弃）才能安全提前放锁；不能只加超时。
 

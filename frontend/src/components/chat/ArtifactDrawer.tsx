@@ -128,11 +128,18 @@ export default function ArtifactDrawer({
     const ctrl = new AbortController();
     setLoading(true);
     const sameOrigin = isSameOriginArtifactUrl(inlineUrl);
-    const init: RequestInit = sameOrigin
+    const useRange = sameOrigin && (activeFile?.size ?? 0) > 0;
+    const init: RequestInit = useRange
       ? { signal: ctrl.signal, headers: { Range: `bytes=0-${PREVIEW_MAX_BYTES - 1}` } }
       : { signal: ctrl.signal };
     fetch(inlineUrl, init)
       .then(async (res) => {
+        if (res.status === 416 && (activeFile?.size ?? 0) === 0) {
+          if (ctrl.signal.aborted) return;
+          setTextContent("");
+          setTruncatedBytes(false);
+          return;
+        }
         if (!res.ok && res.status !== 206) {
           throw new Error(`HTTP ${res.status}`);
         }

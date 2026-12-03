@@ -11,9 +11,12 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import io.agentmanager.framework.redis.RedisConnectionFacade;
 
 import io.agentmanager.framework.config.AgentManagerProperties;
 import io.agentmanager.framework.sandbox.opensandbox.OpenSandbox;
@@ -28,6 +31,16 @@ public class SandboxOutputAutoPresenter {
     private static final DateTimeFormatter KEY_MONTH = DateTimeFormatter.ofPattern("yyyyMM");
     private static final int MAX_ACTIVE_TURNS = 256;
     private static final long TURN_SNAPSHOT_TTL_MS = 30L * 60L * 1000L;
+    private static final long TURN_SNAPSHOT_TTL_SEC = 30L * 60L;
+    private static final String REDIS_KEY_PREFIX = "sandbox:auto-present:";
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    public record PersistedTurnSnapshot(
+        Map<String, OpenSandbox.OutputFileStamp> before,
+        List<String> presentedPaths,
+        long recordedAtMs
+    ) {
+    }
 
     public record TurnSnapshot(
         OpenSandbox sandbox,
@@ -40,14 +53,24 @@ public class SandboxOutputAutoPresenter {
     private final FileAssetStore fileAssetStore;
     private final FileStorage fileStorage;
     private final AgentManagerProperties props;
+    private final RedisConnectionFacade redisFacade;
     private final ConcurrentHashMap<String, TurnSnapshot> activeTurns = new ConcurrentHashMap<>();
 
     public SandboxOutputAutoPresenter(FileAssetStore fileAssetStore,
                                       FileStorage fileStorage,
                                       AgentManagerProperties props) {
+        this(fileAssetStore, fileStorage, props, null);
+    }
+
+    @Autowired
+    public SandboxOutputAutoPresenter(FileAssetStore fileAssetStore,
+                                      FileStorage fileStorage,
+                                      AgentManagerProperties props,
+                                      @Autowired(required = false) RedisConnectionFacade redisFacade) {
         this.fileAssetStore = fileAssetStore;
         this.fileStorage = fileStorage;
         this.props = props;
+        this.redisFacade = redisFacade;
     }
 
     public boolean enabled() {
@@ -68,24 +91,49 @@ public class SandboxOutputAutoPresenter {
             }
             return;
         }
+        var fromRedis = loadFromRedis(sessionId);
+        if (fromRedis != null && (now - fromRedis.recordedAtMs()) < TURN_SNAPSHOT_TTL_MS) {
+            var presented = ConcurrentHashMap.<String>newKeySet();
+            if (fromRedis.presentedPaths() != null) {
+                presented.addAll(fromRedis.presentedPaths());
+            }
+            var beforeMap = fromRedis.before() != null ? fromRedis.before() : Map.<String, OpenSandbox.OutputFileStamp>of();
+            activeTurns.put(sessionId, new TurnSnapshot(sandbox, beforeMap, presented, fromRedis.recordedAtMs()));
+            return;
+        }
         var before = sandbox.snapshotOutputsDir(resolvedOutputsDir());
-        activeTurns.putIfAbsent(sessionId, new TurnSnapshot(
-            sandbox, before, ConcurrentHashMap.newKeySet(), now));
+        var snap = new TurnSnapshot(sandbox, before, ConcurrentHashMap.newKeySet(), now);
+        activeTurns.putIfAbsent(sessionId, snap);
+        saveToRedis(sessionId, snap);
     }
 
     public void markPresented(String sessionId, String relPath) {
         if (sessionId == null || sessionId.isBlank() || relPath == null || relPath.isBlank()) {
             return;
         }
+        var normalized = normalizeRelPath(relPath);
         var snap = activeTurns.get(sessionId);
         if (snap != null) {
-            snap.presentedPaths().add(normalizeRelPath(relPath));
+            snap.presentedPaths().add(normalized);
+            saveToRedis(sessionId, snap);
+            return;
+        }
+        var fromRedis = loadFromRedis(sessionId);
+        if (fromRedis != null) {
+            var presented = new java.util.LinkedHashSet<String>();
+            if (fromRedis.presentedPaths() != null) {
+                presented.addAll(fromRedis.presentedPaths());
+            }
+            presented.add(normalized);
+            savePersistedToRedis(sessionId, new PersistedTurnSnapshot(
+                fromRedis.before(), new ArrayList<>(presented), fromRedis.recordedAtMs()));
         }
     }
 
     public void clearTurn(String sessionId) {
         if (sessionId != null) {
             activeTurns.remove(sessionId);
+            deleteFromRedis(sessionId);
         }
     }
 
@@ -94,6 +142,7 @@ public class SandboxOutputAutoPresenter {
             return List.of();
         }
         var snapshot = activeTurns.remove(sessionId);
+        deleteFromRedis(sessionId);
         if (snapshot == null || !enabled() || fileAssetStore == null || fileStorage == null) {
             return List.of();
         }
@@ -144,6 +193,10 @@ public class SandboxOutputAutoPresenter {
     private FileAssetStore.FileAsset persistSandboxFile(OpenSandbox sandbox, String userKey,
                                                         String relPath, long maxBytes) {
         long statSize = sandbox.statWorkspaceFile(relPath);
+        if (statSize == OpenSandbox.STAT_SYMLINK) {
+            log.warn("auto-present: rejecting symlink ({})", relPath);
+            return null;
+        }
         if (statSize >= 0 && statSize > maxBytes) {
             log.info("auto-present: stat fast-reject ({}, {} bytes > {} cap)", relPath, statSize, maxBytes);
             return null;
@@ -220,6 +273,59 @@ public class SandboxOutputAutoPresenter {
             p = p.substring(1);
         }
         return p;
+    }
+
+    private void saveToRedis(String sessionId, TurnSnapshot snap) {
+        savePersistedToRedis(sessionId, new PersistedTurnSnapshot(
+            snap.before(), new ArrayList<>(snap.presentedPaths()), snap.recordedAtMs()));
+    }
+
+    private void savePersistedToRedis(String sessionId, PersistedTurnSnapshot persisted) {
+        if (redisFacade == null) {
+            return;
+        }
+        try {
+            var cmds = redisFacade.sync();
+            if (cmds != null) {
+                cmds.setex(redisFacade.key(REDIS_KEY_PREFIX + sessionId), TURN_SNAPSHOT_TTL_SEC, JSON.writeValueAsString(persisted));
+            }
+        } catch (Exception e) {
+            log.debug("auto-present: redis save failed (sid={}): {}", sessionId, e.getMessage());
+        }
+    }
+
+    private PersistedTurnSnapshot loadFromRedis(String sessionId) {
+        if (redisFacade == null) {
+            return null;
+        }
+        try {
+            var cmds = redisFacade.sync();
+            if (cmds == null) {
+                return null;
+            }
+            String raw = cmds.get(redisFacade.key(REDIS_KEY_PREFIX + sessionId));
+            if (raw == null || raw.isBlank()) {
+                return null;
+            }
+            return JSON.readValue(raw, PersistedTurnSnapshot.class);
+        } catch (Exception e) {
+            log.debug("auto-present: redis load failed (sid={}): {}", sessionId, e.getMessage());
+            return null;
+        }
+    }
+
+    private void deleteFromRedis(String sessionId) {
+        if (redisFacade == null) {
+            return;
+        }
+        try {
+            var cmds = redisFacade.sync();
+            if (cmds != null) {
+                cmds.del(redisFacade.key(REDIS_KEY_PREFIX + sessionId));
+            }
+        } catch (Exception e) {
+            log.debug("auto-present: redis delete failed (sid={}): {}", sessionId, e.getMessage());
+        }
     }
 
     private static String basename(String path) {

@@ -1763,10 +1763,7 @@ class ChatStreamControllerTest {
         events.tryEmitNext(new io.agentscope.core.event.ToolCallDeltaEvent(
             "r-B", callB, "write_file", "{\"path\":\"b.txt\",\"content\":\"b\"}"));
 
-        long deadline = System.currentTimeMillis() + 3000;
-        while (System.currentTimeMillis() < deadline && controller.registeredToolName(callB) == null) {
-            sleep(10);
-        }
+        awaitBucketCount(2, 3000);
         assertEquals("write_file", controller.registeredToolName(callB), "B 的在用 key 必须仍在");
         assertNull(controller.registeredToolName(callA), "A 的 key 不得在 B 的 turn 中复活");
         assertEquals(2, controller.bucketEntryCount(),

@@ -65,11 +65,11 @@ public final class TurnLeaseGuard implements TurnLease {
     private final long bornNanos = System.nanoTime();
 
     /**
-     * guard 硬寿命：到期即自行停续租并释放租约。取值远大于任何正常 turn
-     * （LLM 长推理 + 多轮工具通常 <10 分钟），仅用于兜住泄漏路径。
+     * guard 硬寿命：到期即自行停续租并释放租约。取值覆盖正常长任务
+     * （LLM 长推理 + 多轮工具通常 <15 分钟），仅用于兜住泄漏路径。
      */
     static final long MAX_LIFETIME_NANOS = java.time.Duration.ofMinutes(
-        Long.getLong("agent.cleanup.turn-lease-max-lifetime-minutes", 10L)).toNanos();
+        Long.getLong("agent.cleanup.turn-lease-max-lifetime-minutes", 15L)).toNanos();
 
     /** 丢锁终态帧的一次性闸门（见 {@link #tryMarkLostNotified()}） */
     private final AtomicBoolean lostNotified = new AtomicBoolean(false);

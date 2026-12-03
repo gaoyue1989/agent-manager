@@ -100,6 +100,7 @@ if (pathname.startsWith("/agent/")) {
 
 - 无 cookie/解不出 uid：不注入 `X-User-Id` 放行（业务侧按现状匿名处理）——控制台路径身份可信即可，直连暴露面与今天一致（决议 3）。
 - SSE 透传沿用现有 assistant 页的 fetch 流处理，无新增。
+- 2026-12-03 更正：`/agent/*` 的发布助手与控制台调试两条分支共用同一套身份注入（`X-User-Id` + `Authorization`）。此前发布助手分支排在前且不注入，控制台内 release-agent 的调试 Tab 走到这条分支，会话历史/状态因匿名而 404；`src/lib/proxy.test.mjs` 直接对 `proxy()` 钉住两条分支的注入口径。
 
 ## 4. 验收标准
 

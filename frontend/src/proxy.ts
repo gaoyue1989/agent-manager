@@ -88,45 +88,47 @@ export function proxy(request: NextRequest) {
     return NextResponse.rewrite(joinTarget(backend, `${pathname}${search}`));
   }
 
-  // 发布助手对话:无状态单次流(POST /threads/chat 与 /threads/{sid}/confirm-stream)。
-  // 去除 /agent/release-agent 前缀后转发到 release-agent 根路径（专属规则在前，注入逻辑不动）
-  if (isReleaseAgentPath(pathname)) {
-    const rest = pathname.slice(RELEASE_AGENT_PREFIX.length) || "/";
-    const releaseAgent = process.env.AGENT_INTERNAL_URL || DEFAULT_RELEASE_AGENT;
-    const headers = new Headers(request.headers);
-    // 采集模式:显式开关开启且目标已设置时,目标改取 collector(带 /{ns} 前缀,业务服务
-    // 路径整体后移,collector 按前缀路由 + 录制)并注入 X-Eval-Session(前端会话标识派生),
-    // 使 collector 对外部依赖三协议(LLM/沙箱/MCP)的录制也能拿到与 HTTP 层一致的强关联主键
-    // 判定/取目标逻辑见 lib/eval-session.ts（单测钉住 issue #121 的判空语义）
-    const collector = evalCollectorTarget(
-      process.env.EVAL_COLLECTOR_MODE,
-      process.env.EVAL_COLLECTOR_AGENT_URL,
-    );
-    if (collector) {
-      const sid = request.cookies.get("oaf-assistant-sid")?.value;
-      if (sid) headers.set("x-eval-session", sid);
-      return NextResponse.rewrite(joinTarget(collector, `${rest}${search}`), { request: { headers } });
-    }
-    if (process.env.EVAL_COLLECTOR_MODE === "1" && !process.env.EVAL_COLLECTOR_AGENT_URL) {
-      console.error("[proxy] EVAL_COLLECTOR_MODE=1 但 EVAL_COLLECTOR_AGENT_URL 未设置,退回普通代理且不注入 x-eval-session");
-    }
-    return NextResponse.rewrite(joinTarget(releaseAgent, `${rest}${search}`), { request: { headers } });
-  }
-
-  // 控制台调试/会话数据面（M2 §3.2）：/agent/{short}/* → oaf-{short}-svc（与 platform-router
-  // 同名规则）。身份：解 oaf_session payload 注入 X-User-Id: u-{uid}（替代历史硬编码 "webui"）；
-  // 无 cookie/解不出 uid 不注入放行（业务侧按现状匿名处理——直连暴露面与今天一致，决议 3）。
+  // /agent/* 数据面（发布助手对话 + 控制台调试/会话）共用一套转发头。身份：解 oaf_session
+  // payload 注入 X-User-Id: u-{uid}（替代历史硬编码 "webui"）；无 cookie/解不出 uid 不注入放行
+  // （业务侧按现状匿名处理——直连暴露面与今天一致，决议 3）。
+  // M9 §4 调用方同步：oaf_session cookie → Authorization 头（目标若经 router enforce
+  // 模式，auth_request 读 Authorization；目标直连 svc 时该头无副作用）
   if (pathname.startsWith("/agent/")) {
+    const headers = new Headers(request.headers);
+    const session = request.cookies.get("oaf_session")?.value;
+    const uid = readUidFromJwtCookie(request);
+    if (uid) headers.set("X-User-Id", `u-${uid}`);
+    if (session) headers.set("Authorization", `Bearer ${session}`);
+
+    // 发布助手对话:无状态单次流(POST /threads/chat 与 /threads/{sid}/confirm-stream)。
+    // 去除 /agent/release-agent 前缀后转发到 release-agent 根路径
+    if (isReleaseAgentPath(pathname)) {
+      const rest = pathname.slice(RELEASE_AGENT_PREFIX.length) || "/";
+      const releaseAgent = process.env.AGENT_INTERNAL_URL || DEFAULT_RELEASE_AGENT;
+      // 采集模式:显式开关开启且目标已设置时,目标改取 collector(带 /{ns} 前缀,业务服务
+      // 路径整体后移,collector 按前缀路由 + 录制)并注入 X-Eval-Session(前端会话标识派生),
+      // 使 collector 对外部依赖三协议(LLM/沙箱/MCP)的录制也能拿到与 HTTP 层一致的强关联主键
+      // 判定/取目标逻辑见 lib/eval-session.ts（单测钉住 issue #121 的判空语义）
+      const collector = evalCollectorTarget(
+        process.env.EVAL_COLLECTOR_MODE,
+        process.env.EVAL_COLLECTOR_AGENT_URL,
+      );
+      if (collector) {
+        const sid = request.cookies.get("oaf-assistant-sid")?.value;
+        if (sid) headers.set("x-eval-session", sid);
+        return NextResponse.rewrite(joinTarget(collector, `${rest}${search}`), { request: { headers } });
+      }
+      if (process.env.EVAL_COLLECTOR_MODE === "1" && !process.env.EVAL_COLLECTOR_AGENT_URL) {
+        console.error("[proxy] EVAL_COLLECTOR_MODE=1 但 EVAL_COLLECTOR_AGENT_URL 未设置,退回普通代理且不注入 x-eval-session");
+      }
+      return NextResponse.rewrite(joinTarget(releaseAgent, `${rest}${search}`), { request: { headers } });
+    }
+
+    // 控制台调试/会话数据面（M2 §3.2）：/agent/{short}/* → oaf-{short}-svc（与 platform-router
+    // 同名规则）。
     const rest = pathname.slice("/agent/".length);
     const short = rest.split("/")[0];
     if (isValidAgentShortName(short)) {
-      const headers = new Headers(request.headers);
-      const session = request.cookies.get("oaf_session")?.value;
-      const uid = readUidFromJwtCookie(request);
-      if (uid) headers.set("X-User-Id", `u-${uid}`);
-      // M9 §4 调用方同步：oaf_session cookie → Authorization 头（目标若经 router enforce
-      // 模式，auth_request 读 Authorization；目标直连 svc 时该头无副作用）
-      if (session) headers.set("Authorization", `Bearer ${session}`);
       const target = process.env.AGENT_INTERNAL_URL_TEMPLATE
         ? process.env.AGENT_INTERNAL_URL_TEMPLATE.replace("{short}", short)
         : `http://oaf-${short}-svc.agent-platform.svc.cluster.local:8100`;
