@@ -594,13 +594,25 @@ func (c *Core) UpdateEnv(id uint, env map[string]string, secretKeys []string) (*
 	if storageLayoutChanged(oldPlain, plain) {
 		dep, err := c.deployBuilder().Build(params)
 		if err != nil {
-			_ = c.applyServiceEnvObjects(oldParams)
-			rollback(err)
+			if restoreErr := c.applyServiceEnvObjects(oldParams); restoreErr != nil {
+				log.Printf("[openviking] ERROR: K8s env rollback failed for svc=%s (account=%s): %v; keeping OpenViking account",
+					svc.K8sName, VikingAccountID(svc.K8sName), restoreErr)
+			} else {
+				rollback(err)
+			}
 			return nil, fmt.Errorf("deployment: %w", err)
 		}
+		if dep.Spec.Template.Annotations == nil {
+			dep.Spec.Template.Annotations = map[string]string{}
+		}
+		dep.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"] = time.Now().Format(time.RFC3339)
 		if err := c.K8s.EnsureDeployment(dep); err != nil {
-			_ = c.applyServiceEnvObjects(oldParams)
-			rollback(err)
+			if restoreErr := c.applyServiceEnvObjects(oldParams); restoreErr != nil {
+				log.Printf("[openviking] ERROR: K8s env rollback failed for svc=%s (account=%s): %v; keeping OpenViking account",
+					svc.K8sName, VikingAccountID(svc.K8sName), restoreErr)
+			} else {
+				rollback(err)
+			}
 			return nil, err
 		}
 	} else if err := c.K8s.RestartDeployment(ctx, c.Cfg.Namespace, svc.K8sName); err != nil {
@@ -690,7 +702,11 @@ func (c *Core) Republish(id uint, opt RepublishOptions) (*store.ServiceEntity, e
 			extraPoolKeys = 1
 		}
 	}
-	if n := countUserEnvKeys(plain, secret) + extraPoolKeys; n > MaxEnvKeys {
+	extraVikingKeys := 0
+	if c.Viking != nil && strings.TrimSpace(plain[AgentMemoryProviderEnv]) == "" {
+		extraVikingKeys = 1
+	}
+	if n := countUserEnvKeys(plain, secret) + extraPoolKeys + extraVikingKeys; n > MaxEnvKeys {
 		return nil, fmt.Errorf("too many env keys: %d (max %d)", n, MaxEnvKeys)
 	}
 

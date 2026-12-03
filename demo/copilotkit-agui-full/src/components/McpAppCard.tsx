@@ -16,6 +16,27 @@ interface Props {
   toolResult?: unknown;
 }
 
+function escapeAttr(v: string): string {
+  return v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function injectCspMeta(html: string, csp: unknown): string {
+  const value =
+    typeof csp === "string"
+      ? csp
+      : csp && typeof csp === "object" && typeof (csp as { default?: unknown }).default === "string"
+        ? String((csp as { default?: string }).default)
+        : "";
+  if (!value) return html;
+  const metaTag = `<meta http-equiv="Content-Security-Policy" content="${escapeAttr(value)}">`;
+  const headMatch = html.match(/<head[^>]*>/i);
+  if (headMatch && headMatch.index != null) {
+    const idx = headMatch.index + headMatch[0].length;
+    return html.slice(0, idx) + metaTag + html.slice(idx);
+  }
+  return metaTag + html;
+}
+
 export function McpAppCard({ base, userId, threadId, meta, toolInput, toolResult }: Props) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [srcdoc, setSrcdoc] = useState<string>("");
@@ -31,8 +52,9 @@ export function McpAppCard({ base, userId, threadId, meta, toolInput, toolResult
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const ct = resp.headers.get("content-type") || "";
         if (ct.includes("application/json")) {
-          const data = (await resp.json()) as { html?: string; content?: string };
-          return data.html ?? data.content ?? "";
+          const data = (await resp.json()) as { html?: string; content?: string; csp?: unknown };
+          const rawHtml = data.html ?? data.content ?? "";
+          return injectCspMeta(rawHtml, data.csp);
         }
         return await resp.text();
       })
@@ -94,20 +116,38 @@ export function McpAppCard({ base, userId, threadId, meta, toolInput, toolResult
 
       if (method === "tools/call" && id != null) {
         const params = (data.params ?? {}) as { name?: string; arguments?: Record<string, unknown> };
+        const toolName = params.name || "";
+        const callUrl = `${base}/mcp/${encodeURIComponent(meta.server)}/tools/${encodeURIComponent(toolName)}`;
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          ...(userId ? { "X-User-Id": userId } : {}),
+        };
+        const invoke = (confirmed: boolean) =>
+          fetch(callUrl, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ arguments: params.arguments ?? {}, confirmed }),
+          });
         try {
-          const resp = await fetch(
-            `${base}/mcp/${encodeURIComponent(meta.server)}/tools/${encodeURIComponent(params.name || "")}`,
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                ...(userId ? { "X-User-Id": userId } : {}),
-              },
-              body: JSON.stringify(params.arguments ?? {}),
+          let resp = await invoke(false);
+          let payload = await resp.json().catch(() => ({} as Record<string, unknown>));
+          if (resp.status === 403 && payload && (payload as { needsConfirm?: boolean }).needsConfirm) {
+            const approved = typeof window !== "undefined" && typeof window.confirm === "function"
+              ? window.confirm(`MCP App 请求调用工具 ${meta.server}/${toolName}，是否确认执行？`)
+              : false;
+            if (!approved) {
+              postToApp({ id, error: { code: -32001, message: "用户拒绝执行工具调用" } });
+              return;
             }
-          );
-          const result = await resp.json();
-          postToApp({ id, result });
+            resp = await invoke(true);
+            payload = await resp.json().catch(() => ({} as Record<string, unknown>));
+          }
+          if (!resp.ok) {
+            const msg = String((payload as { message?: string; error?: string })?.message || (payload as { error?: string })?.error || `HTTP ${resp.status}`);
+            postToApp({ id, error: { code: -32000, message: msg } });
+            return;
+          }
+          postToApp({ id, result: payload });
         } catch (err) {
           postToApp({
             id,
@@ -120,14 +160,20 @@ export function McpAppCard({ base, userId, threadId, meta, toolInput, toolResult
       if (method === "ui/update-model-context" && id != null) {
         const params = (data.params ?? {}) as Record<string, unknown>;
         try {
-          await fetch(`${base}/mcp/ui-context`, {
+          const resp = await fetch(`${base}/mcp/ui-context`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               ...(userId ? { "X-User-Id": userId } : {}),
             },
-            body: JSON.stringify({ sessionId: threadId, ...params }),
+            body: JSON.stringify({ ...params, sessionId: threadId }),
           });
+          if (!resp.ok) {
+            const payload = await resp.json().catch(() => ({} as Record<string, unknown>));
+            const msg = String((payload as { message?: string; error?: string })?.message || (payload as { error?: string })?.error || `HTTP ${resp.status}`);
+            postToApp({ id, error: { code: -32000, message: msg } });
+            return;
+          }
           postToApp({ id, result: { ok: true } });
         } catch (err) {
           postToApp({

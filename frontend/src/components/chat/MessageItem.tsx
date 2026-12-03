@@ -10,6 +10,7 @@ import type { ChatMsg, FileCard } from "./types";
 import StageTimeline from "./StageTimeline";
 import ToolStep from "./ToolStep";
 import { isSafeFileDownloadUrl, isSafeInlineImageUrl } from "@/lib/assistant-events";
+import { isArchivableFile } from "@/lib/artifact-preview";
 import { sameToolsList } from "@/lib/stage-progress";
 import { IconAlert, IconChevronDown, IconDownload, IconFileText, IconImage, IconSparkles } from "./icons";
 
@@ -56,7 +57,7 @@ function FileCards({
 }) {
   return (
     <div className="space-y-2">
-      {files.length >= 2 && archiveUrl && (
+      {files.filter((f) => isArchivableFile(f)).length >= 2 && archiveUrl && (
         <div className="flex items-center">
           <a
             href={archiveUrl}

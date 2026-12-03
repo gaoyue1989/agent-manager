@@ -30,10 +30,9 @@
 
 1. 点击「新建模型连接」，在右侧抽屉填写：
    - **连接名称**：便于识别的名称（如 `deepseek-v3-prod`）。
-   - **Provider（方言）**：`openai` / `vllm` / `sglang` / `glm` / `deepseek`（决定思考开关、推理强度等扩展参数的下发协议）。
    - **Base URL** 与 **Model ID**：上游 LLM 服务地址与模型标识。
    - **API Key**：敏感字段，落库与下发均自动路由至 K8s Secret，页面仅掩码回显（编辑时留空保持不变，填单个空格可清除）。
-   - **采样与窗口参数（可选）**：`temperature`、`maxTokens`、`timeoutSeconds`、`contextLength`（上下文窗口 tokens）、`enableThinking`、`reasoningEffort`、`frequencyPenalty`。
+   - **采样参数（可选）**：`temperature`、`maxTokens`。（注：`provider` 方言、`timeoutSeconds`、`contextLength`、`enableThinking`、`reasoningEffort`、`frequencyPenalty` 为运行时 `/models` 托管模型或平台默认环境变量的高级参数，不在控制台连接抽屉中直接展示。）
 2. 保存后可点击连通性测试，确认返回正常延迟与回复。
 3. 支持在「Agent 使用情况」视图中一键将空间内新增的模型连接下发至已有 Agent 运行时，供会话级动态切换。
 
@@ -46,7 +45,7 @@
 3. **工具权限与直返策略**（可按单个工具精细配置）：
    - **三态权限**：`allow`（自动放行）、`ask`（触发 HITL 人工确认卡片）、`deny`（禁止调用）。
    - **结果直返（`directReturn`）**：开启后，该工具执行成功时结果原样直返前端并立即结束本轮，不再回喂模型二次总结。
-   - **多租户透传（`userHeaders`）**：支持将用户标识（`userId`）或对话请求头（`reqHeader:<header>`）透传至下游 MCP 服务的 HTTP Header 或工具入参 `arguments`。
+   - **多租户透传（`userHeaders`，OAF 包高级项）**：如需将用户标识（`userId`）或对话请求头（`reqHeader:<header>`）透传至下游 MCP 服务的 HTTP Header 或工具入参 `arguments`，可在 OAF 包 `mcp-configs/{server}/config.yaml` 中手工声明（控制台连接器表单暂不直接暴露该字段）。
 4. 列表中置顶的 `platform-mcp` 为平台内置连接器，按需勾选即可赋予 Agent 操作平台发布能力。
 
 ### 2.3 Skill 中心（`/console/assets/skills`）
@@ -113,7 +112,7 @@
 
 - **沙箱配置（OpenSandbox）**：
   - 默认关闭；开启后，Agent 的文件读写与 Shell/代码执行均在独立的 OpenSandbox 隔离容器内运行。
-  - 可配置：**沙箱镜像**（留空默认 `opensandbox/code-interpreter`）、**超时分钟数**（TTL，随对话轮次自动刷新）、**内存上限（MB，默认 1024）**、**CPU 核数（默认 1）**。
+  - 可配置：**沙箱镜像**（留空默认 `opensandbox/code-interpreter:v1.1.0`）、**超时分钟数**（TTL，随对话轮次自动刷新）、**内存上限（MB，默认 1024）**、**CPU 核数（默认 1）**。
   - 若平台启用了服务端沙箱池，可按需调整弹性水位：`0 <= poolMin <= bufferMin <= bufferMax <= poolMax`。
   - *安全约束*：关闭沙箱开关时，平台会自动过滤并清理所有 `SANDBOX_*` / `OPENSANDBOX_*` 环境变量与凭据，绝不下发至无沙箱 Pod。
 - **记忆配置（OpenViking）**：

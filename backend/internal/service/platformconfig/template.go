@@ -102,6 +102,19 @@ var template = []Group{
 				Placeholder: "启用 A2A Job 的服务 /a2a/jobs 认证令牌"},
 		},
 	},
+	{
+		Name: "storage", Title: "对象存储（S3 凭据）",
+		Fields: []Field{
+			{EnvKey: "SKILL_STORAGE_S3_ACCESS_KEY", Label: "Skill S3 Access Key", Sensitive: true,
+				Placeholder: "全局技能 S3 访问密钥 ID"},
+			{EnvKey: "SKILL_STORAGE_S3_SECRET_KEY", Label: "Skill S3 Secret Key", Sensitive: true,
+				Placeholder: "全局技能 S3 访问密钥"},
+			{EnvKey: "FILE_STORAGE_S3_ACCESS_KEY", Label: "File S3 Access Key", Sensitive: true,
+				Placeholder: "文件存储 S3 访问密钥 ID"},
+			{EnvKey: "FILE_STORAGE_S3_SECRET_KEY", Label: "File S3 Secret Key", Sensitive: true,
+				Placeholder: "文件存储 S3 访问密钥"},
+		},
+	},
 }
 
 // Template 返回全部分组（只读遍历用，调用方不得修改）。
