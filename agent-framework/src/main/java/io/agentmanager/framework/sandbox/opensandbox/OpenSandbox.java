@@ -1705,36 +1705,41 @@ public class OpenSandbox extends AbstractBaseSandbox
             // readFileInfo 直接查询目标路径：不遍历父目录，因此可读取位于技能软链目录
             // 下的真实文件元数据。对软链本身保持未知大小，避免把链接目标字符串长度
             // 当作文件大小（Lstat 语义）。
-            var pathsToCheck = new java.util.ArrayList<String>();
-            String[] segs = relPath.split("/");
-            var prefix = new StringBuilder();
-            for (int i = 0; i < segs.length; i++) {
-                if (segs[i].isEmpty()) {
-                    continue;
-                }
-                if (prefix.length() > 0) {
-                    prefix.append('/');
-                }
-                prefix.append(segs[i]);
-                pathsToCheck.add(prefix.toString());
-            }
-            if (pathsToCheck.isEmpty()) {
-                return -1;
-            }
-            var infoMap = osbSandbox.files().readFileInfo(pathsToCheck);
-            if (infoMap == null || infoMap.isEmpty()) {
-                return -1;
-            }
-            for (var entry : infoMap.entrySet()) {
-                var fi = entry.getValue();
-                if (fi != null && fi.getType() != null
-                    && fi.getType().toString().toLowerCase(java.util.Locale.ROOT).contains("link")) {
-                    return STAT_SYMLINK;
-                }
-            }
-            var info = infoMap.getOrDefault(relPath, infoMap.size() == 1 ? infoMap.values().iterator().next() : null);
+            var infoMap = osbSandbox.files().readFileInfo(List.of(relPath));
+            var info = infoMap == null ? null
+                : infoMap.getOrDefault(relPath, infoMap.size() == 1 ? infoMap.values().iterator().next() : null);
             if (info == null) {
                 return -1;
+            }
+            var type = info.getType();
+            if (type != null && type.toString().toLowerCase(java.util.Locale.ROOT).contains("link")) {
+                return STAT_SYMLINK;
+            }
+            if (relPath.indexOf('/') >= 0) {
+                var ancestors = new java.util.ArrayList<String>();
+                String[] segs = relPath.split("/");
+                var prefix = new StringBuilder();
+                for (int i = 0; i < segs.length - 1; i++) {
+                    if (segs[i].isEmpty()) {
+                        continue;
+                    }
+                    if (prefix.length() > 0) {
+                        prefix.append('/');
+                    }
+                    prefix.append(segs[i]);
+                    ancestors.add(prefix.toString());
+                }
+                if (!ancestors.isEmpty()) {
+                    var ancMap = osbSandbox.files().readFileInfo(ancestors);
+                    if (ancMap != null) {
+                        for (var fi : ancMap.values()) {
+                            if (fi != null && fi.getType() != null
+                                && fi.getType().toString().toLowerCase(java.util.Locale.ROOT).contains("link")) {
+                                return STAT_SYMLINK;
+                            }
+                        }
+                    }
+                }
             }
             return info.getSize();
         } catch (Exception e) {

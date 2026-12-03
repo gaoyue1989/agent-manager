@@ -3,6 +3,7 @@ package io.agentmanager.framework.config;
 import java.util.Locale;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 @ConfigurationProperties(prefix = "agent.guard")
@@ -57,6 +58,10 @@ public record GuardConfig(
         @DefaultValue("2") int maxToolLoopInterventions,
         @DefaultValue("browser_snapshot,*_status,get_*_status") String exemptTools
     ) {
+        @ConstructorBinding
+        public LoopGuardConfig {
+        }
+
         public LoopGuardConfig(
             boolean enabled,
             String mode,

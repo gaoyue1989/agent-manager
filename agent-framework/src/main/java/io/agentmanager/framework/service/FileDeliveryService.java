@@ -56,6 +56,13 @@ public class FileDeliveryService {
             return Optional.empty();
         }
         var owner = (userKey == null || userKey.isBlank()) ? "debug-user" : userKey;
+        var existing = fileAssetStore.findByStorage("external", registered);
+        if (existing.isPresent()) {
+            var found = existing.get();
+            if (found.userKey() != null && found.userKey().equals(owner)) {
+                return existing;
+            }
+        }
         var name = ExternalUrlArtifactExtractor.sanitizeDisplayName(fileName);
         if (name == null) {
             name = "download";
