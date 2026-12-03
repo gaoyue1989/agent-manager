@@ -143,9 +143,19 @@ function AgentEventBridge({
   return null;
 }
 
+function safeDownloadHref(base: string, url: string): string | null {
+  const u = (url || "").trim();
+  if (!u) return null;
+  if (/^https?:\/\//i.test(u)) return u;
+  if (!u.startsWith("/")) return null;
+  const cleanBase = (base || "").replace(/\/+$/, "");
+  if (!cleanBase || u === cleanBase || u.startsWith(cleanBase + "/")) return u;
+  return `${cleanBase}${u}`;
+}
+
 export default function App() {
   const base = useMemo(() => getBasePath(), []);
-  const [threadId, setThreadId] = useState<string>(() => randomId("agui-ui"));
+  const [threadId, setThreadId] = useState<string>(() => randomId("agui_ui"));
   const [userId, setUserId] = useState<string>("debug-user");
   const [model, setModel] = useState<string>("system");
   const [skillsInput, setSkillsInput] = useState<string>("");
@@ -393,17 +403,21 @@ export default function App() {
                   </button>
                 </span>
               ))}
-              {readyFiles.map((f) => (
-                <a
-                  key={f.file_id}
-                  href={f.download_url.startsWith("http") ? f.download_url : `${base}${f.download_url}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="chip"
-                >
-                  ⬇ {f.file_name}
-                </a>
-              ))}
+              {readyFiles.map((f) => {
+                const href = safeDownloadHref(base, f.download_url);
+                if (!href) return null;
+                return (
+                  <a
+                    key={f.file_id}
+                    href={href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="chip"
+                  >
+                    ⬇ {f.file_name}
+                  </a>
+                );
+              })}
             </div>
           )}
           <div className="chat-wrap">

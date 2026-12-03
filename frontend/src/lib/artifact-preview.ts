@@ -100,6 +100,15 @@ export function resolveArtifactUrl(
   return `${base}${sep}inline=1${fragment}`;
 }
 
+export function isArchivableFile(f: { download_url?: string; storage_type?: string } | null | undefined): boolean {
+  if (!f) return false;
+  if (f.storage_type === "external") return false;
+  const u = (f.download_url ?? "").trim();
+  if (!u || /^data:/i.test(u)) return false;
+  if (/^https?:\/\//i.test(u)) return false;
+  return true;
+}
+
 export function buildArchiveUrl(agentBase: string, sessionId: string, replyId?: string): string | null {
   const sid = (sessionId ?? "").trim();
   if (!sid) return null;
