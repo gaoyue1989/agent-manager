@@ -11,7 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@WebMvcTest(DebugAguiController.class)
+@WebMvcTest(value = DebugAguiController.class, properties = "agent.agui.enabled=true")
 class DebugAguiControllerTest {
 
     @Autowired

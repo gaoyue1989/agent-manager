@@ -332,7 +332,13 @@ export const api = {
             let evt;
             try { evt = JSON.parse(dataStr); } catch (e) { continue; }
             if (evt.type === 'done') { terminated = true; if (onEnd) onEnd(evt); return; }
-            if (evt.type === 'error') { terminated = true; if (onError) onError(new Error(evt.error)); return; }
+            if (evt.type === 'error') {
+              terminated = true;
+              const err = new Error(evt.error || evt.message || 'stream error');
+              err.terminal = true;
+              if (onError) onError(err);
+              return;
+            }
             if (onEvent) onEvent(evt);
           }
         }

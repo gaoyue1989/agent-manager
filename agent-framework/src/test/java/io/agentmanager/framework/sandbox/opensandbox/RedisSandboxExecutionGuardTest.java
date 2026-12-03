@@ -77,63 +77,63 @@ class RedisSandboxExecutionGuardTest {
     // ===== 锁键值翻译（Channel 链路 key.value=网关 peer，须反查真实用户再组键）=====
 
     @Test
-    void userScopeValueShouldTranslateToRealUserIdViaSessionUserLookup() {
+    void userScopeValueShouldTranslateToRealUserIdViaSessionUserLookup() throws Exception {
         // Channel 链路：peer-sid-1 是前端 sessionId，session_user 登记其真实用户 alice
         var store = org.mockito.Mockito.mock(io.agentmanager.framework.service.SessionUserStore.class);
-        org.mockito.Mockito.when(store.findUserIdBySession("peer-sid-1")).thenReturn("alice");
+        org.mockito.Mockito.when(store.findUserIdBySessionStrict("peer-sid-1")).thenReturn("alice");
         var guard = new RedisSandboxExecutionGuard(unreachableFacade(), 60_000L, store);
         assertEquals("alice", guard.resolveUserLockValue("peer-sid-1"));
     }
 
     @Test
-    void lookupMissShouldFallBackToRawValue() {
+    void lookupMissShouldFallBackToRawValue() throws Exception {
         // A2A / invoke 链路（ctx.userId 即真实用户）或未登记会话：反查 null → 原值回退，行为不变
         var store = org.mockito.Mockito.mock(io.agentmanager.framework.service.SessionUserStore.class);
-        org.mockito.Mockito.when(store.findUserIdBySession("real-user")).thenReturn(null);
+        org.mockito.Mockito.when(store.findUserIdBySessionStrict("real-user")).thenReturn(null);
         var guard = new RedisSandboxExecutionGuard(unreachableFacade(), 60_000L, store);
         assertEquals("real-user", guard.resolveUserLockValue("real-user"));
     }
 
     @Test
-    void userIdentityValueMustNotBeResolvedAsSessionKey() {
+    void userIdentityValueMustNotBeResolvedAsSessionKey() throws Exception {
         // 用户身份命名空间的值（u-*/debug-user）不是会话键：即便存在抢注行也不得反查
         var store = org.mockito.Mockito.mock(io.agentmanager.framework.service.SessionUserStore.class);
-        org.mockito.Mockito.when(store.findUserIdBySession("u-1001")).thenReturn("u-2002");
+        org.mockito.Mockito.when(store.findUserIdBySessionStrict("u-1001")).thenReturn("u-2002");
         var guard = new RedisSandboxExecutionGuard(unreachableFacade(), 60_000L, store);
         assertEquals("u-1001", guard.resolveUserLockValue("u-1001"));
         assertEquals("debug-user", guard.resolveUserLockValue("debug-user"));
         org.mockito.Mockito.verify(store, org.mockito.Mockito.never())
-            .findUserIdBySession(org.mockito.ArgumentMatchers.anyString());
+            .findUserIdBySessionStrict(org.mockito.ArgumentMatchers.anyString());
     }
 
     @Test
-    void lookupShouldBeCachedWithinTtlWindow() {
+    void lookupShouldBeCachedWithinTtlWindow() throws Exception {
         // 自旋重试每 200ms 一次 tryEnter：反查必须被缓存挡住，否则打爆 DB
         var store = org.mockito.Mockito.mock(io.agentmanager.framework.service.SessionUserStore.class);
-        org.mockito.Mockito.when(store.findUserIdBySession("peer-sid-2")).thenReturn("bob");
+        org.mockito.Mockito.when(store.findUserIdBySessionStrict("peer-sid-2")).thenReturn("bob");
         var guard = new RedisSandboxExecutionGuard(unreachableFacade(), 60_000L, store);
         assertEquals("bob", guard.resolveUserLockValue("peer-sid-2"));
         assertEquals("bob", guard.resolveUserLockValue("peer-sid-2"));
         assertEquals("bob", guard.resolveUserLockValue("peer-sid-2"));
-        org.mockito.Mockito.verify(store, org.mockito.Mockito.times(1)).findUserIdBySession("peer-sid-2");
+        org.mockito.Mockito.verify(store, org.mockito.Mockito.times(1)).findUserIdBySessionStrict("peer-sid-2");
     }
 
     @Test
-    void negativeLookupShouldNotFallbackSpamWithinWindow() {
+    void negativeLookupShouldNotFallbackSpamWithinWindow() throws Exception {
         // 未命中也走负缓存：TTL 窗口内不重复查库（自旋路径每 200ms 触发的防线）
         var store = org.mockito.Mockito.mock(io.agentmanager.framework.service.SessionUserStore.class);
-        org.mockito.Mockito.when(store.findUserIdBySession("unregistered")).thenReturn(null);
+        org.mockito.Mockito.when(store.findUserIdBySessionStrict("unregistered")).thenReturn(null);
         var guard = new RedisSandboxExecutionGuard(unreachableFacade(), 60_000L, store);
         assertEquals("unregistered", guard.resolveUserLockValue("unregistered"));
         assertEquals("unregistered", guard.resolveUserLockValue("unregistered"));
-        org.mockito.Mockito.verify(store, org.mockito.Mockito.times(1)).findUserIdBySession("unregistered");
+        org.mockito.Mockito.verify(store, org.mockito.Mockito.times(1)).findUserIdBySessionStrict("unregistered");
     }
 
     @Test
-    void storeLookupFailureShouldFallBackToRawValue() {
+    void storeLookupFailureShouldFallBackToRawValue() throws Exception {
         // 查库异常：fail-soft 回退原值，守卫不得因翻译层故障阻断（与 Redis fail-open 同原则）
         var store = org.mockito.Mockito.mock(io.agentmanager.framework.service.SessionUserStore.class);
-        org.mockito.Mockito.when(store.findUserIdBySession("any"))
+        org.mockito.Mockito.when(store.findUserIdBySessionStrict("any"))
             .thenThrow(new RuntimeException("db down"));
         var guard = new RedisSandboxExecutionGuard(unreachableFacade(), 60_000L, store);
         assertEquals("any", guard.resolveUserLockValue("any"));
