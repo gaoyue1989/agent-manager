@@ -2240,7 +2240,7 @@ class OpenSandboxTest {
         when(files.readFileInfo(List.of("docs/link")))
             .thenReturn(Map.of("docs/link", new EntryInfo("docs/link", 511, "root", "root", 28,
                 java.time.OffsetDateTime.now(), java.time.OffsetDateTime.now(), "symlink")));
-        assertEquals(-1, sandbox.statWorkspaceFile("docs/link"),
+        assertEquals(OpenSandbox.STAT_SYMLINK, sandbox.statWorkspaceFile("docs/link"),
             "软链本身大小未知，不得把目标路径字符串长度当文件大小");
 
         when(files.readFileInfo(List.of("docs/missing"))).thenReturn(Map.of());

@@ -358,6 +358,30 @@ class S3SkillSyncServiceTest {
         }
 
         @Override
+        public boolean downloadSkillDir(String skillDirName, Path targetDir) throws IOException {
+            String p = skillDirName + "/";
+            boolean any = false;
+            for (var entry : objects.entrySet()) {
+                if (!entry.getKey().startsWith(p)) {
+                    continue;
+                }
+                String rel = entry.getKey().substring(p.length());
+                Path dest = targetDir.resolve(rel);
+                Files.createDirectories(dest.getParent());
+                Files.write(dest, entry.getValue().bytes());
+                if (entry.getValue().executable()) {
+                    Files.setPosixFilePermissions(dest, EnumSet.of(
+                        PosixFilePermission.OWNER_READ,
+                        PosixFilePermission.OWNER_WRITE,
+                        PosixFilePermission.OWNER_EXECUTE
+                    ));
+                }
+                any = true;
+            }
+            return any;
+        }
+
+        @Override
         public void downloadAllSkills(Path targetDir, long revision) throws IOException {
             if (failDownloads) {
                 throw new IOException("simulated S3 outage");

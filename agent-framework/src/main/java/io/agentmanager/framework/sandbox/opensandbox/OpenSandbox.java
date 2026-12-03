@@ -1690,6 +1690,8 @@ public class OpenSandbox extends AbstractBaseSandbox
      *
      * <p>路径语义与注入一致：相对 /workspace（file_path 已由调用方 normalize）。
      */
+    public static final long STAT_SYMLINK = -2L;
+
     public long statWorkspaceFile(String relPath) {
         if (relPath == null || relPath.isBlank()) {
             return -1;
@@ -1711,7 +1713,33 @@ public class OpenSandbox extends AbstractBaseSandbox
             }
             var type = info.getType();
             if (type != null && type.toString().toLowerCase(java.util.Locale.ROOT).contains("link")) {
-                return -1;
+                return STAT_SYMLINK;
+            }
+            if (relPath.indexOf('/') >= 0) {
+                var ancestors = new java.util.ArrayList<String>();
+                String[] segs = relPath.split("/");
+                var prefix = new StringBuilder();
+                for (int i = 0; i < segs.length - 1; i++) {
+                    if (segs[i].isEmpty()) {
+                        continue;
+                    }
+                    if (prefix.length() > 0) {
+                        prefix.append('/');
+                    }
+                    prefix.append(segs[i]);
+                    ancestors.add(prefix.toString());
+                }
+                if (!ancestors.isEmpty()) {
+                    var ancMap = osbSandbox.files().readFileInfo(ancestors);
+                    if (ancMap != null) {
+                        for (var fi : ancMap.values()) {
+                            if (fi != null && fi.getType() != null
+                                && fi.getType().toString().toLowerCase(java.util.Locale.ROOT).contains("link")) {
+                                return STAT_SYMLINK;
+                            }
+                        }
+                    }
+                }
             }
             return info.getSize();
         } catch (Exception e) {

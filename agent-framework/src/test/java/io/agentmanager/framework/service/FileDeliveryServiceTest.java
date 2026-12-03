@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import io.agentmanager.framework.config.AgentManagerProperties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -43,51 +44,31 @@ class FileDeliveryServiceTest {
         assertEquals(1, assets.size());
         assertEquals("demo.zip", assets.get(0).fileName());
         assertEquals("external", assets.get(0).storageType());
-        assertEquals(url, assets.get(0).storageKey());
+        assertEquals(url, FileDeliveryService.extractExternalUrl(assets.get(0).storageKey()));
         verify(store).insert(any(FileAssetStore.FileAsset.class));
     }
 
     @Test
-    void captureExternalUrlsReusesSameUserAssetIdempotently() {
+    void captureExternalUrlsIsolatesPerSessionAndPerUser() {
         var store = mock(FileAssetStore.class);
         var url = "http://platform-backend.agent-platform.svc:8080/api/v1/packages/p1/download";
-        var existing = new FileAssetStore.FileAsset(
-            "existing-id-1", "alice", "s1", "r1", "demo.zip", "demo.zip",
-            "application/zip", 512L, "external", url, "generated", "injected", LocalDateTime.now()
-        );
-        when(store.findByStorage("external", url)).thenReturn(Optional.of(existing));
-
         var service = new FileDeliveryService(store, propsWithPrefixes(
             List.of("http://platform-backend.agent-platform.svc:8080/api/v1/packages/")));
 
-        var assets = service.captureExternalUrls("alice", """
+        var aliceAssets = service.captureExternalUrls("alice", """
             {"file_name":"demo.zip","download_url":"http://platform-backend.agent-platform.svc:8080/api/v1/packages/p1/download","size":512}
             """);
-
-        assertEquals(1, assets.size());
-        assertEquals("existing-id-1", assets.get(0).id());
-        verify(store, never()).insert(any());
-    }
-
-    @Test
-    void rejectsCrossUserReuseOfExistingExternalAsset() {
-        var store = mock(FileAssetStore.class);
-        var url = "http://platform-backend.agent-platform.svc:8080/api/v1/packages/p1/download";
-        var existing = new FileAssetStore.FileAsset(
-            "existing-id-1", "alice", "s1", "r1", "demo.zip", "demo.zip",
-            "application/zip", 512L, "external", url, "generated", "injected", LocalDateTime.now()
-        );
-        when(store.findByStorage("external", url)).thenReturn(Optional.of(existing));
-
-        var service = new FileDeliveryService(store, propsWithPrefixes(
-            List.of("http://platform-backend.agent-platform.svc:8080/api/v1/packages/")));
-
-        var assets = service.captureExternalUrls("bob", """
+        var bobAssets = service.captureExternalUrls("bob", """
             {"file_name":"demo.zip","download_url":"http://platform-backend.agent-platform.svc:8080/api/v1/packages/p1/download"}
             """);
 
-        assertTrue(assets.isEmpty());
-        verify(store, never()).insert(any());
+        assertEquals(1, aliceAssets.size());
+        assertEquals(1, bobAssets.size());
+        assertEquals("alice", aliceAssets.get(0).userKey());
+        assertEquals("bob", bobAssets.get(0).userKey());
+        assertEquals(url, FileDeliveryService.extractExternalUrl(aliceAssets.get(0).storageKey()));
+        assertEquals(url, FileDeliveryService.extractExternalUrl(bobAssets.get(0).storageKey()));
+        assertNotEquals(aliceAssets.get(0).storageKey(), bobAssets.get(0).storageKey());
     }
 
     @Test

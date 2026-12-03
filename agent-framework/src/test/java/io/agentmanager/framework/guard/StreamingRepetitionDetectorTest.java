@@ -48,7 +48,7 @@ class StreamingRepetitionDetectorTest {
         assertNull(detector.feed("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n".repeat(6)));
         assertNull(detector.feed("================================================================================\n".repeat(6)));
         for (int i = 0; i < 40; i++) {
-            assertNull(detector.feed("模块 " + i + " 的部署状态正常，实例副本数与健康检查均已通过验证，日志编号为 req-" + (1000 + i * 7) + "。\n"));
+            assertNull(detector.feed("模块 " + (char)('A' + (i % 26)) + "-" + (char)('a' + ((i * 7) % 26)) + " 的部署状态正常，实例副本数与健康检查均已通过验证，日志编号为 req-" + (1000 + i * 7) + "。\n"));
         }
     }
 

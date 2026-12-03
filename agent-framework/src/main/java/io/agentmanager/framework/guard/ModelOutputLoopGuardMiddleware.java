@@ -1,5 +1,7 @@
 package io.agentmanager.framework.guard;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
@@ -59,10 +61,48 @@ public class ModelOutputLoopGuardMiddleware implements MiddlewareBase {
         StreamingRepetitionDetector thinkingDetector = newDetector();
         AtomicBoolean textEmitted = new AtomicBoolean(false);
         AtomicBoolean shadowLogged = new AtomicBoolean(false);
+        boolean canRetryThinking = mode == GuardConfig.GuardMode.ENFORCE && attempt < config.maxRepetitionRetries();
+        List<AgentEvent> bufferedThinking = new ArrayList<>();
+        int[] bufferedThinkingChars = {0};
+        boolean[] thinkingFlushed = {!canRetryThinking};
         String sid = ctx != null ? ctx.getSessionId() : null;
         String modelName = input != null && input.model() != null ? input.model().getModelName() : "unknown";
 
-        Flux<AgentEvent> guarded = next.apply(input).handle((event, sink) -> {
+        Flux<AgentEvent> guarded = next.apply(input).concatMap(event -> {
+            if (event instanceof ThinkingBlockDeltaEvent e) {
+                StreamingRepetitionDetector.Detection hit = thinkingDetector.feed(e.getDelta());
+                if (hit != null) {
+                    if (mode == GuardConfig.GuardMode.SHADOW) {
+                        if (shadowLogged.compareAndSet(false, true)) {
+                            recordMetric("thinking_repetition", "shadow_logged");
+                            log.warn("[loop-guard][shadow] thinking repetition detected (sid={}, model={}, kind={}, chars={}, snippet={})",
+                                sid, modelName, hit.kind(), hit.totalChars(), hit.snippet());
+                        }
+                        return Flux.just(event);
+                    }
+                    bufferedThinking.clear();
+                    return Flux.error(new RepetitionDetectedException(
+                        "thinking_repetition", hit.kind(), hit.snippet(), textEmitted.get() || thinkingFlushed[0]));
+                }
+                if (!thinkingFlushed[0]) {
+                    bufferedThinking.add(event);
+                    bufferedThinkingChars[0] += e.getDelta() != null ? e.getDelta().length() : 0;
+                    if (bufferedThinkingChars[0] >= config.windowChars()) {
+                        thinkingFlushed[0] = true;
+                        List<AgentEvent> flush = new ArrayList<>(bufferedThinking);
+                        bufferedThinking.clear();
+                        return Flux.fromIterable(flush);
+                    }
+                    return Flux.empty();
+                }
+                return Flux.just(event);
+            }
+            List<AgentEvent> prefix = null;
+            if (!thinkingFlushed[0] && !bufferedThinking.isEmpty()) {
+                thinkingFlushed[0] = true;
+                prefix = new ArrayList<>(bufferedThinking);
+                bufferedThinking.clear();
+            }
             if (event instanceof TextBlockDeltaEvent e) {
                 StreamingRepetitionDetector.Detection hit = textDetector.feed(e.getDelta());
                 if (hit != null) {
@@ -73,36 +113,30 @@ public class ModelOutputLoopGuardMiddleware implements MiddlewareBase {
                                 sid, modelName, hit.kind(), hit.totalChars(), hit.snippet());
                         }
                         textEmitted.set(true);
-                        sink.next(event);
-                        return;
+                        if (prefix != null) {
+                            prefix.add(event);
+                            return Flux.fromIterable(prefix);
+                        }
+                        return Flux.just(event);
                     }
-                    sink.error(new RepetitionDetectedException("text_repetition", hit.kind(), hit.snippet(), textEmitted.get()));
-                    return;
+                    return Flux.error(new RepetitionDetectedException("text_repetition", hit.kind(), hit.snippet(), textEmitted.get()));
                 }
                 textEmitted.set(true);
-                sink.next(event);
-                return;
             }
-            if (event instanceof ThinkingBlockDeltaEvent e) {
-                StreamingRepetitionDetector.Detection hit = thinkingDetector.feed(e.getDelta());
-                if (hit != null) {
-                    if (mode == GuardConfig.GuardMode.SHADOW) {
-                        if (shadowLogged.compareAndSet(false, true)) {
-                            recordMetric("thinking_repetition", "shadow_logged");
-                            log.warn("[loop-guard][shadow] thinking repetition detected (sid={}, model={}, kind={}, chars={}, snippet={})",
-                                sid, modelName, hit.kind(), hit.totalChars(), hit.snippet());
-                        }
-                        sink.next(event);
-                        return;
-                    }
-                    sink.error(new RepetitionDetectedException("thinking_repetition", hit.kind(), hit.snippet(), textEmitted.get()));
-                    return;
-                }
-                sink.next(event);
-                return;
+            if (prefix != null) {
+                prefix.add(event);
+                return Flux.fromIterable(prefix);
             }
-            sink.next(event);
-        });
+            return Flux.just(event);
+        }).concatWith(Flux.defer(() -> {
+            if (!thinkingFlushed[0] && !bufferedThinking.isEmpty()) {
+                thinkingFlushed[0] = true;
+                List<AgentEvent> flush = new ArrayList<>(bufferedThinking);
+                bufferedThinking.clear();
+                return Flux.fromIterable(flush);
+            }
+            return Flux.empty();
+        }));
 
         return guarded.onErrorResume(RepetitionDetectedException.class, ex -> {
             if (!ex.textAlreadyEmitted() && attempt < config.maxRepetitionRetries()) {
