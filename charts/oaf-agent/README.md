@@ -4,7 +4,7 @@ OAF 服务发布平台**跨集群导出发布**的生产侧交付 chart（设计
 
 - 不引用平台任何对象（共享 PVC、共享路由器、平台 backend、平台默认配置表，见设计 §6 自包含红线）；
 - namespace 一律 `.Release.Namespace`（不硬编码，release 名与 `-n` 由部署方指定）；
-- MySQL/Redis/OTel/沙箱地址、`imagePullSecrets`、路由 host、已存在 PVC 全部来自 values；
+- MySQL/Redis/OTel/沙箱/S3 地址与凭据、`imagePullSecrets`、路由 host、已存在 PVC、技能存储形态全部来自 values；
 - 不创建 PV/PVC/ServiceAccount，不建库；
 - 生产 4 件套 = **本 chart + values.yaml + agent-framework 基础镜像 + OAF 配置镜像**（后两者由导出链路构建直推，见设计 §5）。
 
@@ -63,21 +63,46 @@ location ~ ^/agent/travel-agent(/|$) {
 
 绕过 chart Ingress 后，`/internal`、`/actuator` 的排除由 nginx 承担（分号矩阵参数变体一并封死，口径同 issue #391）；鉴权由环境自理。
 
-## 持久化（只挂已存在 PVC）
+## 持久化
 
-chart 不创建任何 PV/PVC。未配置 `persistence.existingClaim` 时，`/config` 与 `/data/files` 为 Pod 本地 emptyDir（`/config` 只读，Pod 重建即重拷）。配置后同一 PVC 以两个 subPath 挂进 Pod：
+chart 不创建任何 PV/PVC。包内容（`/config`）与技能的可修改性有两种形态，**二选一**——同时开启会被渲染期校验拒绝（S3 模式下 `/config/skills` 只是 S3 的本地缓存，包目录再挂 PVC 会形成第二个技能事实源）：
+
+| 形态 | 开关 | `/config` | 技能可改 | 多副本一致 |
+|------|------|-----------|----------|------------|
+| S3 技能托管 | `skillsStorage.type=s3` | 只读 emptyDir，Pod 重建即重拷 | `/config/skills` 挂可写 emptyDir，S3 为事实源 | MySQL `skill_revision` 轮询 + S3；业务 Pod 零 PVC |
+| 已存在 PVC | `persistence.existingClaim` | PVC 子路径，可写，播种一次 | 原位修改 | 共享卷（RWX，或同节点 RWO） |
+
+两者都未开启时：`/config` 为只读 emptyDir（技能只读），`/data/files` 为 Pod 本地 emptyDir。
+
+### S3 技能托管（`skillsStorage.type=s3`）
+
+设计见 [s3-skill-storage-design-261202.md](../../docs/design/s3-skill-storage-design-261202.md)。业务 Pod 不挂 PVC，卷布局：
+
+| 挂载点 | 卷 | 说明 |
+|--------|----|------|
+| `/config` | 只读 emptyDir | initContainer 从 `image.oaf` 拷入（OAF 配置随镜像分发） |
+| `/config/skills` | 可写 emptyDir `skills-cache` | S3 的本地缓存：启动时从 S3 拉取，之后按 MySQL `skill_revision` 轮询同步 |
+| `skillsStorage.stagingDir` | 只读 emptyDir `skills-staging` | initContainer 拷入包内技能；运行时据此按策略 B 把**新增**技能合并上传 S3（不覆盖运行期修改、不复活已删技能） |
+
+- **env 要求**（渲染期校验）：`SKILL_STORAGE_TYPE=s3` 与 `skillsStorage.type` 双向一致；`OAF_PACKAGE_VERSION`（包版本，变化即视为真发版）与 `SKILL_STORAGE_S3_PREFIX`（按服务唯一隔离）必填；设了 `SKILL_STAGING_DIR` 就须与 `skillsStorage.stagingDir` 一致。S3 连接缺省复用 `FILE_STORAGE_S3_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_BUCKET`（bucket 缺省 `agent-files`），可用同名的 `SKILL_STORAGE_S3_*` 覆盖。
+- **技能管理**：运行时管理 API（上传 / 删除 / 启停）可用，启停状态落 MySQL `skill_state`；包内技能随发版由运行时合并进 S3，无需运维手动合并。
+- **上传文件**：`/data/files` 为 Pod 本地 emptyDir（Pod 重建即丢）；需要保留时给服务配 `FILE_STORAGE_TYPE=s3`。
+
+### 已存在 PVC（`persistence.existingClaim`）
+
+无 S3 的环境使用的形态（`skillsStorage.type` 保持 `local`）。同一 PVC 以两个 subPath 挂进 Pod：
 
 | 挂载点 | PVC 内子路径 | 说明 |
 |--------|--------------|------|
 | `/config` | `persistence.config.subPath` | OAF 包目录，可写 |
 | `/data/files` | `persistence.files.subPath` | 用户上传目录，可写 |
 
+- **两个 subPath 均必填**，且互不相同、互不嵌套（渲染期校验）——留空即挂 PVC 根，必然把另一目录套进来。
 - **播种一次**：initContainer 仅在包目录为空时把 `image.oaf` 的内容拷入；之后 PVC 为准，再次部署 / 升级不覆盖，清空目录即恢复包内基线。包内技能、配置的后续变更需运维手动合并。
 - **原位修改生效方式**：`skills/` 运行时每轮推理重扫，下一轮对话生效；`AGENTS.md`、`mcp-configs/` 改后需在集群内执行 `POST /admin/reload?scope=auto`；`plugins/` 需重启 Pod。
 - **属主**：基础镜像以非 root `appuser` 运行（当前为 1000:1000），而播种由 initContainer 写盘（`image.oaf` 为 busybox 基底，默认 root）。把 `podSecurityContext` 设为与基础镜像运行用户一致（`runAsUser` / `runAsGroup` / `fsGroup`），运行时管理 API（上传 / 删除 / 启停技能）与写 `/data/files` 才可用。
 - **子路径目录必须由运维预建，并对运行用户可写**：目录缺失时 kubelet 以 root 属主创建（`fsGroup` 不生效），initContainer 播种失败、新 Pod 停在 `Init:Error`，滚动升级不前滚、旧 Pod 继续服务。
 - **多副本**：默认 `replicas: 2`，各副本挂同一 PVC——PVC 须为 RWX，或用 `nodeSelector` 把副本约束到同一节点后使用 RWO。
-- 两个 subPath 不能都为空、相同或互相嵌套（渲染期校验）。
 
 `/workspace`、`/applog` 恒为 Pod 本地 emptyDir（可丢弃 / 可重建，对齐平台业务 Pod 形态）；正确性状态落 MySQL checkpoint / Redis。
 
@@ -89,26 +114,27 @@ chart 不创建任何 PV/PVC。未配置 `persistence.existingClaim` 时，`/con
 | `image.base` | ★ | agent-framework 基础镜像完整引用 |
 | `image.oaf` | ★ | OAF 配置镜像完整引用（busybox 基底 + tar 层挂载点 `/oaf/`） |
 | `env` / `secretEnv` | 可空 map | 空时 CM/Secret 仍渲染（空对象），保 envFrom 引用不悬空；须含平台保留键 `AGENT_CONFIG_DIR=/config`、`AGENT_WORKSPACE_DIR=/workspace`、`SERVER_HOST=0.0.0.0`、`SERVER_PORT="8100"` |
-| `skillsStorage.type` | 缺省 local | `local`（默认，`/config` 只读）或 `s3`（`/config/skills` 挂载可写 `emptyDir`，`initContainer` 同步包内技能到 `skillsStorage.stagingDir` 供策略 B 合并上传 S3；为 `s3` 时 `oaf-agent.validate` 要求 `env.SKILL_STORAGE_TYPE=s3`、`env.OAF_PACKAGE_VERSION` 与 `env.SKILL_STORAGE_S3_PREFIX` 均非空） |
+| `skillsStorage.type` | 缺省 local | `local`（技能落包目录）或 `s3`（S3 技能托管：`/config/skills` 挂可写 `emptyDir`、包内技能经 `skillsStorage.stagingDir` 合并上传 S3；与 `persistence.existingClaim` 互斥），详见「持久化」 |
 | `ingress.enabled` | 缺省 true | true 时 `ingress.hostSuffix` 必填（以 `.` 开头）；false 时路由交外部 nginx |
-| `persistence.existingClaim` | 缺省空 | 空 = emptyDir；非空时挂已存在 PVC，`config.subPath` 与 `files.subPath` 见「持久化」 |
+| `persistence.existingClaim` | 缺省空 | 空 = emptyDir；非空时挂已存在 PVC（S3 技能托管未开启时可用），`config.subPath` 与 `files.subPath` 均必填，见「持久化」 |
 | `nodeSelector` / `podSecurityContext` | 缺省空 map | K8s Pod spec 同名字段原样透传 |
 | `imagePullSecrets` / `resources` / `replicas`（缺省 2）/ `podAnnotations` | 可选 | — |
 
-渲染期 `oaf-agent.validate` 守卫（缺值 / 非法值 `helm install` 直接失败）：fullname 格式与长度、镜像两必填、configInjection.mode、env.AGENT_CONFIG_DIR 与 configInjection.dir 一致、AGENT_WORKSPACE_DIR 必填且不在包目录下、replicas ≥1、ingress hostSuffix 与 tls secretName、persistence 两个 subPath 的空 / 相同 / 嵌套。
+渲染期 `oaf-agent.validate` 守卫（缺值 / 非法值 `helm install` 直接失败）：fullname 格式与长度、镜像两必填、configInjection.mode、env.AGENT_CONFIG_DIR 与 configInjection.dir 一致、AGENT_WORKSPACE_DIR 必填且不在包目录下、skillsStorage.type 合法且与 env.SKILL_STORAGE_TYPE 双向一致（s3 时 OAF_PACKAGE_VERSION 与 SKILL_STORAGE_S3_PREFIX 必填、SKILL_STAGING_DIR 与 stagingDir 一致）、S3 技能托管与 PVC 互斥、replicas ≥1、ingress hostSuffix 与 tls secretName、persistence 两个 subPath 必填 / 不同 / 不嵌套。
 
 ## 与导出 values 的关系
 
-backend 导出链路（`backend/internal/service/exportvalues.go`）渲染的 values.yaml 直接可用：`fullnameOverride`、`image.*`、`imagePullSecrets`、`env` / `secretEnv`、`configInjection`、`ingress.hostSuffix` / `ingress.tls`、`replicas`、`podAnnotations` 均被本 chart 消费。其中仍会写出的 `ingress.mode`、`ingress.pathPrefix`、`mysql.createDatabase` 是 chart 0.1.0 时代的键，本 chart（≥0.2.0）忽略：
+backend 导出链路（`backend/internal/service/exportvalues.go`）渲染的 values.yaml 直接可用：`fullnameOverride`、`image.*`、`imagePullSecrets`、`env` / `secretEnv`、`configInjection`、`ingress.hostSuffix` / `ingress.tls`、`skillsStorage.*`（服务 env 含 `SKILL_STORAGE_TYPE=s3` 时写出）、`replicas`、`podAnnotations` 均被本 chart 消费。其中仍会写出的 `ingress.mode`、`ingress.pathPrefix`、`mysql.createDatabase` 是 chart 0.1.0 时代的键，本 chart（≥0.2.0）忽略：
 
 - 导出单为 `ROUTING_MODE=router` 时 values 不含 `ingress.hostSuffix`，直接安装会被渲染期校验拒绝——在生产覆盖文件里设 `ingress.enabled=false`；
+- 开启了 S3 技能托管的服务，导出 values 自带 `skillsStorage.type: s3` 与补齐的 `OAF_PACKAGE_VERSION` / `SKILL_STORAGE_S3_PREFIX`——生产覆盖文件**不要**再给这类服务设 `persistence.existingClaim`（互斥，校验报错会指明）；
 - 导出单的 chart 版本标签默认仍是 `0.1.0`，与本 chart 配套时下单手填 `0.2.0`；
 - 建库不再由 chart 承担，部署前须已建好 checkpoint 库（导出预览给出的 `{基库}_{short}`）。
 
 ## 部署示例
 
 ```bash
-# 生产覆盖文件 prod-overlay.yaml（PVC、调度、路由开关等 chart 级配置）
+# 生产覆盖文件 prod-overlay.yaml（PVC 模式——服务未开启 S3 技能托管时可用；另有调度、路由开关等 chart 级配置）
 cat > prod-overlay.yaml <<'EOF'
 persistence:
   existingClaim: oaf-agents-data

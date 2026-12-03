@@ -27,7 +27,14 @@ OAF 业务 Agent 已部署（release {{ .Release.Name }}，namespace {{ .Release
 
 ## 运维说明
 
-{{- if .Values.persistence.existingClaim }}
+{{- $s3Skills := eq (include "oaf-agent.skillsStorageType" . | trim) "s3" }}
+{{- if $s3Skills }}
+- **技能存储**：S3 技能托管（skillsStorage.type=s3）——/config 为 emptyDir 只读副本，/config/skills 为
+  S3 的本地缓存（启动拉取、按 MySQL skill_revision 轮询同步），包内技能由运行时合并上传 S3；
+  业务 Pod 不挂 PVC。
+- **持久化卷**：/data/files 为 emptyDir，Pod 重建即丢用户上传文件（需保留请配 FILE_STORAGE_TYPE=s3）；
+  /workspace、/applog 为 Pod 本地 emptyDir（可丢弃/可重建）；正确性状态落 MySQL checkpoint / Redis。
+{{- else if .Values.persistence.existingClaim }}
 - **配置注入**：/config 来自已存在 PVC {{ .Values.persistence.existingClaim }}（可写）——首次部署目录为空时
   由 initContainer 从 image.oaf 播种，之后 PVC 为准、再次部署不覆盖。skills/ 改动下一轮对话生效；
   AGENTS.md、mcp-configs/ 改后需 POST /admin/reload?scope=auto；plugins/ 需重启。

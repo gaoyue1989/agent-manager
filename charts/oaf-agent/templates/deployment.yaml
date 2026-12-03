@@ -67,9 +67,7 @@ spec:
             {{- if $pvc }}
             - name: agent-data
               mountPath: {{ .Values.configInjection.dir }}
-              {{- if $configSub }}
               subPath: {{ $configSub }}
-              {{- end }}
             {{- else }}
             - name: config
               mountPath: {{ .Values.configInjection.dir }}
@@ -108,14 +106,10 @@ spec:
             # 改后需 POST /admin/reload）；/data/files 跨副本共享、Pod 重建保留
             - name: agent-data
               mountPath: {{ .Values.configInjection.dir }}
-              {{- if $configSub }}
               subPath: {{ $configSub }}
-              {{- end }}
             - name: agent-data
               mountPath: /data/files
-              {{- if $filesSub }}
               subPath: {{ $filesSub }}
-              {{- end }}
             {{- else }}
             # OAF 包只读挂载（initContainer 已拷入）；工作区/日志目录为 Pod 本地 emptyDir
             # （可丢弃/可重建；跨副本文件不共享为 v1 已知边界，见 chart README）。
@@ -131,11 +125,13 @@ spec:
               mountPath: {{ $stagingDir }}
               readOnly: true
             {{- end }}
-            - name: agent-files
-              mountPath: /data/files
             {{- end }}
             - name: agent-workspace
               mountPath: /workspace
+            {{- if not $pvc }}
+            - name: agent-files
+              mountPath: /data/files
+            {{- end }}
             - name: agent-applog
               mountPath: /applog
           readinessProbe:
@@ -167,10 +163,12 @@ spec:
         - name: skills-staging
           emptyDir: {}
         {{- end }}
-        - name: agent-files
-          emptyDir: {}
         {{- end }}
         - name: agent-workspace
           emptyDir: {}
+        {{- if not $pvc }}
+        - name: agent-files
+          emptyDir: {}
+        {{- end }}
         - name: agent-applog
           emptyDir: {}

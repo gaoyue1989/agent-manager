@@ -1,6 +1,6 @@
 # OAF 跨集群导出发布设计（测试环境 → 生产跨集群交付）— 设计文档
 
-**日期**：2026-12-02　**状态**：设计定稿（2026-10-29）；v1 已实施合入 master（2026-10-30 PR #209，2026-11-03 PR #220 修复迭代）；2026-12-02 chart 0.2.0 生产化改造（§6 注记），实施偏差见 [docs/implementation/cross-cluster-export-contract.md](../implementation/cross-cluster-export-contract.md) §9（D1-D14）
+**日期**：2026-12-03　**状态**：设计定稿（2026-10-29）；v1 已实施合入 master（2026-10-30 PR #209，2026-11-03 PR #220 修复迭代）；2026-12-02 chart 0.2.0 生产化改造（§6 注记；2026-12-03 补 S3 技能托管二选一），实施偏差见 [docs/implementation/cross-cluster-export-contract.md](../implementation/cross-cluster-export-contract.md) §9（D1-D14）
 
 > 本文档记录 2026-10-29 评审定稿的跨集群导出发布方案。四项关键决议见 §0，正文按决议编写；被否决的备选路径（独立镜像同步服务、values 占位符脱敏）仅在 §0 与 §13 v2 演进中留痕。配套可交互原型 [demo/cross-cluster-export-demo.html](demo/cross-cluster-export-demo.html)（单文件离线可开：导出发布页 / 运维默认配置 / 生产部署 / 交付包与 DoD）。
 
@@ -111,9 +111,10 @@
 > - 不含 router 子路径模式：`ingress.enabled=false` 时不渲染 Ingress，子路径路由由生产环境单独配置的 nginx 直连 Service 承接；
 > - 不创建 ServiceAccount：业务 Pod 落 namespace default SA，Pod 级 `automountServiceAccountToken: false` 不变；
 > - 只挂已存在 PVC（chart 不创建 PV/PVC）：`persistence.existingClaim` 以两个 subPath 把 `/config` 与 `/data/files` 可写挂进 Pod，包目录为空才播种，之后 PVC 为准——`/config` 可原位修改（skills 下一轮生效，AGENTS.md / mcp-configs 改后 `POST /admin/reload`）；
+> - 与 S3 技能托管（[s3-skill-storage-design-261202.md](s3-skill-storage-design-261202.md)，#931）二选一：`skillsStorage.type=s3` 以 S3 为技能事实源、业务 Pod 零 PVC，与 `persistence.existingClaim` 同时设置被渲染期校验拒绝；导出 values 自带 `skillsStorage.*`，生产覆盖文件只给未开 S3 的服务配 PVC；
 > - 新增 `nodeSelector`、`podSecurityContext` 透传。
 >
-> values 契约与外部 nginx 接管约定的单一信息源是 [charts/oaf-agent/README.md](../../charts/oaf-agent/README.md)。backend 导出渲染未随本次改动调整，仍写出 `ingress.mode`、`mysql.createDatabase` 等已被 chart 忽略的键。
+> values 契约与外部 nginx 接管约定的单一信息源是 [charts/oaf-agent/README.md](../../charts/oaf-agent/README.md)。backend 导出渲染未随本次改动调整，仍写出 `ingress.mode`、`mysql.createDatabase` 等已被 chart 忽略的键（#931 / #977 另使导出渲染在服务开启 S3 技能托管时写出 `skillsStorage.*`，chart 照常消费）。
 
 deployment 核心节选（0.1.0 形态，未挂 PVC 时的默认渲染仍然如此）：
 

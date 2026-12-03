@@ -97,6 +97,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- fail "skillsStorage.type=s3 时 env.SKILL_STORAGE_S3_PREFIX 必填" -}}
 {{- end -}}
 {{- end -}}
+{{/* 技能可改的两种形态二选一：S3 模式下 /config/skills 只是 S3 的本地缓存（业务 Pod 零 PVC），
+     包目录再挂 PVC 会形成第二个技能事实源，渲染期拒绝 */}}
+{{- if and (eq $skillsType "s3") .Values.persistence.existingClaim -}}
+{{- fail "skillsStorage.type=s3 不能与 persistence.existingClaim 同开：S3 技能托管以 S3 为技能事实源、业务 Pod 不挂 PVC；要改用 PVC 请同时去掉 skillsStorage.type 与 env.SKILL_STORAGE_TYPE 的 s3 设置" -}}
+{{- end -}}
 {{- if lt (int .Values.replicas) 1 -}}
 {{- fail (printf "replicas=%v 非法：须 ≥1（缺省 2，多副本横向扩展语义与单集群一致）" .Values.replicas) -}}
 {{- end -}}
@@ -119,16 +124,19 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- fail "ingress.tls.enabled=true 时 ingress.tls.secretName 必填（TLS 证书 Secret）" -}}
 {{- end -}}
 {{- end -}}
-{{/* /config 与 /data/files 挂同一 PVC：两个 subPath 不得都为空、相同或互相嵌套
-     （否则指向同一目录，或上传目录落入包目录触发运行时配置指纹抖动） */}}
+{{/* /config 与 /data/files 挂同一 PVC：两个 subPath 均必填、互不相同、互不嵌套——留空即挂 PVC 根，
+     必然把另一目录套进来（上传目录落进包目录，或包内容经文件接口暴露） */}}
 {{- if .Values.persistence.existingClaim -}}
 {{- $configSub := trimAll "/" .Values.persistence.config.subPath -}}
 {{- $filesSub := trimAll "/" .Values.persistence.files.subPath -}}
-{{- if or (and (not $configSub) (not $filesSub)) (eq $configSub $filesSub) -}}
-{{- fail "persistence.config.subPath 与 persistence.files.subPath 不能都为空或相同：/config 与 /data/files 会挂到 PVC 同一目录" -}}
+{{- if or (not $configSub) (not $filesSub) -}}
+{{- fail "persistence.existingClaim 非空时 persistence.config.subPath 与 persistence.files.subPath 均必填：/config 与 /data/files 各占 PVC 内独占子路径，不挂 PVC 根" -}}
+{{- end -}}
+{{- if eq $configSub $filesSub -}}
+{{- fail "persistence.config.subPath 与 persistence.files.subPath 不能相同：/config 与 /data/files 会挂到 PVC 同一目录" -}}
 {{- end -}}
 {{- if or (hasPrefix (printf "%s/" $configSub) $filesSub) (hasPrefix (printf "%s/" $filesSub) $configSub) -}}
-{{- fail (printf "persistence.config.subPath=%q 与 persistence.files.subPath=%q 不得互相嵌套：上传目录会落入包目录（或反之）" $configSub $filesSub) -}}
+{{- fail (printf "persistence.config.subPath=%q 与 persistence.files.subPath=%q 不得互相嵌套：上传目录会落入包目录（或包内容经文件接口暴露）" $configSub $filesSub) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

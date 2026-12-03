@@ -44,18 +44,26 @@ configInjection:
   mode: initContainer   # v1 仅支持 initContainer（validate 校验）
   dir: /config          # 包内容挂载目录；须与 env.AGENT_CONFIG_DIR 一致（validate 校验）
 
+# ---------- 技能存储（技能可改的两种形态二选一，见 README「持久化」） ----------
 skillsStorage:
+  # local（默认）：技能落包目录 /config/skills，配 persistence.existingClaim 时可原位修改；
+  # s3：/config/skills 挂可写 emptyDir、以 S3 为技能事实源（业务 Pod 零 PVC，与 PVC 模式互斥）。
+  # 须与 env.SKILL_STORAGE_TYPE 同值（validate 双向校验）
   type: local
+  # s3 模式下 initContainer 拷入包内技能的暂存目录（运行时据此按策略 B 合并上传 S3）；
+  # 须与 env.SKILL_STAGING_DIR 一致（validate 校验；导出 values 两者同源）
   stagingDir: /oaf-skills-staging
 
 # ---------- 持久化（只挂载已存在 PVC，chart 不创建任何 PV/PVC） ----------
 persistence:
-  # 已存在 PVC 名；空 = 不挂 PVC，/config 与 /data/files 为 Pod 本地 emptyDir
+  # 已存在 PVC 名；空 = 不挂 PVC，/config 与 /data/files 为 Pod 本地 emptyDir。
+  # skillsStorage.type=s3 时必须留空（validate 校验）
   existingClaim: ""
-  # /config（OAF 包目录，可写）在 PVC 内的子路径，空 = PVC 根
+  # existingClaim 非空时必填：/config（OAF 包目录，可写）在 PVC 内的独占子路径，不挂 PVC 根
   config:
     subPath: ""
-  # /data/files（用户上传目录）在 PVC 内的子路径，空 = PVC 根
+  # existingClaim 非空时必填：/data/files（用户上传目录）在 PVC 内的独占子路径，
+  # 不得与 config.subPath 相同或互相嵌套（validate 校验）
   files:
     subPath: ""
 

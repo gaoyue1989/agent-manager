@@ -1,7 +1,7 @@
 # OAF 跨集群导出发布 · 文件级实施契约
 
 上游设计：[../design/cross-cluster-export-design.md](../design/cross-cluster-export-design.md)（下文引用为「设计 §N」）
-日期：2026-12-02　状态：契约定稿（2026-10-29）；已实施（2026-10-30 PR #209，偏差记录见 §9）；2026-12-02 chart 0.2.0 生产化改造（§6，backend 导出渲染未动）
+日期：2026-12-03　状态：契约定稿（2026-10-29）；已实施（2026-10-30 PR #209，偏差记录见 §9）；2026-12-02 chart 0.2.0 生产化改造（§6，backend 导出渲染未动）；2026-12-03 对齐 S3 技能托管（#931 / #977，§5.5、§6.2）
 
 本文档把设计拆解为 5 个可独立开工/验收的施工单元，给出**到文件级**的改动清单与签名契约。所有签名/路径均已对照当前代码核实（引用 `file:line`）；与设计的偏差集中记录于 §9。
 
@@ -333,7 +333,7 @@ Handler 文件：`backend/internal/handler/export.go`（U2）；workspaceconfig 
 
 ### 5.5 values.yaml 形状（对齐设计 §7.3 示例）
 
-顶层键：`fullnameOverride`、`image.{base,oaf,oafDigest}`、`imagePullSecrets`（L1 csv 拆分）、`env`、`secretEnv`、`configInjection.{mode: initContainer, dir: /config}`、`replicas`（可选 L2，缺省走 L0）、`ingress.{mode,tls,hostSuffix}`（L1 ROUTING_*）、`mysql.createDatabase`（L1 有 `CHECKPOINT_JDBC_BASE` 即 true）、`podAnnotations`。其中 `ingress.mode`、`mysql.createDatabase` 与 router 模式的 `ingress.pathPrefix` 自 chart 0.2.0 起为惰性键——chart 不再消费，导出渲染保持不变（§6.3）。YAML 序列化用既有直依 `gopkg.in/yaml.v3`（go.mod，**零新增依赖**），map 序列化键序为字典序（与示例顺序差异可接受，注释头部为拼接字符串：导出单号/服务/工作空间/源包版本链/chart 版本/基底镜像/明文敏感值警示行，照设计 §7.3 注释块）。
+顶层键：`fullnameOverride`、`image.{base,oaf,oafDigest}`、`imagePullSecrets`（L1 csv 拆分）、`env`、`secretEnv`、`configInjection.{mode: initContainer, dir: /config}`、`replicas`（可选 L2，缺省走 L0）、`ingress.{mode,tls,hostSuffix}`（L1 ROUTING_*）、`mysql.createDatabase`（L1 有 `CHECKPOINT_JDBC_BASE` 即 true）、`podAnnotations`；服务 env 含 `SKILL_STORAGE_TYPE=s3` 时另写 `skillsStorage.{type: s3, stagingDir}`（`stagingDir` 取自 env `SKILL_STAGING_DIR`，同分支补齐 `OAF_PACKAGE_VERSION` 与 `SKILL_STORAGE_S3_PREFIX`，见 [s3-skill-storage-design-261202.md](../design/s3-skill-storage-design-261202.md) §5）。其中 `ingress.mode`、`mysql.createDatabase` 与 router 模式的 `ingress.pathPrefix` 自 chart 0.2.0 起为惰性键——chart 不再消费，导出渲染保持不变（§6.3）。YAML 序列化用既有直依 `gopkg.in/yaml.v3`（go.mod，**零新增依赖**），map 序列化键序为字典序（与示例顺序差异可接受，注释头部为拼接字符串：导出单号/服务/工作空间/源包版本链/chart 版本/基底镜像/明文敏感值警示行，照设计 §7.3 注释块）。
 
 ### 5.6 快照与 checksum
 
@@ -371,7 +371,7 @@ values/manifest 下载成功 → `log.Printf("[export_download] order=%d user=%s
 
 ## 6. charts/oaf-agent（U4，设计 §6）
 
-chart 0.2.0（2026-12-02 生产化改造）起：不建库、不创建 ServiceAccount、不含 router 子路径模式、只挂已存在 PVC。values 契约、外部 nginx 接管约定与部署步骤的唯一信息源是 chart 自带的 [README.md](../../charts/oaf-agent/README.md)，本节只列实施口径。
+chart 0.2.0（2026-12-02 生产化改造）起：不建库、不创建 ServiceAccount、不含 router 子路径模式、只挂已存在 PVC。包内容与技能的可修改性有两种二选一的形态——S3 技能托管（`skillsStorage.type=s3`，#931）与已存在 PVC（`persistence.existingClaim`），同时开启被渲染期校验拒绝。values 契约、外部 nginx 接管约定与部署步骤的唯一信息源是 chart 自带的 [README.md](../../charts/oaf-agent/README.md)，本节只列实施口径。
 
 ### 6.1 文件清单
 
@@ -388,7 +388,7 @@ charts/oaf-agent/
 │   ├── service.yaml         # {fullname}-svc:8100（命名规则与单集群一致：前缀语义由 fullname 承担）
 │   ├── blocked-backend.yaml # {fullname}-blocked：内部路径排除表的占位 Service（与 ingress.enabled 同开关）
 │   ├── ingress.yaml         # host 模式 Ingress（ingress.enabled=true 时渲染，§6.3）
-│   ├── deployment.yaml      # initContainer inject-oaf（image.oaf 注入 /config；挂 PVC 时目录为空才播种）+ 主容器 agent（image.base，envFrom 两源：secret 在前 CM 在后，对齐平台 envFrom 顺序 backend/AGENTS.md）+ /health 探针（AgentPort 8100）+ HOST_NAME 注入；Pod 级 automountServiceAccountToken: false（issue #232，与单集群业务 Deployment objects.go 同款；charts-ci 有渲染断言锁）
+│   ├── deployment.yaml      # initContainer inject-oaf（image.oaf 注入 /config；挂 PVC 时目录为空才播种；S3 技能托管时另拷包内技能到暂存目录，主容器 /config/skills 换挂可写 emptyDir）+ 主容器 agent（image.base，envFrom 两源：secret 在前 CM 在后，对齐平台 envFrom 顺序 backend/AGENTS.md）+ /health 探针（AgentPort 8100）+ HOST_NAME 注入；Pod 级 automountServiceAccountToken: false（issue #232，与单集群业务 Deployment objects.go 同款；charts-ci 有渲染断言锁）
 │   └── NOTES.txt            # 就绪自检与运维说明（风格对齐 oaf-platform NOTES.txt）
 └── README.md                # values 契约、外部 nginx 接管约定与部署步骤
 ```
@@ -397,10 +397,11 @@ charts/oaf-agent/
 
 ### 6.2 values 与渲染期守卫
 
-values 键、必填性与守卫清单以 chart README「values 必填项」为准（单一信息源，此处不复述）。实施口径补充两点：
+values 键、必填性与守卫清单以 chart README「values 必填项」为准（单一信息源，此处不复述）。实施口径补充三点：
 
 - `fullnameOverride` 上限 55 字符：现存最长且受 K8s 对象名 63 上限约束的派生名是 Service `{fullname}-blocked`（0.1.0 的 52 由已移除的 `{fullname}-mysql-init` 推出；K8s 并不限制 Deployment 名长度）。
 - `AGENT_WORKSPACE_DIR` 自 0.2.0 起必填且不得位于 `configInjection.dir` 之下：`/config` 挂 PVC 后可写，运行时对该变量的缺省回落会把工作区缓存写进包目录。
+- S3 技能托管与 PVC 模式互斥：S3 模式下 `/config/skills` 只是 S3 的本地缓存（业务 Pod 零 PVC），包目录再挂 PVC 会形成第二个技能事实源。导出侧只写 `skillsStorage`，`persistence.*` 由生产覆盖文件提供——开启了 S3 的服务不得再配 PVC（卷布局与 env 要求见 chart README「持久化」）。
 
 自包含红线（设计 §6）：模板**不得出现** `platform-data`、`platform-router`、`platform_config`、平台 backend 地址；namespace 一律 `.Release.Namespace`（不硬编码，oaf-platform 先例 `_helpers.tpl:3-5` 的 oaf.namespace 语义）。
 
@@ -436,7 +437,7 @@ ingress:
 
 ### 6.5 charts-ci（`.github/workflows/charts-ci.yml` 的 `lint-oaf-agent`）
 
-changes 过滤（`charts: 'charts/**'`）已覆盖该目录，job 定义以工作流文件为准。断言覆盖面：全量对象可渲染且不再出现 Job / ServiceAccount / `serviceAccountName`；Deployment Pod 级 `automountServiceAccountToken: false`（issue #232 回归锁，行首锚定匹配）；`ingress.enabled=false` 不渲染 Ingress 与 `-blocked`、缺 `hostSuffix` 必须 fail；已存在 PVC 双 subPath 与 `nodeSelector` 正确渲染，subPath 空 / 相同 / 嵌套与非法 `AGENT_WORKSPACE_DIR` 必须 fail；TLS 表形态缺 `secretName` 必须 fail（issue #291 回归锁）。新增 job 默认非必需检查（根 AGENTS.md「分支保护」节）。
+changes 过滤（`charts: 'charts/**'`）已覆盖该目录，job 定义以工作流文件为准。断言覆盖面：全量对象可渲染且不再出现 Job / ServiceAccount / `serviceAccountName`；Deployment Pod 级 `automountServiceAccountToken: false`（issue #232 回归锁，行首锚定匹配）；`ingress.enabled=false` 不渲染 Ingress 与 `-blocked`、缺 `hostSuffix` 必须 fail；已存在 PVC 双 subPath 与 `nodeSelector` 正确渲染，subPath 任一为空 / 相同 / 嵌套与非法 `AGENT_WORKSPACE_DIR` 必须 fail；S3 技能托管的零 PVC 卷布局、`skillsStorage.stagingDir` 与 env `SKILL_STAGING_DIR` 一致性、与 PVC 模式互斥、`SKILL_STORAGE_TYPE` 双向一致及 s3 必填键；TLS 表形态缺 `secretName` 必须 fail（issue #291 回归锁）。新增 job 默认非必需检查（根 AGENTS.md「分支保护」节）。
 
 ---
 

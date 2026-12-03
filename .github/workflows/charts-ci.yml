@@ -112,8 +112,8 @@ jobs:
           grep -q 'claimName: ci-pvc' /tmp/oaf-agent-pvc.yaml
           grep -q 'nodeSelector:' /tmp/oaf-agent-pvc.yaml
           [ "$(grep -c 'subPath: agents/ci/' /tmp/oaf-agent-pvc.yaml)" -eq 3 ]   # initContainer + /config + /data/files
-          # 两个 subPath 都为空 / 相同 / 嵌套 → validate 必须 fail
-          for pair in '=' 'a/config=a/config' 'a=a/config'; do
+          # 任一 subPath 为空（= 挂 PVC 根）/ 相同 / 嵌套 → validate 必须 fail
+          for pair in '=' '=a/files' 'a/config=' 'a/config=a/config' 'a=a/config'; do
             if helm template bad-subpath charts/oaf-agent -f charts/oaf-agent/ci-values.yaml \
                 --set persistence.existingClaim=ci-pvc \
                 --set "persistence.config.subPath=${pair%%=*}" --set "persistence.files.subPath=${pair##*=}" >/dev/null 2>&1; then
@@ -127,6 +127,58 @@ jobs:
               echo "::error::非法 AGENT_WORKSPACE_DIR 未 fail-fast: '$ws'"; exit 1
             fi
           done
+      - name: S3 技能托管断言（零 PVC 卷布局 + 与 PVC 模式互斥，s3-skill-storage-design §5）
+        run: |
+          s3="--set skillsStorage.type=s3 --set env.SKILL_STORAGE_TYPE=s3"
+          helm template s3 charts/oaf-agent -f charts/oaf-agent/ci-values.yaml $s3 \
+              --set env.OAF_PACKAGE_VERSION=sha256:ci --set env.SKILL_STORAGE_S3_PREFIX=oaf-skills/ci/agent \
+              --show-only templates/deployment.yaml > /tmp/oaf-agent-s3.yaml
+          # 卷布局：/config/skills 可写 emptyDir（S3 本地缓存）+ 暂存目录挂载 + SKILL_STAGING_DIR 注入；业务 Pod 零 PVC
+          grep -q 'mountPath: /config/skills' /tmp/oaf-agent-s3.yaml
+          [ "$(grep -c 'name: skills-cache' /tmp/oaf-agent-s3.yaml)" -eq 2 ]     # 主容器 volumeMount + volumes
+          [ "$(grep -c 'name: skills-staging' /tmp/oaf-agent-s3.yaml)" -eq 3 ]   # initContainer + 主容器 + volumes
+          grep -q 'name: SKILL_STAGING_DIR' /tmp/oaf-agent-s3.yaml
+          if grep -q 'persistentVolumeClaim' /tmp/oaf-agent-s3.yaml; then
+            echo "::error::S3 模式渲染出了 PVC 引用（业务 Pod 须零 PVC）"; exit 1
+          fi
+          # 导出 values 同源写出 skillsStorage.stagingDir 与 env.SKILL_STAGING_DIR（exportvalues.go）：
+          # 一致 → 暂存目录挂载点随 stagingDir；不一致 → validate 必须 fail
+          helm template s3-staging charts/oaf-agent -f charts/oaf-agent/ci-values.yaml $s3 \
+              --set env.OAF_PACKAGE_VERSION=sha256:ci --set env.SKILL_STORAGE_S3_PREFIX=oaf-skills/ci/agent \
+              --set skillsStorage.stagingDir=/oaf-package/skills --set env.SKILL_STAGING_DIR=/oaf-package/skills \
+              --show-only templates/deployment.yaml > /tmp/oaf-agent-s3-staging.yaml
+          [ "$(grep -c 'mountPath: /oaf-package/skills' /tmp/oaf-agent-s3-staging.yaml)" -eq 2 ]   # initContainer + 主容器
+          if grep -q 'oaf-skills-staging' /tmp/oaf-agent-s3-staging.yaml; then
+            echo "::error::自定义 stagingDir 后仍出现默认暂存目录"; exit 1
+          fi
+          if helm template s3-staging-bad charts/oaf-agent -f charts/oaf-agent/ci-values.yaml $s3 \
+              --set env.OAF_PACKAGE_VERSION=sha256:ci --set env.SKILL_STORAGE_S3_PREFIX=oaf-skills/ci/agent \
+              --set skillsStorage.stagingDir=/oaf-package/skills --set env.SKILL_STAGING_DIR=/other >/dev/null 2>&1; then
+            echo "::error::SKILL_STAGING_DIR 与 skillsStorage.stagingDir 不一致未 fail-fast"; exit 1
+          fi
+          # S3 技能托管与 PVC 模式互斥：subPath 合法的前提下同开 → validate 必须 fail
+          if helm template s3-pvc charts/oaf-agent -f charts/oaf-agent/ci-values.yaml $s3 \
+              --set env.OAF_PACKAGE_VERSION=sha256:ci --set env.SKILL_STORAGE_S3_PREFIX=oaf-skills/ci/agent \
+              --set persistence.existingClaim=ci-pvc \
+              --set persistence.config.subPath=agents/ci/config \
+              --set persistence.files.subPath=agents/ci/files >/dev/null 2>&1; then
+            echo "::error::S3 技能托管与 PVC 模式同开未 fail-fast"; exit 1
+          fi
+          # env.SKILL_STORAGE_TYPE 与 skillsStorage.type 双向一致（#931 守卫，防模板重构回退）
+          for side in '--set env.SKILL_STORAGE_TYPE=s3' '--set skillsStorage.type=s3'; do
+            if helm template s3-one-sided charts/oaf-agent -f charts/oaf-agent/ci-values.yaml $side >/dev/null 2>&1; then
+              echo "::error::SKILL_STORAGE_TYPE 与 skillsStorage.type 单边设置未 fail-fast: $side"; exit 1
+            fi
+          done
+          # s3 模式缺 OAF_PACKAGE_VERSION / SKILL_STORAGE_S3_PREFIX → validate 必须 fail
+          if helm template s3-nopkg charts/oaf-agent -f charts/oaf-agent/ci-values.yaml $s3 \
+              --set env.SKILL_STORAGE_S3_PREFIX=oaf-skills/ci/agent >/dev/null 2>&1; then
+            echo "::error::s3 模式缺 OAF_PACKAGE_VERSION 未 fail-fast"; exit 1
+          fi
+          if helm template s3-noprefix charts/oaf-agent -f charts/oaf-agent/ci-values.yaml $s3 \
+              --set env.OAF_PACKAGE_VERSION=sha256:ci >/dev/null 2>&1; then
+            echo "::error::s3 模式缺 SKILL_STORAGE_S3_PREFIX 未 fail-fast"; exit 1
+          fi
       - name: TLS 形态缺键断言（表形态漏 secretName 必须 fail-fast，回归锁 issue #291）
         run: |
           # 表形态 enabled=true 漏写 secretName 键 → validate 必须 fail
