@@ -386,36 +386,33 @@ public class DebugApiController {
         var scope = new MonitorScope(userId, from, to);
         var result = new LinkedHashMap<String, Object>();
         try (Connection conn = dataSource.getConnection()) {
-            // 失败数按工具归并（END 行维度），再并入 START 行聚合
-            var errors = new LinkedHashMap<String, Long>();
-            var errorParams = new ArrayList<String>();
-            var errorSql = new StringBuilder(
-                "SELECT t.tool_name, SUM(t.result_state = 'error') AS errors FROM " + tableNames().toolAuditLog() + " t "
-                    + "WHERE t.state = 'TOOL_RESULT_END' ");
-            appendTimeScope(errorSql, errorParams, scope, "t.created_at");
-            appendUserSlotScope(errorSql, errorParams, scope, "t.session_id");
-            errorSql.append("GROUP BY t.tool_name");
-            try (var ps = prepare(conn, errorSql.toString(), errorParams);
-                 var rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    errors.put(rs.getString("tool_name"), rs.getLong("errors"));
-                }
-            }
             var tools = new ArrayList<Map<String, Object>>();
             var toolParams = new ArrayList<String>();
             var toolSql = new StringBuilder(
-                "SELECT t.tool_name, COUNT(*) AS calls, MAX(t.created_at) AS last_call "
-                    + "FROM " + tableNames().toolAuditLog() + " t WHERE t.state = 'TOOL_CALL_START' ");
-            appendTimeScope(toolSql, toolParams, scope, "t.created_at");
-            appendUserSlotScope(toolSql, toolParams, scope, "t.session_id");
-            toolSql.append("GROUP BY t.tool_name ORDER BY calls DESC");
+                "SELECT s.tool_name, COUNT(*) AS calls, "
+                    + "SUM(CASE WHEN e.result_state = 'error' THEN 1 ELSE 0 END) AS errors, "
+                    + "MAX(s.created_at) AS last_call "
+                    + "FROM " + tableNames().toolAuditLog() + " s "
+                    + "LEFT JOIN " + tableNames().toolAuditLog() + " e ON e.id = ("
+                    + "SELECT e2.id FROM " + tableNames().toolAuditLog() + " e2 "
+                    + "WHERE e2.tool_call_id = s.tool_call_id AND e2.session_id = s.session_id "
+                    + "AND e2.state = 'TOOL_RESULT_END' AND e2.created_at >= s.created_at "
+                    + "AND e2.id > s.id "
+                    + "AND e2.id < COALESCE((SELECT MIN(s2.id) FROM " + tableNames().toolAuditLog() + " s2 "
+                    + "WHERE s2.tool_call_id = s.tool_call_id AND s2.session_id = s.session_id "
+                    + "AND s2.state = 'TOOL_CALL_START' AND s2.id > s.id), 9223372036854775807) "
+                    + "ORDER BY e2.created_at ASC, e2.id ASC LIMIT 1) "
+                    + "WHERE s.state = 'TOOL_CALL_START' ");
+            appendTimeScope(toolSql, toolParams, scope, "s.created_at");
+            appendUserSlotScope(toolSql, toolParams, scope, "s.session_id");
+            toolSql.append("GROUP BY s.tool_name ORDER BY calls DESC");
             try (var ps = prepare(conn, toolSql.toString(), toolParams);
                  var rs = ps.executeQuery()) {
                 while (rs.next()) {
                     var m = new LinkedHashMap<String, Object>();
                     m.put("tool_name", rs.getString("tool_name"));
                     m.put("calls", rs.getLong("calls"));
-                    m.put("errors", errors.getOrDefault(rs.getString("tool_name"), 0L));
+                    m.put("errors", rs.getLong("errors"));
                     m.put("last_call", TimeDisplay.formatOrNull(rs.getTimestamp("last_call")));
                     tools.add(m);
                 }
@@ -499,8 +496,7 @@ public class DebugApiController {
         var safeOffset = Math.max(offset, 0);
         var rows = new ArrayList<Map<String, Object>>();
         try (var conn = dataSource.getConnection()) {
-            // 问题标记 + 每会话消息数（单次 GROUP BY 聚合，见 loadMonitorProblems）
-            var problems = loadMonitorProblems(conn, MonitorScope.all());
+            var problems = loadMonitorProblems(conn, new MonitorScope(userId, from, to));
 
             var sql = new StringBuilder(
                 "SELECT su.session_id, su.user_id, su.remark, su.model, su.created_at, "
@@ -519,13 +515,15 @@ public class DebugApiController {
                 params.add(kw);
                 params.add(kw);
             }
-            if (from != null && !from.isBlank()) {
+            String fromUtc = TimeDisplay.parseQueryBoundToUtcSql(from, false);
+            if (fromUtc != null) {
                 sql.append("AND su.updated_at >= ? ");
-                params.add(TimeDisplay.parseQueryBoundToUtcSql(from, false));
+                params.add(fromUtc);
             }
-            if (to != null && !to.isBlank()) {
+            String toUtc = TimeDisplay.parseQueryBoundToUtcSql(to, true);
+            if (toUtc != null) {
                 sql.append("AND su.updated_at <= ? ");
-                params.add(TimeDisplay.parseQueryBoundToUtcSql(to, true));
+                params.add(toUtc);
             }
             sql.append("GROUP BY su.session_id, su.user_id, su.remark, su.model, su.created_at, su.updated_at ");
             sql.append("ORDER BY GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) DESC ");
@@ -840,6 +838,7 @@ public class DebugApiController {
                         var createdAt = rs.getTimestamp("created_at");
                         var node = parseMonitorMessage(rs.getString("msg_data"));
                         if (node == null || StateDataParser.isSyntheticReminder(node)
+                                || StateDataParser.isConfirmResume(node)
                                 || SessionMessageStore.SUMMARY_MESSAGE_NAME
                                     .equals(node.path("name").asText(""))) {
                             continue;
@@ -1003,7 +1002,8 @@ public class DebugApiController {
 
     private boolean isStageProgressTurnForArchivedMessage(
             Connection conn, String sessionId, long msgId, String rawContent) {
-        if (rawContent == null || (!rawContent.contains("<stage>") && !rawContent.contains("<summary>"))) {
+        String lowerRaw = rawContent == null ? "" : rawContent.toLowerCase(Locale.ROOT);
+        if (!lowerRaw.contains("<stage>") && !lowerRaw.contains("<summary>")) {
             return false;
         }
         String sql = "SELECT msg_data FROM " + tableNames().sessionMessage() + " "

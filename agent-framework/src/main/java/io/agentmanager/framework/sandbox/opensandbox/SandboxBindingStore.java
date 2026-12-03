@@ -450,7 +450,7 @@ public class SandboxBindingStore {
         String sql = "SELECT b.id, b.user_key, b.session_id, b.sandbox_id, b.expires_at, b.updated_at, "
             + "(b.updated_at >= DATE_SUB(NOW(3), INTERVAL ? SECOND) OR t.session_id IS NOT NULL) AS fresh "
             + "FROM " + tableNames.sandboxBinding() + " b "
-            + "LEFT JOIN " + tableNames.turnLease() + " t ON t.session_id = b.session_id AND t.expires_at > NOW(3) "
+            + "LEFT JOIN " + tableNames.turnLease() + " t ON t.session_id COLLATE utf8mb4_unicode_ci = b.session_id COLLATE utf8mb4_unicode_ci AND t.expires_at > NOW(3) "
             + "ORDER BY b.updated_at DESC LIMIT " + Math.max(1, limit);
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {

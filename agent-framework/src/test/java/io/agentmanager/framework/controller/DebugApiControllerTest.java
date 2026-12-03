@@ -514,9 +514,8 @@ class DebugApiControllerTest {
         var recentRs = mock(ResultSet.class);
         when(dataSource.getConnection()).thenReturn(conn);
         var psBySql = new LinkedHashMap<String, PreparedStatement>();
-        psBySql.put("FROM tool_audit_log t WHERE t.state = 'TOOL_RESULT_END'", psErrors);
+        psBySql.put("GROUP BY s.tool_name", psTools);
         psBySql.put("LEFT JOIN tool_audit_log e", psRecent);
-        psBySql.put("GROUP BY t.tool_name", psTools);
         routeMonitorSql(conn, psBySql);
         when(psErrors.executeQuery()).thenReturn(errRs);
         when(psTools.executeQuery()).thenReturn(aggRs);
@@ -529,6 +528,7 @@ class DebugApiControllerTest {
         when(aggRs.next()).thenReturn(true, false);
         when(aggRs.getString("tool_name")).thenReturn("get_weather");
         when(aggRs.getLong("calls")).thenReturn(12L);
+        when(aggRs.getLong("errors")).thenReturn(1L);
         var lastCall = utc("2026-11-21T02:00:00Z");
         when(aggRs.getTimestamp("last_call")).thenReturn(lastCall);
         // 最近明细：1 成功 1 失败
@@ -576,7 +576,7 @@ class DebugApiControllerTest {
         var psBySql = new LinkedHashMap<String, PreparedStatement>();
         psBySql.put("FROM tool_audit_log t WHERE t.state = 'TOOL_RESULT_END'", psErrors);
         psBySql.put("LEFT JOIN tool_audit_log e", psRecent);
-        psBySql.put("GROUP BY t.tool_name", psTools);
+        psBySql.put("GROUP BY s.tool_name", psTools);
         routeMonitorSql(conn, psBySql);
         when(psErrors.executeQuery()).thenReturn(errRs);
         when(psTools.executeQuery()).thenReturn(aggRs);

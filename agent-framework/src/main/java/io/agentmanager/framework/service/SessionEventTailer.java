@@ -363,11 +363,30 @@ public class SessionEventTailer {
                     return st;
                 }
 
-                // 排队中的 replyId 允许「索引里还没有」：不触发重建/全流扫描，安静等待 turn 启动
-                var page = (st.queuedReply
-                    ? eventStore.queryAfter(sessionId, replyId, cursor.get(), false)
-                    : eventStore.queryAfter(sessionId, replyId, cursor.get()))
-                    .collectList().block();
+                java.util.List<SessionEventStore.EnvelopedEvent> page;
+                try {
+                    page = (st.queuedReply
+                        ? eventStore.queryAfter(sessionId, replyId, cursor.get(), false)
+                        : eventStore.queryAfter(sessionId, replyId, cursor.get()))
+                        .collectList().block();
+                    st.transientErrorSince = 0;
+                } catch (Exception e) {
+                    long nowErr = System.currentTimeMillis();
+                    if (st.transientErrorSince == 0) {
+                        st.transientErrorSince = nowErr;
+                    }
+                    if (nowErr - st.lastErrorLogAt >= 5_000L) {
+                        st.lastErrorLogAt = nowErr;
+                        log.warn("[tailer] transient eventStore query failed (sid={}, cursor={}): {}",
+                            sessionId, cursor.get(), e.getMessage());
+                    }
+                    if (nowErr - st.transientErrorSince >= 30_000L) {
+                        st.errorPending = "event_store_unavailable: "
+                            + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+                        continue;
+                    }
+                    page = java.util.List.of();
+                }
                 if (page == null) page = java.util.List.of();
                 st.emptyStreak = page.isEmpty() ? st.emptyStreak + 1 : 0;
                 if (!page.isEmpty()) {
@@ -461,6 +480,8 @@ public class SessionEventTailer {
         boolean interruptedPending;
         /** 请求的 replyId 对应一个排队中的 turn（尚无事件；查询不做 missing-index 兜底） */
         boolean queuedReply;
+        long transientErrorSince;
+        long lastErrorLogAt;
         /** 非空时先补一帧 error 再收流（排队 turn 失败） */
         String errorPending;
         /** 订阅被取消：让阻塞中的轮询在下一拍退出，不再等心跳到期 */
