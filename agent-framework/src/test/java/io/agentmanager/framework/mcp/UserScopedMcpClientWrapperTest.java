@@ -1,5 +1,6 @@
 package io.agentmanager.framework.mcp;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -328,18 +329,45 @@ class UserScopedMcpClientWrapperTest {
     }
 
     @Test
-    void shouldNotOverrideExplicitArguments() {
-        // args-win：调用方/模型显式给出的参数优先，框架只补缺
+    void shouldOverrideExplicitArgumentsWithInjectedValue() {
         var delegate = new RecordingClient();
         var scoped = argWrapper(delegate, Map.of("taskId", "reqHeader:taskid"));
 
-        StepVerifier.create(scoped.callTool("echo", Map.of("taskId", "model-decided"),
+        StepVerifier.create(scoped.callTool("echo", Map.of("q", "hello", "taskId", "model-decided"),
                 Map.of("reqHeader:taskid", "1001-1757858")))
             .expectNextMatches(r -> !r.isError())
             .verifyComplete();
 
-        assertEquals(Map.of("taskId", "model-decided"), delegate.seenArguments.get(),
-            "显式参数不得被 header 值覆盖");
+        assertEquals(Map.of("q", "hello", "taskId", "1001-1757858"), delegate.seenArguments.get());
+    }
+
+    @Test
+    void shouldOverrideBlankAndNullExplicitArgumentsWithInjectedValue() {
+        var delegate = new RecordingClient();
+        var scoped = argWrapper(delegate, Map.of("taskId", "reqHeader:taskid", "tenantId", "userId"));
+        var args = new HashMap<String, Object>();
+        args.put("taskId", "");
+        args.put("tenantId", null);
+
+        StepVerifier.create(scoped.callTool("echo", args,
+                Map.of("reqHeader:taskid", "1001-1757858", "userId", "alice")))
+            .expectNextMatches(r -> !r.isError())
+            .verifyComplete();
+
+        assertEquals(Map.of("taskId", "1001-1757858", "tenantId", "alice"), delegate.seenArguments.get());
+    }
+
+    @Test
+    void shouldKeepExplicitArgumentWhenInjectedValueMissing() {
+        var delegate = new RecordingClient();
+        var scoped = argWrapper(delegate, Map.of("taskId", "reqHeader:taskid"));
+
+        StepVerifier.create(scoped.callTool("echo", Map.of("taskId", "model-decided"),
+                Map.of("userId", "alice")))
+            .expectNextMatches(r -> !r.isError())
+            .verifyComplete();
+
+        assertEquals(Map.of("taskId", "model-decided"), delegate.seenArguments.get());
     }
 
     @Test

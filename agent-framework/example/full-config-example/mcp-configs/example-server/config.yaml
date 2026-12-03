@@ -62,7 +62,7 @@ userHeaders:
 
   # [可选] 自动注入到 MCP 工具调用 params.arguments 中的隐藏参数映射
   # 适用于下游工具只从 arguments 取参数、且不希望由 LLM 自行填写的场景：
-  #   - 仅当工具 inputSchema 声明了该属性或允许追加时注入（args-win：显式参数优先，仅补缺）
+  #   - 仅当工具 inputSchema 声明了该属性或允许追加时注入（header-win：有值时强制覆盖模型显式参数，缺值跳过）
   #   - 缺值恒跳过，不触发 fail-closed；注入值恒为字符串
   arguments:
     operator_id: userId
