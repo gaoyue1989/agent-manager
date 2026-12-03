@@ -2,6 +2,7 @@ package io.agentmanager.framework.guard;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -15,6 +16,7 @@ import io.agentmanager.framework.service.PresetAnswerMiddleware;
 import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentEvent;
+import io.agentscope.core.event.CustomEvent;
 import io.agentscope.core.event.RequestStopEvent;
 import io.agentscope.core.event.TextBlockDeltaEvent;
 import io.agentscope.core.event.ToolCallEndEvent;
@@ -98,21 +100,31 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
     ) {
         AtomicBoolean hasToolCall = new AtomicBoolean(false);
         AtomicBoolean hasRequestStop = new AtomicBoolean(false);
+        AtomicBoolean hasLoopAborted = new AtomicBoolean(false);
         AtomicInteger totalTextChars = new AtomicInteger(0);
-        StringBuilder capturedText = new StringBuilder(256);
+        StringBuilder capturedHead = new StringBuilder(256);
+        StringBuilder capturedTail = new StringBuilder(512);
+        final int headLimit = 512;
+        final int tailLimit = MAX_CAPTURED_TEXT_CHARS;
 
         Flux<AgentEvent> primaryStream = next.apply(input).doOnNext(event -> {
             if (event instanceof ToolCallStartEvent || event instanceof ToolCallEndEvent) {
                 hasToolCall.set(true);
             } else if (event instanceof RequestStopEvent) {
                 hasRequestStop.set(true);
+            } else if (event instanceof CustomEvent ce && "guard.loop.aborted".equals(ce.getName())) {
+                hasLoopAborted.set(true);
             } else if (event instanceof TextBlockDeltaEvent e) {
                 String delta = e.getDelta();
                 if (delta != null && !delta.isEmpty()) {
                     totalTextChars.addAndGet(delta.length());
-                    int remaining = MAX_CAPTURED_TEXT_CHARS - capturedText.length();
-                    if (remaining > 0) {
-                        capturedText.append(delta.length() <= remaining ? delta : delta.substring(0, remaining));
+                    int headRem = headLimit - capturedHead.length();
+                    if (headRem > 0) {
+                        capturedHead.append(delta.length() <= headRem ? delta : delta.substring(0, headRem));
+                    }
+                    capturedTail.append(delta);
+                    if (capturedTail.length() > tailLimit) {
+                        capturedTail.delete(0, capturedTail.length() - tailLimit);
                     }
                 }
             }
@@ -120,21 +132,22 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
 
         if (mode == GuardConfig.GuardMode.SHADOW) {
             return primaryStream.doOnComplete(() -> {
-                if (hasToolCall.get() || hasRequestStop.get() || totalTextChars.get() == 0) {
+                if (hasToolCall.get() || hasRequestStop.get() || hasLoopAborted.get() || totalTextChars.get() == 0) {
                     return;
                 }
-                triggerShadowEvaluation(agent, ctx, input, capturedText.toString(), totalTextChars.get());
+                String replyText = combineHeadAndTail(capturedHead, capturedTail, totalTextChars.get());
+                triggerShadowEvaluation(agent, ctx, input, replyText, totalTextChars.get());
             });
         }
 
         return primaryStream.concatWith(Flux.defer(() -> {
-            if (hasToolCall.get() || hasRequestStop.get() || totalTextChars.get() == 0) {
+            if (hasToolCall.get() || hasRequestStop.get() || hasLoopAborted.get() || totalTextChars.get() == 0) {
                 return Flux.empty();
             }
             if (nudgeState.count() >= config.maxNudges()) {
                 return Flux.empty();
             }
-            String replyText = capturedText.toString();
+            String replyText = combineHeadAndTail(capturedHead, capturedTail, totalTextChars.get());
             int replyLen = totalTextChars.get();
 
             String ruleHit = checkDeterministicRules(agent, ctx, input, replyText, replyLen);
@@ -217,9 +230,11 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
             .role(MsgRole.ASSISTANT)
             .content(TextBlock.builder().text(replyText).build())
             .build();
+        String validatedTool = validateSuggestedTool(suggestedTool, input.tools());
         Msg nudgeMsg = Msg.builder()
             .role(MsgRole.USER)
-            .content(TextBlock.builder().text(buildNudgePrompt(suggestedTool)).build())
+            .content(TextBlock.builder().text(buildNudgePrompt(validatedTool)).build())
+            .metadata(Map.of("agentscope_synthetic", Boolean.TRUE))
             .build();
 
         List<Msg> updatedMessages = new ArrayList<>(input.messages() != null ? input.messages().size() + 2 : 2);
@@ -308,10 +323,14 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
                 if (msg == null) {
                     continue;
                 }
-                if (userGoal.isEmpty() && msg.getRole() == MsgRole.USER) {
+                if (msg.getRole() == MsgRole.USER) {
+                    if (isSyntheticOrConfirmMsg(msg)) {
+                        continue;
+                    }
                     String text = msg.getTextContent();
                     if (text != null && !text.isBlank()) {
                         userGoal = text;
+                        break;
                     }
                 }
                 if (msg.getContent() != null && executedTools.size() < 5) {
@@ -340,6 +359,40 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
             }
         }
         return new MissingToolJudgeClient.JudgeRequest(userGoal, availableTools, executedTools, replyText);
+    }
+
+    private static String combineHeadAndTail(StringBuilder head, StringBuilder tail, int totalChars) {
+        if (totalChars <= tail.length()) {
+            return tail.toString();
+        }
+        return head.toString() + "\n...\n" + tail.toString();
+    }
+
+    private static boolean isSyntheticOrConfirmMsg(Msg msg) {
+        if (msg.getMetadata() != null) {
+            Object syn = msg.getMetadata().get("agentscope_synthetic");
+            if (Boolean.TRUE.equals(syn) || "true".equalsIgnoreCase(String.valueOf(syn))) {
+                return true;
+            }
+            Object cr = msg.getMetadata().get("confirm_resume");
+            if (Boolean.TRUE.equals(cr) || "true".equalsIgnoreCase(String.valueOf(cr))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static String validateSuggestedTool(String suggestedTool, List<ToolSchema> tools) {
+        if (suggestedTool == null || suggestedTool.isBlank() || tools == null) {
+            return "";
+        }
+        String candidate = suggestedTool.trim();
+        for (ToolSchema schema : tools) {
+            if (schema != null && candidate.equals(schema.getName())) {
+                return candidate;
+            }
+        }
+        return "";
     }
 
     private static String buildNudgePrompt(String suggestedTool) {

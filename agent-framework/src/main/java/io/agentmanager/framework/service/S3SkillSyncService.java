@@ -188,26 +188,42 @@ public class S3SkillSyncService {
     }
 
     public void uploadSkill(String canonicalName, Path extractedSkillRoot, List<String> dirsToReplace) throws IOException {
-        long newRev = withRowLock(state -> {
+        var affected = new LinkedHashSet<String>();
+        affected.add(canonicalName);
+        if (dirsToReplace != null) {
+            affected.addAll(dirsToReplace);
+        }
+        long newRev = withRowLockAndRollback(affected, state -> {
             Set<String> uploaded = s3Store.uploadSkillDir(canonicalName, extractedSkillRoot);
             s3Store.deleteStaleSkillFiles(canonicalName, uploaded);
-            for (String dir : dirsToReplace) {
-                if (!canonicalName.equals(dir)) {
-                    s3Store.deleteSkillDir(dir);
+            if (dirsToReplace != null) {
+                for (String dir : dirsToReplace) {
+                    if (!canonicalName.equals(dir)) {
+                        s3Store.deleteSkillDir(dir);
+                    }
                 }
             }
             state.deletedSkills.remove(canonicalName);
-            for (String dir : dirsToReplace) {
-                state.deletedSkills.remove(dir);
+            if (dirsToReplace != null) {
+                for (String dir : dirsToReplace) {
+                    state.deletedSkills.remove(dir);
+                }
             }
             state.skillRevision += 1;
             return state.skillRevision;
         });
-        syncFromS3ToLocal(newRev);
+        syncPostCommitFailSoft(newRev);
     }
 
     public void deleteSkill(String dirName, String canonicalName) throws IOException {
-        long newRev = withRowLock(state -> {
+        var affected = new LinkedHashSet<String>();
+        if (dirName != null && !dirName.isBlank()) {
+            affected.add(dirName);
+        }
+        if (canonicalName != null && !canonicalName.isBlank()) {
+            affected.add(canonicalName);
+        }
+        long newRev = withRowLockAndRollback(affected, state -> {
             s3Store.deleteSkillDir(dirName);
             if (canonicalName != null && !canonicalName.equals(dirName)) {
                 s3Store.deleteSkillDir(canonicalName);
@@ -221,16 +237,25 @@ public class S3SkillSyncService {
             state.skillRevision += 1;
             return state.skillRevision;
         });
-        syncFromS3ToLocal(newRev);
+        syncPostCommitFailSoft(newRev);
     }
 
     public void writeSkillContent(String dirName, String content) throws IOException {
-        long newRev = withRowLock(state -> {
+        long newRev = withRowLockAndRollback(List.of(dirName), state -> {
             s3Store.putSkillFile(dirName, "SKILL.md", content.getBytes(StandardCharsets.UTF_8));
             state.skillRevision += 1;
             return state.skillRevision;
         });
-        syncFromS3ToLocal(newRev);
+        syncPostCommitFailSoft(newRev);
+    }
+
+    private void syncPostCommitFailSoft(long newRev) {
+        try {
+            syncFromS3ToLocal(newRev);
+        } catch (IOException e) {
+            log.warn("Post-commit local skill sync failed for revision {} (will converge on next poll): {}",
+                newRev, e.getMessage());
+        }
     }
 
     private long seedPackageSkillsIfNewVersion() throws IOException {
@@ -244,8 +269,9 @@ public class S3SkillSyncService {
             if (pkgVersion.isEmpty() || pkgVersion.equals(state.packageVersion)) {
                 return state.skillRevision;
             }
-            if (stagedDirs.isEmpty()) {
-                state.packageVersion = pkgVersion;
+            if (!state.packageVersion.isEmpty() && isOlderPackageVersion(pkgVersion, state.packageVersion)) {
+                log.warn("Skipping S3 skill seed for older package version {} (current remote version: {})",
+                    pkgVersion, state.packageVersion);
                 return state.skillRevision;
             }
             Set<String> remoteDirs = s3Store.listSkillDirs();
@@ -261,7 +287,7 @@ public class S3SkillSyncService {
                     s3Store.uploadSkillDir(name, dir);
                     changed = true;
                 }
-            } else {
+            } else if (!stagedDirs.isEmpty()) {
                 for (Path dir : stagedDirs) {
                     String dirName = dir.getFileName().toString();
                     String canonical = SkillZipSupport.canonicalSkillName(dir);
@@ -281,6 +307,46 @@ public class S3SkillSyncService {
             }
             return state.skillRevision;
         });
+    }
+
+    static boolean isOlderPackageVersion(String candidate, String current) {
+        if (candidate == null || current == null || candidate.isBlank() || current.isBlank()) {
+            return false;
+        }
+        String c1 = stripLeadingV(candidate.trim());
+        String c2 = stripLeadingV(current.trim());
+        String[] p1 = c1.split("[._-]");
+        String[] p2 = c2.split("[._-]");
+        int len = Math.max(p1.length, p2.length);
+        boolean sawNumeric = false;
+        for (int i = 0; i < len; i++) {
+            String a = i < p1.length ? p1[i] : "0";
+            String b = i < p2.length ? p2[i] : "0";
+            boolean aNum = a.matches("\\d+");
+            boolean bNum = b.matches("\\d+");
+            if (aNum && bNum) {
+                sawNumeric = true;
+                int cmp = new java.math.BigInteger(a).compareTo(new java.math.BigInteger(b));
+                if (cmp != 0) {
+                    return cmp < 0;
+                }
+            } else if (sawNumeric) {
+                int cmp = a.compareToIgnoreCase(b);
+                if (cmp != 0) {
+                    return cmp < 0;
+                }
+            } else {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static String stripLeadingV(String s) {
+        if (s.length() > 1 && (s.charAt(0) == 'v' || s.charAt(0) == 'V') && Character.isDigit(s.charAt(1))) {
+            return s.substring(1);
+        }
+        return s;
     }
 
     private List<Path> listStagedSkillDirs() throws IOException {
@@ -308,9 +374,33 @@ public class S3SkillSyncService {
                 return;
             }
             Files.createDirectories(skillsDir);
-            tmpDir = skillsDir.resolve(".sync-" + targetRevision + "-" + UUID.randomUUID().toString().substring(0, 8));
-            Files.createDirectories(tmpDir);
-            s3Store.downloadAllSkills(tmpDir, targetRevision);
+            long effectiveRev = targetRevision;
+            IOException lastDownloadErr = null;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                if (tmpDir != null) {
+                    SkillZipSupport.deleteRecursive(tmpDir);
+                }
+                tmpDir = skillsDir.resolve(".sync-" + effectiveRev + "-" + UUID.randomUUID().toString().substring(0, 8));
+                Files.createDirectories(tmpDir);
+                try {
+                    s3Store.downloadAllSkills(tmpDir, effectiveRev);
+                    lastDownloadErr = null;
+                    break;
+                } catch (IOException e) {
+                    lastDownloadErr = e;
+                    try {
+                        long latest = queryRevision();
+                        if (latest > effectiveRev) {
+                            effectiveRev = latest;
+                        }
+                    } catch (SQLException ignored) {
+                    }
+                }
+            }
+            if (lastDownloadErr != null) {
+                throw lastDownloadErr;
+            }
+            targetRevision = effectiveRev;
 
             Set<String> newNames = listNonHiddenSubdirs(tmpDir);
             Set<String> oldNames = listNonHiddenSubdirs(skillsDir);
@@ -371,7 +461,15 @@ public class S3SkillSyncService {
         }
     }
 
+    private long withRowLockAndRollback(java.util.Collection<String> affectedDirs, LockedAction action) throws IOException {
+        return withRowLockInternal(affectedDirs, action);
+    }
+
     private long withRowLock(LockedAction action) throws IOException {
+        return withRowLockInternal(List.of(), action);
+    }
+
+    private long withRowLockInternal(java.util.Collection<String> affectedDirs, LockedAction action) throws IOException {
         String key = storageProps.syncKey();
         String table = tableNames.globalSkillSync();
         try (Connection conn = dataSource.getConnection()) {
@@ -398,6 +496,19 @@ public class S3SkillSyncService {
                         }
                     }
                 }
+                Path snapshotRoot = null;
+                var existedBefore = new java.util.LinkedHashMap<String, Boolean>();
+                if (affectedDirs != null && !affectedDirs.isEmpty()) {
+                    snapshotRoot = Files.createTempDirectory("s3-skill-rollback-");
+                    for (String dir : affectedDirs) {
+                        if (dir == null || dir.isBlank()) {
+                            continue;
+                        }
+                        boolean existed = s3Store.downloadSkillDir(dir, snapshotRoot.resolve(dir));
+                        existedBefore.put(dir, existed);
+                    }
+                }
+                try {
                 long result = action.run(state);
                 try (PreparedStatement upd = conn.prepareStatement(
                         "UPDATE " + table
@@ -410,6 +521,29 @@ public class S3SkillSyncService {
                 }
                 conn.commit();
                 return result;
+                } catch (Exception txErr) {
+                    if (snapshotRoot != null) {
+                        for (var entry : existedBefore.entrySet()) {
+                            String dir = entry.getKey();
+                            try {
+                                if (entry.getValue()) {
+                                    Path snap = snapshotRoot.resolve(dir);
+                                    Set<String> restored = s3Store.uploadSkillDir(dir, snap);
+                                    s3Store.deleteStaleSkillFiles(dir, restored);
+                                } else {
+                                    s3Store.deleteSkillDir(dir);
+                                }
+                            } catch (Exception rbErr) {
+                                log.warn("S3 rollback failed for skill '{}': {}", dir, rbErr.getMessage());
+                            }
+                        }
+                    }
+                    throw txErr;
+                } finally {
+                    if (snapshotRoot != null) {
+                        SkillZipSupport.deleteRecursive(snapshotRoot);
+                    }
+                }
             } catch (Exception e) {
                 try {
                     conn.rollback();

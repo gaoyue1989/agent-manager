@@ -210,7 +210,7 @@ public class FileController {
         }
 
         var headers = new HttpHeaders();
-        headers.setContentType(MediaType.parseMediaType(asset.mimeType()));
+        headers.setContentType(safeParseMediaType(asset.mimeType()));
         headers.set(HttpHeaders.ACCEPT_RANGES, "bytes");
         boolean forceInline = inline == 1 && isInlinePreviewable(asset.mimeType());
         String disposition = forceInline ? "inline" : "attachment";
@@ -224,26 +224,28 @@ public class FileController {
         var key = asset.storageKey();
         long totalSize = asset.size();
         if (rangeHeader != null && !rangeHeader.isBlank()) {
-            var parsed = parseSingleByteRange(rangeHeader, totalSize);
-            if (parsed == null) {
+            var outcome = evaluateSingleByteRange(rangeHeader, totalSize);
+            if (outcome.status() == RangeStatus.UNSATISFIABLE) {
                 var rangeErrHeaders = new HttpHeaders();
                 rangeErrHeaders.set(HttpHeaders.ACCEPT_RANGES, "bytes");
                 rangeErrHeaders.set(HttpHeaders.CONTENT_RANGE, "bytes */" + totalSize);
                 return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
                     .headers(rangeErrHeaders).build();
             }
-            long start = parsed[0];
-            long end = parsed[1];
-            long length = end - start + 1;
-            headers.setContentLength(length);
-            headers.set(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + totalSize);
-            StreamingResponseBody rangedBody = out -> {
-                try (InputStream in = fileStorage.read(key)) {
-                    in.skipNBytes(start);
-                    copyBounded(in, out, length);
-                }
-            };
-            return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT).headers(headers).body(rangedBody);
+            if (outcome.status() == RangeStatus.VALID) {
+                long start = outcome.start();
+                long end = outcome.end();
+                long length = end - start + 1;
+                headers.setContentLength(length);
+                headers.set(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + totalSize);
+                StreamingResponseBody rangedBody = out -> {
+                    try (InputStream in = fileStorage.read(key)) {
+                        in.skipNBytes(start);
+                        copyBounded(in, out, length);
+                    }
+                };
+                return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT).headers(headers).body(rangedBody);
+            }
         }
 
         headers.setContentLength(totalSize);
@@ -289,42 +291,98 @@ public class FileController {
             || m.startsWith("application/xml");
     }
 
-    static long[] parseSingleByteRange(String header, long totalSize) {
-        if (totalSize <= 0 || header == null || header.contains(",")) {
-            return null;
+    enum RangeStatus { VALID, UNSATISFIABLE, IGNORE }
+
+    record RangeOutcome(RangeStatus status, long start, long end) {}
+
+    private static MediaType safeParseMediaType(String rawMime) {
+        if (rawMime == null || rawMime.isBlank()) {
+            return MediaType.APPLICATION_OCTET_STREAM;
+        }
+        try {
+            return MediaType.parseMediaType(rawMime);
+        } catch (Exception e) {
+            return MediaType.APPLICATION_OCTET_STREAM;
+        }
+    }
+
+    private static boolean isAsciiDigits(String s) {
+        if (s == null || s.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static RangeOutcome evaluateSingleByteRange(String header, long totalSize) {
+        if (header == null || header.isBlank() || header.contains(",")) {
+            return new RangeOutcome(RangeStatus.IGNORE, 0, 0);
         }
         var trimmed = header.trim();
         if (!trimmed.toLowerCase(Locale.ROOT).startsWith("bytes=")) {
-            return null;
+            return new RangeOutcome(RangeStatus.IGNORE, 0, 0);
         }
         var spec = trimmed.substring("bytes=".length()).trim();
         int dash = spec.indexOf('-');
-        if (dash < 0) {
-            return null;
+        if (dash < 0 || spec.indexOf('-', dash + 1) >= 0) {
+            return new RangeOutcome(RangeStatus.IGNORE, 0, 0);
         }
         var startStr = spec.substring(0, dash).trim();
         var endStr = spec.substring(dash + 1).trim();
+        if (startStr.isEmpty() && endStr.isEmpty()) {
+            return new RangeOutcome(RangeStatus.IGNORE, 0, 0);
+        }
+        if (!startStr.isEmpty() && !isAsciiDigits(startStr)) {
+            return new RangeOutcome(RangeStatus.IGNORE, 0, 0);
+        }
+        if (!endStr.isEmpty() && !isAsciiDigits(endStr)) {
+            return new RangeOutcome(RangeStatus.IGNORE, 0, 0);
+        }
+        if (totalSize <= 0) {
+            return new RangeOutcome(RangeStatus.UNSATISFIABLE, 0, 0);
+        }
         try {
             long start;
             long end;
             if (startStr.isEmpty()) {
                 long suffix = Long.parseLong(endStr);
                 if (suffix <= 0) {
-                    return null;
+                    return new RangeOutcome(RangeStatus.UNSATISFIABLE, 0, 0);
                 }
                 start = Math.max(0L, totalSize - suffix);
                 end = totalSize - 1;
             } else {
                 start = Long.parseLong(startStr);
-                end = endStr.isEmpty() ? totalSize - 1 : Math.min(Long.parseLong(endStr), totalSize - 1);
+                if (start >= totalSize) {
+                    return new RangeOutcome(RangeStatus.UNSATISFIABLE, 0, 0);
+                }
+                if (endStr.isEmpty()) {
+                    end = totalSize - 1;
+                } else {
+                    long parsedEnd = Long.parseLong(endStr);
+                    if (parsedEnd < start) {
+                        return new RangeOutcome(RangeStatus.IGNORE, 0, 0);
+                    }
+                    end = Math.min(parsedEnd, totalSize - 1);
+                }
             }
-            if (start < 0 || start >= totalSize || end < start) {
-                return null;
-            }
-            return new long[] { start, end };
+            return new RangeOutcome(RangeStatus.VALID, start, end);
         } catch (NumberFormatException e) {
+            return new RangeOutcome(RangeStatus.IGNORE, 0, 0);
+        }
+    }
+
+    public static long[] parseSingleByteRange(String header, long totalSize) {
+        var outcome = evaluateSingleByteRange(header, totalSize);
+        if (outcome.status() != RangeStatus.VALID) {
             return null;
         }
+        return new long[] { outcome.start(), outcome.end() };
     }
 
     private static void copyBounded(InputStream in, java.io.OutputStream out, long length) throws IOException {
@@ -358,7 +416,7 @@ public class FileController {
      */
     private ResponseEntity<StreamingResponseBody> proxyExternal(FileAssetStore.FileAsset asset, int inline) {
         var prefixes = props.file().externalUrlPrefixList();
-        var current = io.agentmanager.framework.util.ExternalUrlGuard.allowlisted(asset.storageKey(), prefixes);
+        var current = io.agentmanager.framework.util.ExternalUrlGuard.allowlisted(io.agentmanager.framework.service.FileDeliveryService.extractExternalUrl(asset.storageKey()), prefixes);
         if (current == null) {
             log.warn("download: external url not allowlisted for file {}: {}", asset.id(), asset.storageKey());
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();

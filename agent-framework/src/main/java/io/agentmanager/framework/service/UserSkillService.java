@@ -704,7 +704,7 @@ public class UserSkillService {
      * @throws IllegalStateException 删除失败
      */
     public Optional<Integer> deleteSkill(String userId, String name) {
-        if (!isValidUserId(userId) || !isValidSkillName(name)) {
+        if (!isValidUserId(userId) || !isDeletableSkillName(name)) {
             throw new IllegalArgumentException("无效的用户标识或 Skill 名称");
         }
         if (!workspaceReader.hasUserSkill(userId, name)) {

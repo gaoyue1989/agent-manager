@@ -269,6 +269,8 @@ public class SkillManageController {
         try {
             manageService.writeSkillContent(name, content);
             return ResponseEntity.ok(Map.of("name", name, "message", "Skill '" + name + "' 内容已更新"));
+        } catch (IllegalStateException e) {
+            return err(HttpStatus.BAD_REQUEST, "invalid_skill_content", e.getMessage());
         } catch (IllegalArgumentException e) {
             return err(HttpStatus.NOT_FOUND, "not_found", e.getMessage());
         } catch (IOException e) {

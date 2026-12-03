@@ -18,6 +18,7 @@ public final class ExternalUrlArtifactExtractor {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int MAX_DEPTH = 4;
     private static final int MAX_NODES = 64;
+    private static final int MAX_CANDIDATES = 20;
     private static final Set<String> URL_KEYS = Set.of("download_url", "artifact_url", "file_url");
 
     public record Candidate(String fileName, String url, String mimeType, long size) {
@@ -40,6 +41,9 @@ public final class ExternalUrlArtifactExtractor {
         var dedup = new LinkedHashMap<String, Candidate>();
         if (root.isObject() && root.has("_deliverables") && root.get("_deliverables").isArray()) {
             for (var item : root.get("_deliverables")) {
+                if (dedup.size() >= MAX_CANDIDATES) {
+                    break;
+                }
                 if (!item.isObject() || hasErrorIndicator(item)) {
                     continue;
                 }
@@ -75,7 +79,7 @@ public final class ExternalUrlArtifactExtractor {
     private static void walk(JsonNode node, int depth, int[] visited,
                              LinkedHashMap<String, Candidate> dedup,
                              List<String> allowedPrefixes) {
-        if (node == null || depth > MAX_DEPTH || visited[0] >= MAX_NODES || hasErrorIndicator(node)) {
+        if (node == null || depth > MAX_DEPTH || visited[0] >= MAX_NODES || dedup.size() >= MAX_CANDIDATES || hasErrorIndicator(node)) {
             return;
         }
         visited[0]++;

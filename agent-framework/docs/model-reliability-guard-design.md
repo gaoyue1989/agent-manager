@@ -82,7 +82,7 @@ SessionModelMiddleware (onModelCall: 主/备模型解析与 FallbackModelWrapper
 
 1. 命中复读后，立即向下游取消上游订阅（`cancel`），**立刻止损 token 与等待时间**，并写入结构化 WARN 日志（含 `sessionId`、当前模型名、命中的重复片段前 80 字符、已输出字符数）。
 2. **重推策略**（单次 `onModelCall` 内最多触发 `1` 次）：
-   - **情况 1（复读发生在思考阶段，且尚未向前端吐出任何正文）**：无感自愈——拷贝 `ModelCallInput`，适度提升 `frequencyPenalty`（如 `+0.3`，封顶 `1.0`）或微调 `temperature`，重新发起 `next.apply(adjustedInput)`；若仍复读且配置了备用模型，则切换备用模型重试一次。
+   - **情况 1（复读发生在思考阶段，且尚未向前端吐出任何正文）**：无感自愈——拷贝 `ModelCallInput`，适度提升 `frequencyPenalty`（如 `+0.3`，封顶 `1.0`）或微调 `temperature`，重新发起 `next.apply(adjustedInput)`；若达到最大重试次数仍复读，则终止该次生成。
    - **情况 2（已向前端吐出部分正文后发生复读）**：不再无感覆盖已发出文本，发出 `CustomEvent("guard.loop.aborted")` 通知前端/日志层，随后向当前推理流追加一段系统提示或错误终止，避免前端出现两段拼接错乱的正文。
 
 ### 3.2 A2 工具调用死循环防护（`ToolCallLoopGuardMiddleware`）
@@ -166,10 +166,10 @@ SessionModelMiddleware (onModelCall: 主/备模型解析与 FallbackModelWrapper
 
 ### 4.3 补救重推机制（`onReasoning` 闭环）
 
-- **`shadow` 模式**：仅异步/同步记录判定结果（`verdict`、`confidence`、`suggested_tool`、`reason`、`latency_ms`）到结构化日志与 OTel Span，**不拦截、不重推**。
+- **`shadow` 模式**：仅异步/同步记录判定结果（`verdict`、`confidence`、`suggested_tool`、`reason`、`latency_ms`）到结构化日志与 Micrometer Counter，**不拦截、不重推**。
 - **`enforce` 模式**：当第一层规则命中，或 `mimo-v2.6-flash` 返回 `verdict == "MISSING_TOOL_CALL"` 且 `confidence >= minConfidence`（默认 `0.75`）时：
   1. 递增当前 turn 的 `nudgeCount`；
-  2. 将本轮的临时回复与一条纠偏 `USER` / `SYSTEM` 提示消息组装进新的 `ReasoningInput`（同时同步至 `AgentState` 保持上下文一致）：
+  2. 将本轮的临时回复与一条纠偏 `USER` / `SYSTEM` 提示消息组装进新的 `ReasoningInput`（仅作用于本次重推的 `ReasoningInput`，携带 `agentscope_synthetic=true` 元数据，不污染持久化对话历史）：
      > `[System Reminder] 你上一条回复描述了即将执行的操作，但没有发出任何工具调用（tool_calls 为空）。请不要只做口头说明，立即调用所需工具（如 <suggested_tool>）继续完成任务；如果确实无需调用工具，请直接给出完整最终答复。`
   3. 重新调用 `next.apply(nudgedInput)` 进入下一次推理；若新一次推理成功发出 `ToolCall*Event`，ReAct 循环自然接管进入 `acting` 阶段，整轮工作恢复正常。
   4. **流式体验权衡**：
@@ -226,7 +226,7 @@ agent:
 
 复用 `OtelTracingMiddleware` / `ModelIoTracingMiddleware` 的 trace 上下文，记录以下关键属性与指标：
 
-| 指标 / Span Attribute | 说明 |
+| Micrometer 指标 | 说明 |
 | :--- | :--- |
 | `guard.loop.type` | `text_repetition` / `thinking_repetition` / `tool_same_args` / `tool_ping_pong` / `tool_error_loop` |
 | `guard.loop.action` | `shadow_logged` / `cancelled_and_retried` / `fallback_switched` / `tool_intercepted` |

@@ -54,11 +54,35 @@ public record GuardConfig(
         @DefaultValue("3") int toolSameArgsConsecutiveLimit,
         @DefaultValue("4") int toolSameArgsTotalLimit,
         @DefaultValue("3") int toolConsecutiveErrorLimit,
-        @DefaultValue("2") int maxToolLoopInterventions
+        @DefaultValue("2") int maxToolLoopInterventions,
+        @DefaultValue("browser_snapshot,*_status,get_*_status") String exemptTools
     ) {
+        public LoopGuardConfig(
+            boolean enabled,
+            String mode,
+            int windowChars,
+            int checkIntervalChars,
+            int minWindowChars,
+            int minSubstringLen,
+            int maxSubstringLen,
+            int substringRepeatThreshold,
+            int sentenceRepeatThreshold,
+            int maxRepetitionRetries,
+            int toolSameArgsConsecutiveLimit,
+            int toolSameArgsTotalLimit,
+            int toolConsecutiveErrorLimit,
+            int maxToolLoopInterventions
+        ) {
+            this(enabled, mode, windowChars, checkIntervalChars, minWindowChars, minSubstringLen,
+                maxSubstringLen, substringRepeatThreshold, sentenceRepeatThreshold, maxRepetitionRetries,
+                toolSameArgsConsecutiveLimit, toolSameArgsTotalLimit, toolConsecutiveErrorLimit,
+                maxToolLoopInterventions, "browser_snapshot,*_status,get_*_status");
+        }
+
         public static LoopGuardConfig defaults() {
             return new LoopGuardConfig(
-                true, "enforce", 2048, 24, 128, 16, 128, 3, 5, 1, 3, 4, 3, 2);
+                true, "enforce", 2048, 24, 128, 16, 128, 3, 5, 1, 3, 4, 3, 2,
+                "browser_snapshot,*_status,get_*_status");
         }
 
         public GuardMode resolvedMode() {

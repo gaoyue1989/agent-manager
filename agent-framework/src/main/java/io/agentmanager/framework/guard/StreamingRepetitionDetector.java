@@ -24,6 +24,7 @@ public final class StreamingRepetitionDetector {
     private final Map<String, Integer> sentenceCounts;
     private int charsSinceLastCheck;
     private int totalChars;
+    private boolean inCodeFence;
 
     public StreamingRepetitionDetector(
         int windowChars,
@@ -120,7 +121,10 @@ public final class StreamingRepetitionDetector {
         for (int i = 0; i < len; i++) {
             char c = delta.charAt(i);
             if (isSentenceDelimiter(c)) {
-                if (currentSentence.length() >= MIN_SENTENCE_LEN) {
+                String rawLine = currentSentence.toString().trim();
+                if (rawLine.startsWith("```")) {
+                    inCodeFence = !inCodeFence;
+                } else if (!inCodeFence && currentSentence.length() >= MIN_SENTENCE_LEN && !isStructuredDataLine(rawLine)) {
                     String normalized = normalizeSentence(currentSentence);
                     if (normalized.length() >= MIN_SENTENCE_LEN
                         && !isLowEntropyDecoration(normalized, 0, normalized.length())) {
@@ -138,6 +142,34 @@ public final class StreamingRepetitionDetector {
             }
         }
         return null;
+    }
+
+    private static boolean isStructuredDataLine(String trimmed) {
+        if (trimmed.isEmpty()) {
+            return true;
+        }
+        char first = trimmed.charAt(0);
+        if (first == '"' || first == '{' || first == '}' || first == '[' || first == ']' || first == '|') {
+            return true;
+        }
+        if (trimmed.startsWith("- ") && trimmed.contains(": ")) {
+            return true;
+        }
+        int colon = trimmed.indexOf(": ");
+        if (colon > 0 && colon < 40) {
+            boolean keyOk = true;
+            for (int i = 0; i < colon; i++) {
+                char k = trimmed.charAt(i);
+                if (!Character.isLetterOrDigit(k) && k != '_' && k != '-' && k != '.') {
+                    keyOk = false;
+                    break;
+                }
+            }
+            if (keyOk) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private int recordSentence(String normalized) {
@@ -158,6 +190,7 @@ public final class StreamingRepetitionDetector {
     private static String normalizeSentence(CharSequence raw) {
         StringBuilder sb = new StringBuilder(raw.length());
         boolean prevSpace = false;
+        boolean prevDigit = false;
         for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
             if (Character.isWhitespace(c)) {
@@ -165,9 +198,17 @@ public final class StreamingRepetitionDetector {
                     sb.append(' ');
                     prevSpace = true;
                 }
+                prevDigit = false;
+            } else if (c >= '0' && c <= '9') {
+                if (!prevDigit) {
+                    sb.append('#');
+                    prevDigit = true;
+                }
+                prevSpace = false;
             } else {
                 sb.append(Character.toLowerCase(c));
                 prevSpace = false;
+                prevDigit = false;
             }
         }
         int end = sb.length();
