@@ -360,7 +360,9 @@ public class AguiRunController {
                     }
                     clearTurnIntent(threadId, runId);
                     log.info("[agui] queued run cancelled by user (sid={}, rid={})", threadId, runId);
+                    sink.next(runStartedSSE(threadId, runId));
                     sink.next(cancelledControlSSE(threadId, runId, "user_stopped"));
+                    sink.next(runFinishedSSE(threadId, runId));
                     sink.complete();
                     return;
                 }
@@ -393,7 +395,9 @@ public class AguiRunController {
                 turnLeaseStore.release(threadId, token);
                 clearTurnIntent(threadId, runId);
                 log.info("[agui] queued run cancelled at lease handoff (sid={}, rid={})", threadId, runId);
+                sink.next(runStartedSSE(threadId, runId));
                 sink.next(cancelledControlSSE(threadId, runId, "user_stopped"));
+                sink.next(runFinishedSSE(threadId, runId));
                 sink.complete();
                 return;
             }
@@ -588,6 +592,7 @@ public class AguiRunController {
                 }
                 try {
                     var routed = remoteConfirmBridge.routeDecision(threadId, remoteConfirmKey, results);
+                    sink.next(runStartedSSE(threadId, runId));
                     sink.next(customControlSSE(threadId, runId, "confirm_routed", routed));
                     sink.next(runFinishedSSE(threadId, runId));
                 } catch (Exception e) {
@@ -615,7 +620,18 @@ public class AguiRunController {
                 sink.complete();
                 return;
             }
-            var lease = new TurnLeaseGuard(turnLeaseStore, threadId, token);
+            TurnLeaseGuard lease;
+            try {
+                lease = new TurnLeaseGuard(turnLeaseStore, threadId, token);
+            } catch (Exception e) {
+                log.error("[agui] failed to start resume lease renewer, releasing lease (sid={}): {}",
+                    threadId, e.getMessage());
+                turnLeaseStore.release(threadId, token);
+                sink.next(runErrorSSE(threadId, runId, "turn_setup_failed: "
+                    + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName())));
+                sink.complete();
+                return;
+            }
 
             if (turnStopWatcher != null
                     && (turnStopSettings == null || turnStopSettings.enabled())) {
@@ -652,27 +668,26 @@ public class AguiRunController {
             var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
             var emittedFileIds = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
 
-            var pending = runtimeService.findPendingConfirm(threadId);
-            if (pending != null) {
-                @SuppressWarnings("unchecked")
-                var tools = (List<Map<String, Object>>) pending.get("tools");
-                if (tools != null) {
-                    for (var tc : tools) {
-                        var tcId = String.valueOf(tc.get("tool_call_id"));
-                        boolean confirmedThisRun = results.stream()
-                            .anyMatch(r -> tcId.equals(String.valueOf(r.get("tool_call_id"))));
-                        if (confirmedThisRun) {
-                            codecCtx.startToolCall(tcId, String.valueOf(tc.get("name")));
-                            codecCtx.drainEvents();
+            java.util.List<String> turnSkills;
+            Flux<AgentEvent> resumeFlux;
+            try {
+                var pending = runtimeService.findPendingConfirm(threadId);
+                if (pending != null) {
+                    @SuppressWarnings("unchecked")
+                    var tools = (List<Map<String, Object>>) pending.get("tools");
+                    if (tools != null) {
+                        for (var tc : tools) {
+                            var tcId = String.valueOf(tc.get("tool_call_id"));
+                            boolean confirmedThisRun = results.stream()
+                                .anyMatch(r -> tcId.equals(String.valueOf(r.get("tool_call_id"))));
+                            if (confirmedThisRun) {
+                                codecCtx.startToolCall(tcId, String.valueOf(tc.get("name")));
+                                codecCtx.drainEvents();
+                            }
                         }
                     }
                 }
-            }
-
-            var turnSkills = runtimeService.pendingTurnSkills(threadId);
-
-            Flux<AgentEvent> resumeFlux;
-            try {
+                turnSkills = runtimeService.pendingTurnSkills(threadId);
                 eventBus.beginTurn(threadId);
                 resumeFlux = runtimeService.resumeWithConfirmEvents(threadId, null, results, forwardHeaders);
             } catch (Exception e) {
@@ -799,7 +814,8 @@ public class AguiRunController {
         }
         directReturnSignal.onEvent(event);
 
-        if (!sandboxRebuildNotified.get() && sandboxLifecycle != null
+        if (!(event instanceof io.agentscope.core.event.AgentStartEvent)
+                && !sandboxRebuildNotified.get() && sandboxLifecycle != null
                 && sandboxLifecycle.popSandboxRebuiltSince(sessionId, turnStartedAt.get())) {
             sandboxRebuildNotified.set(true);
             emitSyntheticAgui(sessionId, replyId, "sandbox_rebuilt",
@@ -950,7 +966,8 @@ public class AguiRunController {
         }
         var quotaEx = findQuotaExhausted(e);
         if (quotaEx != null) {
-            emitSyntheticAgui(sessionId, replyId, "error", quotaEx.sseFrameJson());
+            String pa = codec.encodeRunError(sessionId, replyId, quotaEx.sseFrameJson(), "USER_QUOTA_EXHAUSTED");
+            eventBus.emitSyntheticAgui(sessionId, replyId, "error", quotaEx.sseFrameJson(), pa);
             recordTurnError(sessionId, replyId, quotaEx.getMessage());
             return;
         }
@@ -961,13 +978,15 @@ public class AguiRunController {
         var sandboxFrame = io.agentmanager.framework.sandbox.opensandbox
             .SandboxFailureClassifier.sseErrorFrame(e);
         if (sandboxFrame != null) {
-            emitSyntheticAgui(sessionId, replyId, "error", sandboxFrame);
+            String pa = codec.encodeRunError(sessionId, replyId, sandboxFrame, "SANDBOX_CREATE_FAILED");
+            eventBus.emitSyntheticAgui(sessionId, replyId, "error", sandboxFrame, pa);
             recordTurnError(sessionId, replyId, "sandbox_create_failed: " + e.getMessage());
             return;
         }
         var errText = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-        emitSyntheticAgui(sessionId, replyId, "error",
-            "{\"type\":\"error\",\"error\":" + AgentEventSseSerializer.jsonEsc(errText) + "}");
+        String nativeErr = "{\"type\":\"error\",\"error\":" + AgentEventSseSerializer.jsonEsc(errText) + "}";
+        String pa = codec.encodeRunError(sessionId, replyId, errText, "PLATFORM_ERROR");
+        eventBus.emitSyntheticAgui(sessionId, replyId, "error", nativeErr, pa);
         recordTurnError(sessionId, replyId, errText);
     }
 
@@ -1300,6 +1319,17 @@ public class AguiRunController {
         } catch (Exception e) {
             data = "{\"type\":\"CUSTOM\",\"threadId\":\"" + threadId + "\",\"runId\":\"" + runId
                 + "\",\"name\":\"" + name + "\",\"value\":null}";
+        }
+        return ServerSentEvent.<String>builder().data(data).build();
+    }
+
+    static ServerSentEvent<String> runStartedSSE(String threadId, String runId) {
+        String data;
+        try {
+            data = ENCODER.encodeToJson(new io.agentscope.core.agui.event.AguiEvent.RunStarted(
+                threadId, runId));
+        } catch (Exception e) {
+            data = "{\"type\":\"RUN_STARTED\",\"threadId\":\"" + threadId + "\",\"runId\":\"" + runId + "\"}";
         }
         return ServerSentEvent.<String>builder().data(data).build();
     }

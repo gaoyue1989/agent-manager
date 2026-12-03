@@ -306,7 +306,11 @@ public final class SkillZipSupport {
             throw new IllegalArgumentException(
                 "SKILL.md 既不是 UTF-8 也不是 GBK 文本（二进制/未知编码文件不允许）");
         }
-        if (!content.startsWith("---")) {
+        return extractSkillNameFromContent(content);
+    }
+
+    public static String extractSkillNameFromContent(String content) {
+        if (content == null || !content.startsWith("---")) {
             return null;
         }
 

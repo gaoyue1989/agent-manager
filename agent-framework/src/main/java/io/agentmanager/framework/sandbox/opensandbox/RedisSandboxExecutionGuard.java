@@ -92,7 +92,7 @@ public class RedisSandboxExecutionGuard implements SandboxExecutionGuard {
     private final ConcurrentHashMap<String, CachedLookup> lookupCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> userIdCache = new ConcurrentHashMap<>();
 
-    private record CachedLookup(String realUserId, long at) {}
+    private record CachedLookup(String realUserId, long at, boolean degraded) {}
 
     /** 反查句柄为 null 时的兼容构造（单测/无 store 部署）：行为与修复前逐字节一致 */
     public RedisSandboxExecutionGuard(RedisConnectionFacade facade, long leaseTtlMs) {
@@ -216,7 +216,7 @@ public class RedisSandboxExecutionGuard implements SandboxExecutionGuard {
         }
         boolean lookupFailed = false;
         try {
-            if (sessionUserStore.existsAsUserId(raw)) {
+            if (sessionUserStore.existsAsUserIdStrict(raw)) {
                 userIdCache.put(raw, now);
                 lookupCache.remove(raw);
                 if (userIdCache.size() > 1024) {
@@ -234,11 +234,11 @@ public class RedisSandboxExecutionGuard implements SandboxExecutionGuard {
             if (cached.realUserId() != null) {
                 return new ResolvedIdentity(cached.realUserId(), false);
             }
-            return new ResolvedIdentity(raw, lookupFailed);
+            return new ResolvedIdentity(raw, lookupFailed || cached.degraded());
         }
         String real = null;
         try {
-            real = sessionUserStore.findUserIdBySession(raw);
+            real = sessionUserStore.findUserIdBySessionStrict(raw);
         } catch (Exception e) {
             lookupFailed = true;
             log.debug("Guard lock-value lookup errored for {}: {}", raw, e.getMessage());
@@ -247,7 +247,7 @@ public class RedisSandboxExecutionGuard implements SandboxExecutionGuard {
             real = null;
             lookupFailed = true;
         }
-        lookupCache.put(raw, new CachedLookup(real, now));
+        lookupCache.put(raw, new CachedLookup(real, now, lookupFailed));
         if (lookupCache.size() > 1024) {
             lookupCache.entrySet().removeIf(e -> now - e.getValue().at() > 2 * LOOKUP_CACHE_TTL_MS);
         }

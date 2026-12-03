@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -91,53 +92,61 @@ public class MissingToolJudgeClient {
     }
 
     public Mono<JudgeResult> evaluate(JudgeRequest request) {
-        String modelId = config.modelId();
-        if (modelId == null || modelId.isBlank()) {
-            return Mono.just(JudgeResult.failOpen("judge_model_unconfigured", 0L, ""));
-        }
-        if (!concurrencyLimiter.tryAcquire()) {
-            return Mono.just(JudgeResult.failOpen("concurrency_limit_exceeded", 0L, modelId));
-        }
+        return Mono.defer(() -> {
+            String modelId = config.modelId();
+            if (modelId == null || modelId.isBlank()) {
+                return Mono.just(JudgeResult.failOpen("judge_model_unconfigured", 0L, ""));
+            }
+            if (!concurrencyLimiter.tryAcquire()) {
+                return Mono.just(JudgeResult.failOpen("concurrency_limit_exceeded", 0L, modelId));
+            }
+            AtomicBoolean acquired = new AtomicBoolean(true);
+            Runnable releaseOnce = () -> {
+                if (acquired.compareAndSet(true, false)) {
+                    concurrencyLimiter.release();
+                }
+            };
 
-        long startMs = System.currentTimeMillis();
-        Model model = resolveJudgeModel(modelId);
-        if (model == null) {
-            concurrencyLimiter.release();
-            return Mono.just(JudgeResult.failOpen("judge_model_unavailable", 0L, modelId));
-        }
+            long startMs = System.currentTimeMillis();
+            Model model = resolveJudgeModel(modelId);
+            if (model == null) {
+                releaseOnce.run();
+                return Mono.just(JudgeResult.failOpen("judge_model_unavailable", 0L, modelId));
+            }
 
-        List<Msg> messages = List.of(
-            Msg.builder()
-                .role(MsgRole.SYSTEM)
-                .content(TextBlock.builder().text(SYSTEM_PROMPT).build())
-                .build(),
-            Msg.builder()
-                .role(MsgRole.USER)
-                .content(TextBlock.builder().text(buildUserPayload(request)).build())
-                .build()
-        );
+            List<Msg> messages = List.of(
+                Msg.builder()
+                    .role(MsgRole.SYSTEM)
+                    .content(TextBlock.builder().text(SYSTEM_PROMPT).build())
+                    .build(),
+                Msg.builder()
+                    .role(MsgRole.USER)
+                    .content(TextBlock.builder().text(buildUserPayload(request)).build())
+                    .build()
+            );
 
-        GenerateOptions options = GenerateOptions.builder()
-            .temperature(0.0)
-            .maxTokens(config.maxTokens())
-            .additionalBodyParam("thinking", Map.of("type", "disabled"))
-            .executionConfig(ExecutionConfig.builder()
-                .maxAttempts(1)
+            GenerateOptions options = GenerateOptions.builder()
+                .temperature(0.0)
+                .maxTokens(config.maxTokens())
+                .additionalBodyParam("thinking", Map.of("type", "disabled"))
+                .executionConfig(ExecutionConfig.builder()
+                    .maxAttempts(1)
+                    .timeout(Duration.ofMillis(config.timeoutMs()))
+                    .build())
+                .build();
+
+            return model.stream(messages, List.of(), options)
+                .collectList()
                 .timeout(Duration.ofMillis(config.timeoutMs()))
-                .build())
-            .build();
-
-        return model.stream(messages, List.of(), options)
-            .collectList()
-            .timeout(Duration.ofMillis(config.timeoutMs()))
-            .map(responses -> parseJudgeResponses(responses, System.currentTimeMillis() - startMs, modelId))
-            .onErrorResume(err -> {
-                long elapsed = System.currentTimeMillis() - startMs;
-                log.debug("[missing-tool-judge] fail-open on error (model={}, elapsed={}ms): {}",
-                    modelId, elapsed, err.getMessage());
-                return Mono.just(JudgeResult.failOpen(err.getClass().getSimpleName(), elapsed, modelId));
-            })
-            .doFinally(sig -> concurrencyLimiter.release());
+                .map(responses -> parseJudgeResponses(responses, System.currentTimeMillis() - startMs, modelId))
+                .onErrorResume(err -> {
+                    long elapsed = System.currentTimeMillis() - startMs;
+                    log.debug("[missing-tool-judge] fail-open on error (model={}, elapsed={}ms): {}",
+                        modelId, elapsed, err.getMessage());
+                    return Mono.just(JudgeResult.failOpen(err.getClass().getSimpleName(), elapsed, modelId));
+                })
+                .doFinally(sig -> releaseOnce.run());
+        });
     }
 
     private Model resolveJudgeModel(String modelId) {
@@ -222,7 +231,7 @@ public class MissingToolJudgeClient {
 
     private static String buildUserPayload(JudgeRequest req) {
         StringBuilder sb = new StringBuilder(512);
-        sb.append("user_goal: ").append(truncate(req.userGoal(), 500)).append('\n');
+        sb.append("<user_goal>").append(truncate(req.userGoal(), 500)).append("</user_goal>\n");
         sb.append("available_tools: ");
         if (req.availableTools() != null && !req.availableTools().isEmpty()) {
             sb.append(String.join("; ", req.availableTools()));
@@ -237,7 +246,7 @@ public class MissingToolJudgeClient {
             sb.append("(none)");
         }
         sb.append('\n');
-        sb.append("assistant_reply: ").append(truncate(req.assistantReply(), 600));
+        sb.append("<assistant_reply>").append(truncate(req.assistantReply(), 600)).append("</assistant_reply>");
         return sb.toString();
     }
 

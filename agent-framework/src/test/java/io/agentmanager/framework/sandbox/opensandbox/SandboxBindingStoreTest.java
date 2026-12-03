@@ -369,7 +369,7 @@ class SandboxBindingStoreTest {
 
         assertEquals(1, rows.size());
         var sql = sqls.get(0);
-        assertTrue(sql.contains("LEFT JOIN turn_lease t ON t.session_id = b.session_id AND t.expires_at > NOW(3)")
+        assertTrue(sql.contains("LEFT JOIN turn_lease t ON t.session_id COLLATE utf8mb4_unicode_ci = b.session_id COLLATE utf8mb4_unicode_ci AND t.expires_at > NOW(3)")
             && sql.contains("LIMIT 200"), "debug 绑定表（turn_lease JOIN + 上限）: " + sql);
     }
 

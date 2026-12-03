@@ -161,7 +161,7 @@ function currentScopeFilters() {
   const params = {};
   if (user) params.userId = user;
   if (from) params.from = from.replace('T', ' ') + (from.length === 16 ? ':00' : '');
-  if (to) params.to = to.replace('T', ' ') + (to.length === 16 ? ':59' : '');
+  if (to) params.to = to.replace('T', ' ') + (to.length === 16 ? ':59.999' : '');
   return params;
 }
 

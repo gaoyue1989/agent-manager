@@ -12,6 +12,8 @@ func TestSensitiveKeys(t *testing.T) {
 		"AGENT_REDIS_URL": true, "OPENSANDBOX_API_KEY": true,
 		"AGENT_PROTOCOL_AUTH_TOKEN": true, "AGENT_REMOTE_HEADERS_JSON": true,
 		"AGENT_A2A_JOB_TOKEN": true,
+		"SKILL_STORAGE_S3_ACCESS_KEY": true, "SKILL_STORAGE_S3_SECRET_KEY": true,
+		"FILE_STORAGE_S3_ACCESS_KEY": true, "FILE_STORAGE_S3_SECRET_KEY": true,
 	}
 	got := SensitiveKeys()
 	if len(got) != len(want) {

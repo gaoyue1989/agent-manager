@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,6 +22,7 @@ public class FileDeliveryService {
     private static final Logger log = LoggerFactory.getLogger(FileDeliveryService.class);
     private static final int MAX_STORAGE_KEY_LEN = 512;
     private static final int MAX_MIME_LEN = 128;
+    private static final Pattern SAFE_MIME_PATTERN = Pattern.compile("^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$");
 
     private final FileAssetStore fileAssetStore;
     private final AgentManagerProperties props;
@@ -47,7 +49,9 @@ public class FileDeliveryService {
             return Optional.empty();
         }
         var registered = normalized.toString();
-        if (registered.length() > MAX_STORAGE_KEY_LEN) {
+        var id = UUID.randomUUID().toString();
+        var scopedStorageKey = id + "|" + registered;
+        if (registered.length() > MAX_STORAGE_KEY_LEN || scopedStorageKey.length() > MAX_STORAGE_KEY_LEN) {
             log.warn("auto external url exceeds {} chars, skipping", MAX_STORAGE_KEY_LEN);
             return Optional.empty();
         }
@@ -55,11 +59,9 @@ public class FileDeliveryService {
         var existing = fileAssetStore.findByStorage("external", registered);
         if (existing.isPresent()) {
             var found = existing.get();
-            if (found.userKey() != null && !found.userKey().equals(owner)) {
-                log.warn("auto external url already owned by another user, skipping reuse: {}", registered);
-                return Optional.empty();
+            if (found.userKey() != null && found.userKey().equals(owner)) {
+                return existing;
             }
-            return existing;
         }
         var name = ExternalUrlArtifactExtractor.sanitizeDisplayName(fileName);
         if (name == null) {
@@ -68,7 +70,7 @@ public class FileDeliveryService {
         var mime = sanitizeMime(mimeType, name);
         long sz = size == null ? 0L : Math.max(0L, size);
         var asset = new FileAssetStore.FileAsset(
-            UUID.randomUUID().toString(),
+            id,
             owner,
             null,
             null,
@@ -77,7 +79,7 @@ public class FileDeliveryService {
             mime,
             sz,
             "external",
-            registered,
+            scopedStorageKey,
             "generated",
             "injected",
             LocalDateTime.now()
@@ -86,14 +88,6 @@ public class FileDeliveryService {
             fileAssetStore.insert(asset);
             return Optional.of(asset);
         } catch (Exception e) {
-            var race = fileAssetStore.findByStorage("external", registered);
-            if (race.isPresent()) {
-                var found = race.get();
-                if (found.userKey() != null && !found.userKey().equals(owner)) {
-                    return Optional.empty();
-                }
-                return race;
-            }
             log.warn("auto external url metadata write failed ({}): {}", registered, e.getMessage());
             return Optional.empty();
         }
@@ -141,14 +135,28 @@ public class FileDeliveryService {
         return payload;
     }
 
-    private static String sanitizeMime(String mimeType, String fileName) {
+    public static String extractExternalUrl(String storageKey) {
+        if (storageKey == null || storageKey.isBlank()) {
+            return "";
+        }
+        if (storageKey.startsWith("http://") || storageKey.startsWith("https://")) {
+            return storageKey;
+        }
+        int sep = storageKey.indexOf('|');
+        return sep >= 0 ? storageKey.substring(sep + 1) : storageKey;
+    }
+
+    static String sanitizeMime(String mimeType, String fileName) {
         if (mimeType == null || mimeType.isBlank()) {
             return ExternalUrlArtifactExtractor.guessMime(fileName);
         }
         var trimmed = mimeType.trim();
-        if (trimmed.length() > MAX_MIME_LEN || !trimmed.contains("/")) {
+        int semi = trimmed.indexOf(';');
+        String base = semi >= 0 ? trimmed.substring(0, semi).trim() : trimmed;
+        if (trimmed.length() > MAX_MIME_LEN || !SAFE_MIME_PATTERN.matcher(base).matches()
+            || trimmed.indexOf('\r') >= 0 || trimmed.indexOf('\n') >= 0) {
             return ExternalUrlArtifactExtractor.guessMime(fileName);
         }
-        return trimmed;
+        return base;
     }
 }

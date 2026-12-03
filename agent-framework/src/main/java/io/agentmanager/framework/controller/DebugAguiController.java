@@ -13,6 +13,8 @@ import org.springframework.web.bind.annotation.RestController;
 import io.agentmanager.framework.util.ExternalUrlSupport;
 
 @RestController
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+    name = "agent.agui.enabled", havingValue = "true")
 @RequestMapping("/debug-agui")
 public class DebugAguiController {
 

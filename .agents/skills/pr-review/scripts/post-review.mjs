@@ -184,18 +184,24 @@ function git(options, args) {
 
 function main(argv) {
   const { pr, specPath, options } = parseArgs(argv);
+  if (!/^\d+$/.test(String(pr))) {
+    throw new Error(`非法 PR 号：${pr}`);
+  }
   const repo = options.repo ?? gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]).trim();
   const pull = JSON.parse(gh(["pr", "view", pr, "--repo", repo, "--json", "state,headRefOid,headRefName"]));
   if (pull.state !== "OPEN") {
     throw new Error(`PR #${pr} 不是 open 状态（${pull.state}）`);
   }
+  if (!/^[0-9a-f]{40}$/i.test(String(pull.headRefOid ?? ""))) {
+    throw new Error(`非法 headRefOid：${pull.headRefOid}`);
+  }
   if (options.fetch) {
-    git(options, ["fetch", "origin", pull.headRefName]);
+    git(options, ["fetch", "origin", "--", `refs/pull/${pr}/head`]);
   }
   try {
     git(options, ["cat-file", "-e", `${pull.headRefOid}^{commit}`]);
   } catch {
-    throw new Error(`本地没有提交 ${pull.headRefOid.slice(0, 8)}，请先 git fetch origin ${pull.headRefName}`);
+    throw new Error(`本地没有提交 ${pull.headRefOid.slice(0, 8)}，请先 git fetch origin -- refs/pull/${pr}/head`);
   }
   const baseSha = git(options, ["merge-base", `origin/${options.base}`, pull.headRefOid]).trim();
   const unifiedDiff = git(options, ["-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "-U3", baseSha, pull.headRefOid]);

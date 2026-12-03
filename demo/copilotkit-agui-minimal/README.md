@@ -20,7 +20,7 @@ npm install
 npm run dev
 
 # 方式 B：连接集群内已发布服务（经 ingress /agent/{short} 前缀）
-VITE_AGENT_PROXY_TARGET=http://100.66.1.11:30080/agent/release-agent npm run dev
+VITE_AGENT_PROXY_TARGET=http://<PLATFORM_HOST>:<PORT>/agent/<short-name> npm run dev
 ```
 
 浏览器打开 `http://localhost:5173` 即可对话。

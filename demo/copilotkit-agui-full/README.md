@@ -12,7 +12,7 @@ npm install
 npm run dev
 
 # 连接集群服务
-VITE_AGENT_PROXY_TARGET=http://100.66.1.11:30080/agent/release-agent npm run dev
+VITE_AGENT_PROXY_TARGET=http://<PLATFORM_HOST>:<PORT>/agent/<short-name> npm run dev
 ```
 
 打开 `http://localhost:5174`。

@@ -403,6 +403,13 @@ public class SkillManageService {
     }
 
     /** 修改指定 skill 的 SKILL.md 内容（规范名或历史目录名寻址） */
+    private static void validateSkillMdFrontmatter(String content) {
+        String fmName = SkillZipSupport.extractSkillNameFromContent(content);
+        if (fmName != null && !fmName.isBlank() && !SkillZipSupport.isShellSafeSegment(fmName)) {
+            throw new IllegalStateException("invalid_frontmatter_name: Skill frontmatter name 包含非法字符: " + fmName);
+        }
+    }
+
     public void writeSkillContent(String name, String content) throws IOException {
         var dir = resolveSkillDir(name);
         if (dir == null) {
@@ -412,6 +419,7 @@ public class SkillManageService {
         if (!Files.isRegularFile(skillMd)) {
             throw new IllegalArgumentException("Skill '" + name + "' 的 SKILL.md 不存在");
         }
+        validateSkillMdFrontmatter(content);
         if (isS3Mode()) {
             s3SkillSyncService.writeSkillContent(dir.getFileName().toString(), content);
             log.info("Skill '{}' content updated via S3 sync", name);
@@ -505,7 +513,7 @@ public class SkillManageService {
                     return true;
                 }
                 try (PreparedStatement ins = conn.prepareStatement(
-                        "INSERT INTO " + tableNames.skillState() + " (agent_slug, skill_name, disabled) VALUES (?, ?, TRUE)")) {
+                        "INSERT IGNORE INTO " + tableNames.skillState() + " (agent_slug, skill_name, disabled) VALUES (?, ?, TRUE)")) {
                     ins.setString(1, agentSlug);
                     ins.setString(2, canonical);
                     ins.executeUpdate();

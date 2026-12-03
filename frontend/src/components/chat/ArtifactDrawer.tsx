@@ -7,6 +7,7 @@ import Markdown from "./Markdown";
 import type { FileCard } from "./types";
 import {
   buildArchiveUrl,
+  isArchivableFile,
   classifyArtifactPreview,
   getExtension,
   isSameOriginArtifactUrl,
@@ -91,7 +92,8 @@ export default function ArtifactDrawer({
   const safeValidator = kind === "image" ? isSafeInlineImageUrl : isSafeFileDownloadUrl;
   const inlineUrl = activeFile ? resolveArtifactUrl(activeFile.download_url, agentBase, true, safeValidator) : null;
   const downloadUrl = activeFile ? resolveArtifactUrl(activeFile.download_url, agentBase, false, isSafeFileDownloadUrl) : null;
-  const archiveUrl = files.length >= 2 ? buildArchiveUrl(agentBase, sessionId) : null;
+  const archivableCount = files.filter((f) => isArchivableFile(f)).length;
+  const archiveUrl = archivableCount >= 2 ? buildArchiveUrl(agentBase, sessionId) : null;
   const isSameOriginPdf = kind === "pdf" && Boolean(inlineUrl && isSameOriginArtifactUrl(inlineUrl));
 
   const needsTextFetch = Boolean(
@@ -126,11 +128,18 @@ export default function ArtifactDrawer({
     const ctrl = new AbortController();
     setLoading(true);
     const sameOrigin = isSameOriginArtifactUrl(inlineUrl);
-    const init: RequestInit = sameOrigin
+    const useRange = sameOrigin && (activeFile?.size ?? 0) > 0;
+    const init: RequestInit = useRange
       ? { signal: ctrl.signal, headers: { Range: `bytes=0-${PREVIEW_MAX_BYTES - 1}` } }
       : { signal: ctrl.signal };
     fetch(inlineUrl, init)
       .then(async (res) => {
+        if (res.status === 416 && (activeFile?.size ?? 0) === 0) {
+          if (ctrl.signal.aborted) return;
+          setTextContent("");
+          setTruncatedBytes(false);
+          return;
+        }
         if (!res.ok && res.status !== 206) {
           throw new Error(`HTTP ${res.status}`);
         }
