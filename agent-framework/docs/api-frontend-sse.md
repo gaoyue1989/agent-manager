@@ -1909,7 +1909,7 @@ data: {"type":"done"}
 
 | 通道 / 接口 | 事件或字段 | 结构与说明 |
 | --- | --- | --- |
-| SSE（`/threads/chat`、`/confirm-stream`、`/subscribe`） | `stage_progress` | `{"type":"stage_progress","stageIndex":0,"text":"..."}`，模型调用工具前输出的 `<stage>` 阶段提示 |
+| SSE（`/threads/chat`、`/confirm-stream`、`/subscribe`） | `stage_progress` | `{"type":"stage_progress","stageIndex":1,"text":"..."}`（`stageIndex` 为 1-based），模型调用工具前输出的 `<stage>` 阶段提示 |
 | SSE（`/threads/chat`、`/confirm-stream`、`/subscribe`） | `turn_progress_summary` | `{"type":"turn_progress_summary","summary":"...","stageCount":2}`，本轮阶段总结；HITL 挂起、用户主动停止或中断回退时抑制兜底摘要 |
 | AG-UI（`/agui/runs`、`/agui/threads/{id}/events`） | `CUSTOM` | 分别映射为 `CUSTOM{name:"stage_progress"}` 与 `CUSTOM{name:"turn_progress_summary"}`；HTTP 4xx 响应不再进入重连退避 |
 | `GET /threads/{sessionId}/history` | `messages[].stages` / `messages[].turn_summary` | `stages: string[]`、`turn_summary: string`；关闭开关或 `TOOL_RETURN_DIRECT` 消息不派生 |

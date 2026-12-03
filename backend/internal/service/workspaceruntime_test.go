@@ -30,8 +30,8 @@ func TestRuntimeDefaultsKeySpace(t *testing.T) {
 	core, done := newRuntimeCore(t)
 	defer done()
 
-	if got := len(runtimeDefaultKeys); got != 36 {
-		t.Fatalf("runtime default key space = %d, want 36 (28 template + 8 export)", got)
+	if got := len(runtimeDefaultKeys); got != 40 {
+		t.Fatalf("runtime default key space = %d, want 40 (32 template + 8 export)", got)
 	}
 	for _, k := range []string{"CHECKPOINT_JDBC_URL", "AGENT_REDIS_PREFIX"} {
 		if _, ok := runtimeDefaultKeys[k]; ok {

@@ -16,7 +16,7 @@ gh pr view <N> --json title,body,state,headRefOid,baseRefName,mergeStateStatus,f
 gh api repos/gaoyue1989/agent-manager/pulls/<N>/comments --jq '.[] | {path, line, at: .created_at, body: .body[0:300]}'
 gh api repos/gaoyue1989/agent-manager/issues/<N>/comments --jq '.[] | {at: .created_at, body: .body[0:600]}'
 gh pr checks <N>
-git fetch origin <分支> master
+git fetch origin -- refs/heads/<分支> refs/heads/master
 git log --oneline origin/master..origin/<分支>
 git rev-list --count origin/<分支>..origin/master
 ```
