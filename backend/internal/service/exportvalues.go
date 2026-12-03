@@ -297,7 +297,11 @@ func renderExportValues(in *exportRenderInput) (string, error) {
 		},
 	}
 	if strings.EqualFold(strings.TrimSpace(plain["SKILL_STORAGE_TYPE"]), "s3") {
-		values["skillsStorage"] = map[string]string{"type": "s3"}
+		s3Cfg := map[string]string{"type": "s3"}
+		if st := strings.TrimSpace(plain["SKILL_STAGING_DIR"]); st != "" {
+			s3Cfg["stagingDir"] = st
+		}
+		values["skillsStorage"] = s3Cfg
 	}
 	if in.Req.Replicas > 0 {
 		values["replicas"] = in.Req.Replicas
