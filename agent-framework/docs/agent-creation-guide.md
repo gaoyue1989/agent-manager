@@ -356,7 +356,7 @@ userHeaders:                 # 可选，多租户用户身份与入站头透传
   headers:
     X-User-Id: userId        # userId 或 reqHeader:<小写头名>
     X-Trace-Id: "reqHeader:x-request-id"
-  arguments:                 # 可选，自动补缺注入到工具 params.arguments（仅补缺不覆盖显式传参）
+  arguments:                 # 可选，注入到工具 params.arguments（有值时强制覆盖模型传参，缺值跳过）
     operator_id: userId
   on-missing: deny           # deny（默认，fail-closed）| passthrough
 

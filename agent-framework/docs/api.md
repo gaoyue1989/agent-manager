@@ -692,8 +692,8 @@ curl -s -N -X POST "http://localhost:8100/threads/chat" \
 > 请求携带的 HTTP header 可按 OAF 包 `mcp-configs/{server}/config.yaml` 的 `userHeaders`
 > 声明（取值源 `reqHeader:<小写头名>`）双通道注入该 MCP server 的工具调用：
 > `headers` 节 → HTTP header（网关鉴权/审计）；`arguments` 节 → 工具入参
-> `params.arguments`（下游业务服务工具参数只从 arguments 取值——schema 门控 + args-win
-> 只补缺，值恒为字符串，缺值恒跳过）。**未声明不捕获**；平台 denylist
+> `params.arguments`（下游业务服务工具参数只从 arguments 取值——schema 门控 + header-win
+> 有值时强制覆盖模型参数，值恒为字符串，缺值恒跳过）。**未声明不捕获**；平台 denylist
 > （`cookie`/`x-forwarded-*`/`sec-*`/hop-by-hop 等）永不透传；透传值不进 `_meta`、不落盘
 > 不进日志，时效由调用方保证（排队 turn 不重取）。confirm 恢复（`/confirm`、
 > `/confirm-stream`）与 AG-UI run（含 `resume[]`）同规则。
