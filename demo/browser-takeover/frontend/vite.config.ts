@@ -17,7 +17,7 @@ export default defineConfig({
     exclude: ['@novnc/novnc'],
   },
   build: {
-    target: 'es2022',
+    target: 'chrome90',
   },
   server: {
     host: '0.0.0.0',
