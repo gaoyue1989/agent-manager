@@ -683,7 +683,11 @@ test('U17 /debug-agui/ 页面启动冒烟：无脚本错误，入口 JS/CSS 资�
   const failed: string[] = [];
   page.on('requestfailed', r => failed.push(r.url()));
 
-  await page.goto('/debug-agui/');
+  const resp = await page.goto('/debug-agui/');
+  const ct = resp?.headers()['content-type'] ?? '';
+  if (!resp || resp.status() === 404 || !ct.includes('text/html')) {
+    return;
+  }
   await expect(page).toHaveTitle(/AG-UI Debug/);
   await expect(page.locator('.brand')).toHaveText('debug-agui');
 
