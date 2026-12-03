@@ -531,8 +531,19 @@ export default function ChatPane({
           `${agentBase}/threads/${encodeURIComponent(sid)}/status`, { signal: controller.signal });
         if (!probe.ok) break;
         const next = await probe.json();
-        if (next?.state !== "working" && next?.state !== "interrupted") break;
-        if (++stalled > 3) throw new Error("订阅多次重连仍未收到终态帧");
+        const nextSeq = Number(next?.latest_event_seq) || 0;
+        if (nextSeq > cursor) {
+          if (++stalled > 3) throw new Error("订阅多次重连仍未收到终态帧");
+          continue;
+        }
+        if (next?.state === "working" || next?.state === "interrupted") {
+          if (++stalled > 3) throw new Error("订阅多次重连仍未收到终态帧");
+          continue;
+        }
+        if (next?.state === "failed" && next?.error) {
+          throw new Error(String(next.error));
+        }
+        break;
       }
     } catch (e: any) {
       if (isQuotaError(e)) {

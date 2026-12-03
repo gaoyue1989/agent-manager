@@ -164,12 +164,22 @@ function AgentStreamBridge({
   return null;
 }
 
+function safeDownloadHref(base: string, url: string): string | null {
+  const u = (url || "").trim();
+  if (!u) return null;
+  if (/^https?:\/\//i.test(u)) return u;
+  if (!u.startsWith("/")) return null;
+  const cleanBase = (base || "").replace(/\/+$/, "");
+  if (!cleanBase || u === cleanBase || u.startsWith(cleanBase + "/")) return u;
+  return `${cleanBase}${u}`;
+}
+
 export default function App() {
   const base = (import.meta.env.VITE_API_BASE || "").replace(/\/+$/, "");
   const [selectedFeatureId, setSelectedFeatureId] = useState<string>(FEATURE_GUIDES[0].id);
   const [triggered, setTriggered] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState<boolean>(false);
-  const [threadId, setThreadId] = useState<string>(() => randomId("full-demo"));
+  const [threadId, setThreadId] = useState<string>(() => randomId("full_demo"));
   const [userId, setUserId] = useState<string>("demo-user");
   const [model, setModel] = useState<string>("system");
   const [skillsInput, setSkillsInput] = useState<string>("");
@@ -425,11 +435,15 @@ export default function App() {
                   {a.file_name}
                 </span>
               ))}
-              {readyFiles.map((f) => (
-                <a key={f.file_id} href={`${base}${f.download_url}`} target="_blank" rel="noreferrer" className="chip">
-                  下载 {f.file_name}
-                </a>
-              ))}
+              {readyFiles.map((f) => {
+                const href = safeDownloadHref(base, f.download_url);
+                if (!href) return null;
+                return (
+                  <a key={f.file_id} href={href} target="_blank" rel="noreferrer" className="chip">
+                    下载 {f.file_name}
+                  </a>
+                );
+              })}
             </div>
           )}
           <div className="chat-wrap">
