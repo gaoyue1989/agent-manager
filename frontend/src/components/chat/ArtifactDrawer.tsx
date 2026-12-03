@@ -7,6 +7,7 @@ import Markdown from "./Markdown";
 import type { FileCard } from "./types";
 import {
   buildArchiveUrl,
+  isArchivableFile,
   classifyArtifactPreview,
   getExtension,
   isSameOriginArtifactUrl,
@@ -91,7 +92,8 @@ export default function ArtifactDrawer({
   const safeValidator = kind === "image" ? isSafeInlineImageUrl : isSafeFileDownloadUrl;
   const inlineUrl = activeFile ? resolveArtifactUrl(activeFile.download_url, agentBase, true, safeValidator) : null;
   const downloadUrl = activeFile ? resolveArtifactUrl(activeFile.download_url, agentBase, false, isSafeFileDownloadUrl) : null;
-  const archiveUrl = files.length >= 2 ? buildArchiveUrl(agentBase, sessionId) : null;
+  const archivableCount = files.filter((f) => isArchivableFile(f)).length;
+  const archiveUrl = archivableCount >= 2 ? buildArchiveUrl(agentBase, sessionId) : null;
   const isSameOriginPdf = kind === "pdf" && Boolean(inlineUrl && isSameOriginArtifactUrl(inlineUrl));
 
   const needsTextFetch = Boolean(

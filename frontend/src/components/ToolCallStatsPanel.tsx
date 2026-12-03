@@ -3,7 +3,7 @@
 // 用户侧观测大盘（工作空间范围）与运维侧全局页共用同一数据结构 + 展示形态，
 // 仅数据获取函数（fetcher）不同。指标来自平台观测栈（backend PromQL 聚合），
 // 明细来自各 agent tool_audit_log（backend fan-out 合并）。
-import { formatDateTime, formatTime } from "@/lib/time";
+import { formatDateTime, formatShortDateTime, formatTime } from "@/lib/time";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type ToolCallStatsView, type ToolCallServiceRow, type ToolCallToolRow, type ToolCallTrendPoint } from "@/lib/api";
 import { Btn, Card, StatCard } from "@/components/ui";
@@ -205,13 +205,10 @@ function ServiceRow({ row, testid }: { row: ToolCallServiceRow; testid: string }
 function fmtBucket(p?: ToolCallTrendPoint): string {
   if (!p) return "";
   if (p.timestamp) {
-    const d = new Date(p.timestamp);
-    if (!Number.isNaN(d.getTime())) {
-      const pad = (n: number) => String(n).padStart(2, "0");
-      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    }
+    const formatted = formatShortDateTime(p.timestamp);
+    if (formatted) return formatted.slice(5);
   }
-  return p.bucket ? `${p.bucket} UTC` : "";
+  return p.bucket || "";
 }
 
 function TrendChart({ trend, testid }: { trend: ToolCallStatsView["trend"]; testid: string }) {
