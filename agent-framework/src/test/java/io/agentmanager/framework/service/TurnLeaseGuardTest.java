@@ -238,6 +238,14 @@ class TurnLeaseGuardTest {
         verify(store, times(1)).release("sid", "tok");
     }
 
+    @Test
+    void defaultMaxLifetimeIs15Minutes() {
+        assertNull(System.getProperty("agent.cleanup.turn-lease-max-lifetime-minutes"),
+            "测试环境未覆盖系统属性时应校验默认硬寿命");
+        assertEquals(Duration.ofMinutes(15).toNanos(), TurnLeaseGuard.MAX_LIFETIME_NANOS,
+            "TurnLeaseGuard 默认硬寿命上限应为 15 分钟");
+    }
+
     // ===== 辅助方法 =====
 
     /** 续租线程在另一个线程上追加调用记录，读取时容忍并发写 */
