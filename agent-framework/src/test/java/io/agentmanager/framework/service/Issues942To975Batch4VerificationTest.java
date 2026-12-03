@@ -77,12 +77,8 @@ class Issues942To975Batch4VerificationTest {
         var mw = new ToolCallLoopGuardMiddleware(cfg, null);
         var agent = mock(Agent.class);
         when(agent.getName()).thenReturn("a");
-        when(agent.getState()).thenReturn(state);
-        var state = mock(AgentState.class);
-        var ctxList = new ArrayList<Msg>();
-        when(state.contextMutable()).thenReturn(ctxList);
-        var ctx = RuntimeContext.builder().build();
-        ctx.put(AgentState.class, state);
+        var state = AgentState.builder().sessionId("s1").build();
+        var ctx = RuntimeContext.builder().sessionId("s1").agentState(state).build();
 
         for (int i = 1; i <= 3; i++) {
             final String callId = "id-" + i;
