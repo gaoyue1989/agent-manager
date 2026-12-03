@@ -121,16 +121,24 @@ public class SessionUserStore {
      * @return 用户 ID，不存在时返回 null
      */
     public String findUserIdBySession(String sessionId) {
+        try {
+            return findUserIdBySessionStrict(sessionId);
+        } catch (Exception e) {
+            log.warn("SessionUserStore: findUserIdBySession failed for sid={}: {}", sessionId, e.getMessage());
+            return null;
+        }
+    }
+
+    public String findUserIdBySessionStrict(String sessionId) throws java.sql.SQLException {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
                  "SELECT user_id FROM " + tableNames.sessionUser() + " WHERE session_id = ?")) {
             ps.setString(1, sessionId);
-            var rs = ps.executeQuery();
-            if (rs.next()) {
-                return rs.getString("user_id");
+            try (var rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getString("user_id");
+                }
             }
-        } catch (Exception e) {
-            log.warn("SessionUserStore: findUserIdBySession failed for sid={}: {}", sessionId, e.getMessage());
         }
         return null;
     }
@@ -248,6 +256,14 @@ public class SessionUserStore {
     }
 
     public boolean existsAsUserId(String userId) {
+        try {
+            return existsAsUserIdStrict(userId);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public boolean existsAsUserIdStrict(String userId) throws java.sql.SQLException {
         if (userId == null || userId.isBlank() || PLACEHOLDER_USER.equals(userId)) {
             return false;
         }
@@ -257,8 +273,6 @@ public class SessionUserStore {
             try (var rs = ps.executeQuery()) {
                 return rs.next();
             }
-        } catch (Exception e) {
-            return false;
         }
     }
 }

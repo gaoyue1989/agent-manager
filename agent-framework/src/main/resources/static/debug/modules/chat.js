@@ -399,7 +399,7 @@ async function tryResumeSSE(sessionId) {
               return;
             }
             const isHttp4xx = e && typeof e.status === 'number' && e.status >= 400 && e.status < 500;
-            if (isHttp4xx) {
+            if (isHttp4xx || (e && e.terminal)) {
               handleEvent({ type: 'error', error: e.message || String(e) });
               if (currentReply) {
                 renderer.finishReply(currentReply.replyId);
@@ -968,7 +968,7 @@ async function sendChannelSingleStream(text, sid, fileIds, model) {
         handleEvent(evt);
       },
       onError: (e) => {
-        if (e && typeof e.status === 'number' && e.status >= 400 && e.status < 500) {
+        if ((e && typeof e.status === 'number' && e.status >= 400 && e.status < 500) || (e && e.terminal)) {
           handleEvent({ type: 'error', error: e.message || String(e) });
           finishStream();
           return;

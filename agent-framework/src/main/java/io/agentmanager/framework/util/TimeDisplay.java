@@ -19,8 +19,10 @@ public final class TimeDisplay {
         .appendPattern("yyyy-MM-dd")
         .optionalStart().appendLiteral('T').optionalEnd()
         .optionalStart().appendLiteral(' ').optionalEnd()
-        .appendPattern("HH:mm:ss")
+        .appendPattern("HH:mm")
+        .optionalStart().appendLiteral(':').appendPattern("ss")
         .optionalStart().appendFraction(ChronoField.NANO_OF_SECOND, 1, 9, true).optionalEnd()
+        .optionalEnd()
         .toFormatter();
     private static final ZoneId DISPLAY_ZONE = resolveDisplayZone();
 
@@ -82,7 +84,7 @@ public final class TimeDisplay {
     public static String parseQueryBoundToUtcSql(String raw, boolean endOfDay, ZoneId displayZone) {
         Instant instant = parseQueryBoundToInstant(raw, endOfDay, displayZone);
         if (instant == null) {
-            return raw == null || raw.isBlank() ? raw : raw.trim();
+            return null;
         }
         return SQL_UTC_FMT.format(LocalDateTime.ofInstant(instant, ZoneOffset.UTC));
     }
@@ -106,7 +108,15 @@ public final class TimeDisplay {
                     ? date.atTime(23, 59, 59, 999_000_000).atZone(displayZone).toInstant()
                     : date.atStartOfDay(displayZone).toInstant();
             }
-            return LocalDateTime.parse(trimmed, FLEX_LOCAL_DT).atZone(displayZone).toInstant();
+            LocalDateTime dt = LocalDateTime.parse(trimmed, FLEX_LOCAL_DT);
+            if (endOfDay) {
+                if (trimmed.matches("\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}")) {
+                    dt = dt.withSecond(59).withNano(999_000_000);
+                } else if (trimmed.matches("\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}:\\d{2}")) {
+                    dt = dt.withNano(999_000_000);
+                }
+            }
+            return dt.atZone(displayZone).toInstant();
         } catch (Exception ignored) {
             return null;
         }

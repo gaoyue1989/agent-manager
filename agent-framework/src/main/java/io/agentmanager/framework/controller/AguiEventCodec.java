@@ -88,7 +88,7 @@ public final class AguiEventCodec {
                         Map.of("properties",
                             Map.of("approved", Map.of("type", "boolean")),
                             "required", List.of("approved")),
-                        null,
+                        java.time.Instant.now().plus(java.time.Duration.ofMinutes(15)).toString(),
                         Map.of("agentscope.interruptKind", "permission_confirm",
                             "toolName", String.valueOf(tc.getName()),
                             "toolInput", tc.getInput() == null ? Map.of() : tc.getInput(),
@@ -122,7 +122,7 @@ public final class AguiEventCodec {
                 if (i > 0) {
                     sb.append(',');
                 }
-                sb.append(encoder.encodeToJson(events.get(i)));
+                sb.append(stripNullExpiresAt(encoder.encodeToJson(events.get(i))));
             }
             return sb.append(']').toString();
         } catch (Exception e) {
@@ -143,5 +143,25 @@ public final class AguiEventCodec {
                 name, threadId, e.getMessage());
             return null;
         }
+    }
+
+    public String encodeRunError(String threadId, String runId, String message, String code) {
+        try {
+            var event = new AguiEvent.RunError(
+                threadId, runId,
+                message != null && !message.isBlank() ? message : "stream_error",
+                code != null && !code.isBlank() ? code : "PLATFORM_ERROR");
+            return "[" + encoder.encodeToJson(event) + "]";
+        } catch (Exception e) {
+            log.warn("[agui-codec] encodeRunError failed (sid={}): {}", threadId, e.getMessage());
+            return null;
+        }
+    }
+
+    static String stripNullExpiresAt(String json) {
+        if (json == null || !json.contains("\"expiresAt\":null")) {
+            return json;
+        }
+        return json.replace(",\"expiresAt\":null", "").replace("\"expiresAt\":null,", "");
     }
 }
