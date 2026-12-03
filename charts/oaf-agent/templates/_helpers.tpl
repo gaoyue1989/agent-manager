@@ -50,9 +50,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $name) -}}
 {{- fail (printf "fullnameOverride=%q 非法：须为 DNS-1123 兼容小写串（小写字母/数字/中划线/点号）" $name) -}}
 {{- end -}}
-{{/* hook Job 名 {fullname}-mysql-init 受 K8s 对象名 63 字符上限约束（-mysql-init 共 11 字符） */}}
-{{- if gt (len $name) 52 -}}
-{{- fail (printf "fullnameOverride=%s 超长：须 ≤52 字符（保证 %s-mysql-init ≤63）" $name $name) -}}
+{{/* Service 名 {fullname}-blocked 受 K8s 对象名 63 字符上限约束（-blocked 共 8 字符） */}}
+{{- if gt (len $name) 55 -}}
+{{- fail (printf "fullnameOverride=%s 超长：须 ≤55 字符（保证 %s-blocked ≤63）" $name $name) -}}
 {{- end -}}
 {{- if not .Values.image.base -}}
 {{- fail "image.base 必填（agent-framework 基础镜像完整引用）" -}}
@@ -97,39 +97,46 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- fail "skillsStorage.type=s3 时 env.SKILL_STORAGE_S3_PREFIX 必填" -}}
 {{- end -}}
 {{- end -}}
+{{/* 技能可改的两种形态二选一：S3 模式下 /config/skills 只是 S3 的本地缓存（业务 Pod 零 PVC），
+     包目录再挂 PVC 会形成第二个技能事实源，渲染期拒绝 */}}
+{{- if and (eq $skillsType "s3") .Values.persistence.existingClaim -}}
+{{- fail "skillsStorage.type=s3 不能与 persistence.existingClaim 同开：S3 技能托管以 S3 为技能事实源、业务 Pod 不挂 PVC；要改用 PVC 请同时去掉 skillsStorage.type 与 env.SKILL_STORAGE_TYPE 的 s3 设置" -}}
+{{- end -}}
 {{- if lt (int .Values.replicas) 1 -}}
 {{- fail (printf "replicas=%v 非法：须 ≥1（缺省 2，多副本横向扩展语义与单集群一致）" .Values.replicas) -}}
 {{- end -}}
-{{/* 路由双模式校验（口径对齐 INGRESS_HOST_SUFFIX：host 模式后缀以 "." 开头、逐段合法 DNS label） */}}
-{{- if eq .Values.ingress.mode "host" -}}
+{{/* AGENT_WORKSPACE_DIR 缺省回落到包目录：/config 挂 PVC 后可写，工作区缓存会污染 OAF 包，渲染期直接拒绝 */}}
+{{- $workspaceDir := include "oaf-agent.envValue" (dict "key" "AGENT_WORKSPACE_DIR" "env" .Values.env "secretEnv" .Values.secretEnv) -}}
+{{- if not $workspaceDir -}}
+{{- fail "env.AGENT_WORKSPACE_DIR 必填（运行时可写工作目录，如 /workspace）" -}}
+{{- end -}}
+{{- if or (eq $workspaceDir .Values.configInjection.dir) (hasPrefix (printf "%s/" .Values.configInjection.dir) $workspaceDir) -}}
+{{- fail (printf "env.AGENT_WORKSPACE_DIR=%s 不得位于包目录 %s 之下" $workspaceDir .Values.configInjection.dir) -}}
+{{- end -}}
+{{/* 路由校验（口径对齐 INGRESS_HOST_SUFFIX：host 模式后缀以 "." 开头、逐段合法 DNS label） */}}
+{{- if .Values.ingress.enabled -}}
 {{- if not .Values.ingress.hostSuffix -}}
-{{- fail "ingress.mode=host 时 ingress.hostSuffix 必填（以 \".\" 开头，如 .prod.example.cn）" -}}
+{{- fail "ingress.enabled=true 时 ingress.hostSuffix 必填（以 \".\" 开头，如 .prod.example.cn；路由由外部 nginx 接管时改设 ingress.enabled=false）" -}}
 {{- else if not (regexMatch "^\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" .Values.ingress.hostSuffix) -}}
 {{- fail (printf "ingress.hostSuffix=%q 非法：须以 \".\" 开头、去点后逐段为合法 DNS-1123 label（同 backend config.go 口径）" .Values.ingress.hostSuffix) -}}
-{{- end -}}
-{{- else if eq .Values.ingress.mode "router" -}}
-{{- if not .Values.ingress.pathPrefix -}}
-{{- fail "ingress.mode=router 时 ingress.pathPrefix 必填（子路径前缀，如 /agent/travel-agent）" -}}
-{{- else if or (not (regexMatch "^/" .Values.ingress.pathPrefix)) (regexMatch "/$" .Values.ingress.pathPrefix) -}}
-{{- fail (printf "ingress.pathPrefix=%q 非法：须以 \"/\" 开头且不以 \"/\" 结尾" .Values.ingress.pathPrefix) -}}
-{{- end -}}
-{{- else -}}
-{{- fail "ingress.mode 只能是 host 或 router" -}}
-{{- end -}}
-{{- if and (eq .Values.ingress.mode "router") (eq (include "oaf-agent.tlsEnabled" . | trim) "true") -}}
-{{- fail "ingress.mode=router 时不支持配置 ingress.tls（router 模式由共享路由器终止 TLS）" -}}
 {{- end -}}
 {{- if and (eq (include "oaf-agent.tlsEnabled" . | trim) "true") (not (include "oaf-agent.tlsSecret" .)) -}}
 {{- fail "ingress.tls.enabled=true 时 ingress.tls.secretName 必填（TLS 证书 Secret）" -}}
 {{- end -}}
-{{/* mysql 建库双保险：Job 从 env/secretEnv 的 CHECKPOINT_JDBC_URL 解析建库目标，缺失即拒绝 */}}
-{{- if .Values.mysql.createDatabase -}}
-{{- if not .Values.mysql.jobImage -}}
-{{- fail "mysql.createDatabase=true 时 mysql.jobImage 必填（agent-framework Java 基底不含 mysql CLI）" -}}
 {{- end -}}
-{{- $jdbc := include "oaf-agent.envValue" (dict "key" "CHECKPOINT_JDBC_URL" "env" .Values.env "secretEnv" .Values.secretEnv) -}}
-{{- if not $jdbc -}}
-{{- fail "mysql.createDatabase=true 时 env/secretEnv 须提供 CHECKPOINT_JDBC_URL（Job 据此解析建库 host/库名）" -}}
+{{/* /config 与 /data/files 挂同一 PVC：两个 subPath 均必填、互不相同、互不嵌套——留空即挂 PVC 根，
+     必然把另一目录套进来（上传目录落进包目录，或包内容经文件接口暴露） */}}
+{{- if .Values.persistence.existingClaim -}}
+{{- $configSub := trimAll "/" .Values.persistence.config.subPath -}}
+{{- $filesSub := trimAll "/" .Values.persistence.files.subPath -}}
+{{- if or (not $configSub) (not $filesSub) -}}
+{{- fail "persistence.existingClaim 非空时 persistence.config.subPath 与 persistence.files.subPath 均必填：/config 与 /data/files 各占 PVC 内独占子路径，不挂 PVC 根" -}}
+{{- end -}}
+{{- if eq $configSub $filesSub -}}
+{{- fail "persistence.config.subPath 与 persistence.files.subPath 不能相同：/config 与 /data/files 会挂到 PVC 同一目录" -}}
+{{- end -}}
+{{- if or (hasPrefix (printf "%s/" $configSub) $filesSub) (hasPrefix (printf "%s/" $filesSub) $configSub) -}}
+{{- fail (printf "persistence.config.subPath=%q 与 persistence.files.subPath=%q 不得互相嵌套：上传目录会落入包目录（或包内容经文件接口暴露）" $configSub $filesSub) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

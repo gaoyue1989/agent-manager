@@ -1,6 +1,6 @@
 # 全局技能 S3 托管与多副本 MySQL 同步设计（策略 B）
 
-> 状态：已实施 + 双副本 E2E 验证通过（2026-12-02）
+> 状态：已实施 + 双副本 E2E 验证通过（2026-12-02）；2026-12-03 §5 补 chart 0.2.0 衔接注记（暂存目录可配、与 PVC 形态互斥）
 > 范围：`agent-framework` + `charts/oaf-agent` + `backend`
 
 ## 1. 背景与目标
@@ -70,5 +70,6 @@ CREATE TABLE IF NOT EXISTS ${table_prefix}global_skill_sync (
 ## 5. 部署与控制面适配
 
 - **`charts/oaf-agent`**：新增 `skillsStorage.type: local|s3`（默认 `local`，默认渲染逐行不变）。为 `s3` 时，`oaf-agent.validate` 要求 `env.SKILL_STORAGE_TYPE=s3`、`env.OAF_PACKAGE_VERSION` 与 `env.SKILL_STORAGE_S3_PREFIX` 均非空，`initContainer` 额外拷贝 `/oaf/skills` 到 `/oaf-skills-staging`，主容器挂可写 `emptyDir` 到 `/config/skills`、只读 `emptyDir` 到 `/oaf-skills-staging`。
+  - 2026-12-03 补记（chart 0.2.0）：暂存目录经 `skillsStorage.stagingDir` 可配（导出 values 取自 env `SKILL_STAGING_DIR`，须与之一致）；S3 模式与 chart 0.2.0 的 PVC 形态 `persistence.existingClaim` **互斥**（S3 为技能事实源、业务 Pod 零 PVC，同开被渲染期校验拒绝），卷布局见 chart README「持久化」。
 - **`backend/internal/service/exportvalues.go`**：导出 env 含 `SKILL_STORAGE_TYPE=s3` 时自动输出 `skillsStorage.type: s3` 并补齐 `OAF_PACKAGE_VERSION` 与 `SKILL_STORAGE_S3_PREFIX`。
 - **`backend/internal/k8s` & `publish.go`**：`objects.go` 与 `template.go` 在 `SKILL_STORAGE_TYPE=s3` 时挂载可写 `skills-cache` 到 `/config/skills`、只读包目录到 `/oaf-package` 并注入可覆盖默认键 `SKILL_STAGING_DIR=/oaf-package/skills`、`OAF_PACKAGE_VERSION` 与 `SKILL_STORAGE_S3_PREFIX`；`FILE_STORAGE_TYPE=s3` 时 `/data/files` 改挂 `emptyDir`；`UpdateEnv` 检测到存储模式或 S3 staging 布局变更时仅调 `EnsureDeployment`（不重复 `RestartDeployment`）。未开启时与存量行为 100% 一致。

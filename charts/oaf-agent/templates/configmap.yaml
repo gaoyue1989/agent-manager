@@ -1,3 +1,6 @@
+{{/* 渲染期校验唯一挂载点（先例 oaf-platform serviceaccount.yaml 首行 include oaf.validate）：
+     helm 渲染是全量或全不装，任一模板 fail 即整体失败，validate 在此一次覆盖全部模板 */}}
+{{- include "oaf-agent.validate" . -}}
 {{- $fullname := include "oaf-agent.fullname" . -}}
 # 非敏感 env（envFrom 第二源）；空 map 也渲染对象本身，保 Deployment envFrom 引用不悬空（契约 §6.2）。
 # 空值键剔除：对齐平台 EnvSecret「空值不进入」语义，防 Spring 占位符 ${VAR:default} 遇空串不回落默认值。
