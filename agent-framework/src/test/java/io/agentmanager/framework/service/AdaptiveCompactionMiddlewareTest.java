@@ -15,6 +15,7 @@ import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.harness.agent.memory.compaction.ConversationCompactor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AdaptiveCompactionMiddlewareTest {
@@ -90,5 +91,17 @@ class AdaptiveCompactionMiddlewareTest {
         );
         int total = AdaptiveCompactionMiddleware.estimateCjkAwareTokens(msgs);
         assertTrue(total >= 2500);
+    }
+
+    @Test
+    void defaultSummaryPromptIsDomainAgnosticAndSupportsOverride() {
+        String p = AdaptiveCompactionMiddleware.CHINESE_SUMMARY_PROMPT;
+        assertFalse(p.contains("packageId"));
+        assertFalse(p.contains("serviceId"));
+        assertFalse(p.contains("k8sName"));
+        assertFalse(p.contains("色号"));
+        assertFalse(p.contains("页码"));
+        assertEquals(p, AdaptiveCompactionMiddleware.resolveSummaryPrompt("  "));
+        assertEquals("custom {messages}", AdaptiveCompactionMiddleware.resolveSummaryPrompt("custom {messages}"));
     }
 }

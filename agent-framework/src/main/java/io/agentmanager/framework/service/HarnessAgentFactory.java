@@ -494,9 +494,11 @@ public class HarnessAgentFactory {
 
             int softCapTokens = Integer.parseInt(
                 System.getenv().getOrDefault("AGENT_COMPACTION_SOFT_CAP_TOKENS", "240000"));
+            String effectiveSummaryPrompt = AdaptiveCompactionMiddleware.resolveSummaryPrompt(
+                System.getenv("AGENT_COMPACTION_SUMMARY_PROMPT"));
             builder.middleware(new AdaptiveCompactionMiddleware(
                 compactionModel, sessionUserStore, modelCatalog, softCapTokens,
-                harness.compactionOffloadBeforeCompact()));
+                harness.compactionOffloadBeforeCompact(), effectiveSummaryPrompt));
 
             var agent = builder
                 .compaction(CompactionConfig.builder()
@@ -507,7 +509,7 @@ public class HarnessAgentFactory {
                     .flushBeforeCompact(harness.memoryEnabled() && !vikingMemory
                         && harness.compactionFlushBeforeCompact())
                     .offloadBeforeCompact(harness.compactionOffloadBeforeCompact())
-                    .summaryPrompt(AdaptiveCompactionMiddleware.CHINESE_SUMMARY_PROMPT)
+                    .summaryPrompt(effectiveSummaryPrompt)
                     .model(compactionModel)
                     .build())
                 .toolResultEviction(ToolResultEvictionConfig.builder()
