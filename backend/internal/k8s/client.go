@@ -15,6 +15,12 @@ import (
 	"k8s.io/client-go/util/retry"
 )
 
+const (
+	defaultClientQPS   = 50
+	defaultClientBurst = 100
+	podListTimeout     = 10 * time.Second
+)
+
 // Client 集群操作接口（service 层依赖此抽象，测试注入 fake）。
 type Client interface {
 	Namespace() string
@@ -33,6 +39,7 @@ type Client interface {
 
 	GetDeployment(ns, name string) (*appsv1.Deployment, error)
 	PodStatuses(ns, labelSelector string) ([]PodInfo, error)
+	ListPodsInNamespace(ns string) (map[string][]PodInfo, error)
 	WaitReady(ctx context.Context, ns, name string, timeout time.Duration) error
 
 	// ServiceExists 查询 Service 对象是否存在（不要求 Ready）——router 模式启动
@@ -50,7 +57,7 @@ type PodInfo struct {
 
 // RealClient 基于 client-go typed clientset 的实现。
 type RealClient struct {
-	cs *kubernetes.Clientset
+	cs kubernetes.Interface
 	ns string
 }
 
@@ -68,6 +75,8 @@ func NewInCluster(kubeconfigPath string) (*RealClient, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load k8s config: %w", err)
 	}
+	cfg.QPS = defaultClientQPS
+	cfg.Burst = defaultClientBurst
 	cs, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -205,23 +214,47 @@ func (c *RealClient) GetDeployment(ns, name string) (*appsv1.Deployment, error) 
 	return c.cs.AppsV1().Deployments(ns).Get(context.TODO(), name, metav1.GetOptions{})
 }
 
+func podToInfo(p corev1.Pod) PodInfo {
+	info := PodInfo{Name: p.Name, Phase: string(p.Status.Phase)}
+	for _, cs := range p.Status.ContainerStatuses {
+		info.Restarts += cs.RestartCount
+		if cs.Ready {
+			info.Ready = true
+		}
+	}
+	return info
+}
+
 func (c *RealClient) PodStatuses(ns, labelSelector string) ([]PodInfo, error) {
-	pods, err := c.cs.CoreV1().Pods(ns).List(context.TODO(), metav1.ListOptions{LabelSelector: labelSelector})
+	ctx, cancel := context.WithTimeout(context.Background(), podListTimeout)
+	defer cancel()
+	pods, err := c.cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: labelSelector})
 	if err != nil {
 		return nil, err
 	}
 	var out []PodInfo
 	for _, p := range pods.Items {
-		info := PodInfo{Name: p.Name, Phase: string(p.Status.Phase)}
-		for _, cs := range p.Status.ContainerStatuses {
-			info.Restarts += cs.RestartCount
-			if cs.Ready {
-				info.Ready = true
-			}
-		}
-		out = append(out, info)
+		out = append(out, podToInfo(p))
 	}
 	return out, nil
+}
+
+func (c *RealClient) ListPodsInNamespace(ns string) (map[string][]PodInfo, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), podListTimeout)
+	defer cancel()
+	pods, err := c.cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	grouped := make(map[string][]PodInfo)
+	for _, p := range pods.Items {
+		app := p.Labels[LabelKey]
+		if app == "" {
+			continue
+		}
+		grouped[app] = append(grouped[app], podToInfo(p))
+	}
+	return grouped, nil
 }
 
 func (c *RealClient) ServiceExists(ns, name string) (bool, error) {

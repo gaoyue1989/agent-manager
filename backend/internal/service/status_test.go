@@ -28,6 +28,60 @@ func TestListKeywordFilter(t *testing.T) {
 	}
 }
 
+func TestListBulkPodsSingleK8sCall(t *testing.T) {
+	core, fk, done := newTestCore(t)
+	defer done()
+
+	fk.CS().ClearActions()
+	empty, err := core.List("", "", 0, 0)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("empty list: %v n=%d", err, len(empty))
+	}
+	for _, a := range fk.CS().Actions() {
+		if a.GetVerb() == "list" && a.GetResource().Resource == "pods" {
+			t.Fatalf("expected 0 pod list calls for empty service list, got action %+v", a)
+		}
+	}
+
+	names := []string{"alpha-svc", "beta-svc", "gamma-svc"}
+	for i, n := range names {
+		suffix := ""
+		if i > 0 {
+			suffix = string(rune('1' + i))
+		}
+		pkg := uploadTestPkg(t, core, suffix)
+		svc, err := core.Publish(PublishRequest{PackageID: pkg.ID, Name: n})
+		if err != nil {
+			t.Fatalf("publish %s: %v", n, err)
+		}
+		fk.MarkPodRunning(core.Cfg.Namespace, svc.K8sName+"-pod-0", svc.K8sName)
+	}
+
+	fk.CS().ClearActions()
+	rows, err := core.List("", "", 0, 0)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(rows) != len(names) {
+		t.Fatalf("len=%d want %d", len(rows), len(names))
+	}
+	for _, r := range rows {
+		if len(r.Pods) != 1 || r.Pods[0].Name != r.K8sName+"-pod-0" {
+			t.Fatalf("service %s pods=%+v", r.K8sName, r.Pods)
+		}
+	}
+
+	podListCalls := 0
+	for _, a := range fk.CS().Actions() {
+		if a.GetVerb() == "list" && a.GetResource().Resource == "pods" {
+			podListCalls++
+		}
+	}
+	if podListCalls != 1 {
+		t.Fatalf("podListCalls=%d want 1", podListCalls)
+	}
+}
+
 // 纯中文 displayName 清洗后为空 → 回退通用名 oaf-svc，重名由 uniqName 加后缀解决。
 func TestListChineseNameFallback(t *testing.T) {
 	core, _, done := newTestCore(t)
