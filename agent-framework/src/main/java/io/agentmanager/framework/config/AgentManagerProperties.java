@@ -388,6 +388,9 @@ public record AgentManagerProperties(
         @DefaultValue("true") boolean compactionFlushBeforeCompact,
         /** 压缩前先卸载大工具结果 */
         @DefaultValue("true") boolean compactionOffloadBeforeCompact,
+        @DefaultValue("240000") String compactionSoftCapTokens,
+        @DefaultValue("") String compactionModelId,
+        @DefaultValue("") String compactionSummaryPrompt,
         // HikariCP
         /** DB 连接池最大连接数 */
         @DefaultValue("10") int dbPoolMaxSize,
@@ -403,7 +406,7 @@ public record AgentManagerProperties(
         /** 代码默认值兜底：配置节缺失（如测试直接构造 props）时使用 */
         public static HarnessConfig defaults() {
             return new HarnessConfig(20, 30, 180, 30, true, 10, 8000, 60,
-                30, 80000, 20000, 10, true, true, 10, 2, 30000L, 600000L, 1800000L);
+                30, 80000, 20000, 10, true, true, "240000", "", "", 10, 2, 30000L, 600000L, 1800000L);
         }
     }
 

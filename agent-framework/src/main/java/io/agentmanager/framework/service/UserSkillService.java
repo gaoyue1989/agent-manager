@@ -875,11 +875,12 @@ public class UserSkillService {
         Path tmpDir = null;
         try {
             var zipBytes = SkillZipSupport.readZip(zipStream, MAX_ZIP_BYTES);
-            if (zipBytes.length < 4 || zipBytes[0] != 'P' || zipBytes[1] != 'K') {
+            if (!SkillZipSupport.hasValidZipSignature(zipBytes)) {
                 return failedPlan("invalid_zip", "",
                     "上传的文件不是 zip 格式（缺少 zip 文件头），无法按安装包解析",
                     "确认上传的是 .zip 压缩包；把文件夹重新压缩为 zip 后再试");
             }
+            SkillZipSupport.verifyZipArchiveIntegrity(zipBytes);
             tmpDir = Files.createTempDirectory("user-skill-validate-");
             try {
                 SkillZipSupport.extractZip(zipBytes, tmpDir);

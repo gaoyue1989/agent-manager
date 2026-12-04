@@ -734,9 +734,6 @@ public class ConfirmController {
     private void endTurnAndLifecycle(SessionEventBus eventBus, TurnLeaseGuard lease,
                                      String sessionId, String replyId,
                                      java.util.concurrent.atomic.AtomicBoolean turnEnded) {
-        if (sandboxOutputAutoPresenter != null && runtimeService.findPendingConfirm(sessionId) == null) {
-            sandboxOutputAutoPresenter.clearTurn(sessionId);
-        }
         if (!TurnFinalizer.endTurn(eventBus, lease, sessionId, turnEnded)) {
             return;
         }
@@ -746,6 +743,9 @@ public class ConfirmController {
         clearTurnIntent(sessionId, replyId);
         if (sandboxLifecycle != null) {
             sandboxLifecycle.onTurnEnd(sessionId);
+        }
+        if (sandboxOutputAutoPresenter != null && runtimeService.findPendingConfirm(sessionId) == null) {
+            sandboxOutputAutoPresenter.clearTurn(sessionId);
         }
     }
 

@@ -309,7 +309,7 @@ public class UserSkillController {
                 : "校验未通过：发现 " + report.errors().size() + " 个错误，安装将失败");
             return ResponseEntity.ok(resp);
         } catch (IllegalArgumentException e) {
-            return err(HttpStatus.BAD_REQUEST, "invalid_user_id", e.getMessage());
+            return err(HttpStatus.BAD_REQUEST, "invalid_request", e.getMessage());
         } catch (Exception e) {
             log.warn("User skill zip validation failed for {}: {}", headerUserId, e.getMessage());
             return err(HttpStatus.INTERNAL_SERVER_ERROR, "validate_failed", "校验失败: " + e.getMessage());

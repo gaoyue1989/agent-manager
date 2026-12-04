@@ -4,6 +4,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,16 +40,17 @@ public final class TurnLeaseGuard implements TurnLease {
     private final TurnLeaseStore store;
     private final String sessionId;
     private final String token;
+    private enum LifecycleState {
+        ACTIVE,
+        RELEASED,
+        LOST_BY_TAKEOVER,
+        FORCE_RELEASING
+    }
+
     private final ScheduledExecutorService renewer;
-    private final AtomicBoolean released = new AtomicBoolean(false);
+    private final AtomicReference<LifecycleState> lifecycleState = new AtomicReference<>(LifecycleState.ACTIVE);
 
-    /**
-     * 到「必须停手」的时长，见 {@link #lostAfterNanos(TurnLeaseStore)}。
-     */
     private final long lostAfterNanos;
-
-    /** 是否已确认失去执行权（不可逆：一旦置位，后续续租成功也不会翻回来） */
-    private final AtomicBoolean lost = new AtomicBoolean(false);
 
     /** 最近一次确认持有租约的**单调**时刻 */
     private volatile long lastHeldNanos;
@@ -118,41 +120,41 @@ public final class TurnLeaseGuard implements TurnLease {
      * AGENT_END 之后残留的事件会被误判成丢锁、把该刷的缓冲丢掉。
      */
     public boolean isLost() {
-        return lost.get()
-            || (!released.get() && System.nanoTime() - lastHeldNanos > lostAfterNanos);
+        LifecycleState current = lifecycleState.get();
+        return current == LifecycleState.LOST_BY_TAKEOVER
+            || current == LifecycleState.FORCE_RELEASING
+            || (current == LifecycleState.ACTIVE && System.nanoTime() - lastHeldNanos > lostAfterNanos);
     }
 
-    /**
-     * 丢锁终态帧的一次性闸门。
-     *
-     * <p>{@code handleEventAndEmit} 是每个事件都进来一次，没有闸门就会为剩下的每个事件
-     * 各发一帧 interrupted。
-     *
-     * <p>返回 true 时同时把 {@link #lost} 钉死：既然已经按丢锁处理并中止了本副本的写入，
-     * 就不能因为续租线程随后苏醒又续上一拍而"复活"——那会让后面的事件重新走上落库路径。
-     *
-     * @return true 仅首次——调用方负责发帧与收流
-     */
+    public boolean isForceReleasing() {
+        return lifecycleState.get() == LifecycleState.FORCE_RELEASING;
+    }
+
+    public String lostReason() {
+        return lifecycleState.get() == LifecycleState.FORCE_RELEASING
+            ? "max_lifetime_exceeded"
+            : "lease_lost";
+    }
+
     public boolean tryMarkLostNotified() {
         if (lostNotified.compareAndSet(false, true)) {
-            lost.set(true);
+            lifecycleState.compareAndSet(LifecycleState.ACTIVE, LifecycleState.LOST_BY_TAKEOVER);
             renewer.shutdown();
             return true;
         }
         return false;
     }
 
-    /** 幂等释放：停续租 + 删租约行 */
     public void release() {
-        if (released.compareAndSet(false, true)) {
+        LifecycleState prev = lifecycleState.getAndUpdate(
+            s -> s == LifecycleState.ACTIVE ? LifecycleState.RELEASED : s);
+        if (prev == LifecycleState.ACTIVE) {
             renewer.shutdownNow();
-            if (lost.get()) {
-                // 行已经属于接管者。DELETE 有 token 校验不会误删，但也不该谎称是自己释放的
-                log.info("Turn lease already lost, skipping release: sid={}", sessionId);
-                return;
-            }
             store.release(sessionId, token);
             log.info("Turn lease released: sid={}", sessionId);
+        } else if (prev == LifecycleState.LOST_BY_TAKEOVER) {
+            renewer.shutdownNow();
+            log.info("Turn lease already lost, skipping release: sid={}", sessionId);
         }
     }
 
@@ -162,34 +164,34 @@ public final class TurnLeaseGuard implements TurnLease {
     }
 
     private void startRenew() {
-        // 用毫秒而非 toSeconds()：后者会把亚秒配置截断成 0，scheduleWithFixedDelay(0) 变忙轮询
         long intervalMs = Math.max(1, store.renewInterval().toMillis());
         renewer.scheduleWithFixedDelay(this::renewOnce, intervalMs, intervalMs, TimeUnit.MILLISECONDS);
     }
 
     private void renewOnce() {
-        if (released.get()) {
+        if (lifecycleState.get() != LifecycleState.ACTIVE) {
             return;
         }
-        // 硬寿命兜底：turn 卡死（订阅取消后 SDK 不再推进）时强制收尾，防续租线程常驻（D7）
         if (System.nanoTime() - bornNanos > maxLifetimeNanos) {
-            log.error("Turn lease guard exceeded max lifetime ({}min), force releasing (sid={}) —— "
-                + "turn 可能卡死（客户端断连后无终态），本兜底防续租线程泄漏",
-                maxLifetimeNanos / 60_000_000_000L, sessionId);
-            lost.set(true);
-            if (released.compareAndSet(false, true)) {
+            if (lifecycleState.compareAndSet(LifecycleState.ACTIVE, LifecycleState.FORCE_RELEASING)) {
+                log.error("Turn lease guard exceeded max lifetime ({}min), force releasing (sid={}) —— "
+                    + "turn 可能卡死（客户端断连后无终态），本兜底防续租线程泄漏",
+                    maxLifetimeNanos / 60_000_000_000L, sessionId);
                 renewer.shutdown();
                 try {
-                    store.release(sessionId, token);
-                } catch (Exception e) {
-                    log.warn("Force release of turn lease failed (sid={}): {}", sessionId, e.getMessage());
-                }
-                Runnable cb = onForceRelease;
-                if (cb != null) {
+                    Runnable cb = onForceRelease;
+                    if (cb != null) {
+                        try {
+                            cb.run();
+                        } catch (Exception e) {
+                            log.warn("Force release cleanup callback failed (sid={}): {}", sessionId, e.getMessage());
+                        }
+                    }
+                } finally {
                     try {
-                        cb.run();
+                        store.release(sessionId, token);
                     } catch (Exception e) {
-                        log.warn("Force release cleanup callback failed (sid={}): {}", sessionId, e.getMessage());
+                        log.warn("Force release of turn lease failed (sid={}): {}", sessionId, e.getMessage());
                     }
                 }
             }
@@ -199,8 +201,6 @@ public final class TurnLeaseGuard implements TurnLease {
             case HELD -> lastHeldNanos = System.nanoTime();
             case LOST -> markLost("takeover detected (renew matched 0 rows)");
             case ERROR -> {
-                // 瞬时故障：不关线程，下一拍自动重试——旧实现在这里 shutdownNow，
-                // 于是「一次连接池抖动 = 永久停掉本 turn 的续租」。
                 if (System.nanoTime() - lastHeldNanos > lostAfterNanos) {
                     markLost("renew has been failing for over " + lostAfterNanos + "ns");
                 } else {
@@ -211,12 +211,10 @@ public final class TurnLeaseGuard implements TurnLease {
     }
 
     private void markLost(String reason) {
-        if (lost.compareAndSet(false, true)) {
+        if (lifecycleState.compareAndSet(LifecycleState.ACTIVE, LifecycleState.LOST_BY_TAKEOVER)) {
             log.error("Turn lease LOST (sid={}): {} —— 执行副本必须立即停止写入该 session 的事件",
                 sessionId, reason);
         }
-        // shutdown 而非 shutdownNow：本方法可能正跑在续租线程上，shutdownNow 会自我中断。
-        // 注意：本方法执行后 release() 仍可能被调用（收尾路径），届时 released 闸门会跳过 store.release
         renewer.shutdown();
     }
 

@@ -320,4 +320,48 @@ class TurnLeaseGuardTest {
             Thread.currentThread().interrupt();
         }
     }
+
+    @Test
+    void maxLifetimeForceReleaseRunsCallbackBeforeStoreReleaseAndReportsReason() {
+        when(store.renewInterval()).thenReturn(Duration.ofMillis(15));
+        when(store.ttl()).thenReturn(Duration.ofSeconds(10));
+        var events = java.util.Collections.synchronizedList(new java.util.ArrayList<String>());
+        org.mockito.Mockito.doAnswer(inv -> {
+            events.add("store.release");
+            return null;
+        }).when(store).release("sid-order", "tok-order");
+
+        var guard = new TurnLeaseGuard(store, "sid-order", "tok-order", 0L);
+        guard.setOnForceRelease(() -> {
+            assertEquals("max_lifetime_exceeded", guard.lostReason());
+            assertTrue(guard.isForceReleasing());
+            events.add("callback");
+        });
+
+        assertTrue(awaitTrue(() -> events.size() == 2, 1_500));
+        assertEquals(java.util.List.of("callback", "store.release"), events);
+        guard.release();
+        verify(store, times(1)).release("sid-order", "tok-order");
+    }
+
+    @Test
+    void concurrentNormalReleaseAndMaxLifetimeAlwaysReleasesStoreExactlyOnce() {
+        when(store.renewInterval()).thenReturn(Duration.ofMillis(1));
+        when(store.ttl()).thenReturn(Duration.ofSeconds(10));
+        for (int i = 0; i < 40; i++) {
+            String sid = "sid-race-" + i;
+            String tok = "tok-race-" + i;
+            var releaseCalls = new java.util.concurrent.atomic.AtomicInteger();
+            org.mockito.Mockito.doAnswer(inv -> {
+                releaseCalls.incrementAndGet();
+                return null;
+            }).when(store).release(sid, tok);
+
+            var guard = new TurnLeaseGuard(store, sid, tok, 0L);
+            guard.release();
+            assertTrue(awaitTrue(() -> releaseCalls.get() >= 1, 1_000));
+            assertEquals(1, releaseCalls.get());
+        }
+    }
+
 }

@@ -204,7 +204,9 @@ public class HarnessAgentFactory {
             // P1: 包装 compaction 内部 LLM 调用追踪
             // 不设置 .model() 时 harness 回退使用主 model（无 trace），设置包装后行为不变且带 span
             // （memoryModel 的构造移入下方 memoryEnabled 分支：记忆关闭时不构造）
-            String compactionModelOverride = System.getenv("AGENT_COMPACTION_MODEL_ID");
+            String envCompactionModel = System.getenv("AGENT_COMPACTION_MODEL_ID");
+            String compactionModelOverride = (envCompactionModel != null && !envCompactionModel.isBlank())
+                ? envCompactionModel : harness.compactionModelId();
             String compactionModelId = (compactionModelOverride != null && !compactionModelOverride.isBlank())
                 ? compactionModelOverride.trim() : llm.modelId();
             var compactionLlm = new AgentManagerProperties.LLMConfig(
@@ -321,7 +323,22 @@ public class HarnessAgentFactory {
                 .middleware(new ToolCallValidationMiddleware())
                 .middleware(new io.agentmanager.framework.guard.ToolCallLoopGuardMiddleware(
                     guardConfig != null ? guardConfig.effectiveLoop() : null,
-                    meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null))
+                    meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null));
+            boolean effectiveFlushBeforeCompact = harness.memoryEnabled() && !vikingMemory
+                && harness.compactionFlushBeforeCompact();
+            String envSoftCap = System.getenv("AGENT_COMPACTION_SOFT_CAP_TOKENS");
+            int softCapTokens = AdaptiveCompactionMiddleware.parseSoftCapTokens(
+                envSoftCap != null ? envSoftCap : harness.compactionSoftCapTokens());
+            String envSummaryPrompt = System.getenv("AGENT_COMPACTION_SUMMARY_PROMPT");
+            String effectiveSummaryPrompt = AdaptiveCompactionMiddleware.resolveSummaryPrompt(
+                (envSummaryPrompt != null && !envSummaryPrompt.isBlank())
+                    ? envSummaryPrompt : harness.compactionSummaryPrompt());
+            var adaptiveCompaction = new AdaptiveCompactionMiddleware(
+                compactionModel, sessionUserStore, modelCatalog, softCapTokens,
+                effectiveFlushBeforeCompact, harness.compactionOffloadBeforeCompact(),
+                effectiveSummaryPrompt);
+            builder
+                .middleware(adaptiveCompaction)
                 .middleware(new StageProgressMiddleware(stageProgressConfig == null || stageProgressConfig.enabled()))
                 // 会话级工具过滤（本轮 tools 声明，session-tool-list-design §4）：作用域限
                 // MCP+自定义，内置恒保留（内置启停走包级 deniedTools/tools.json）。
@@ -464,9 +481,10 @@ public class HarnessAgentFactory {
             //   memory-enabled=true 且 provider=local → SDK 文件记忆现状
             //   memory-enabled=false → 完全关闭（不跳过 .memory(...) 也不算"完全关闭"，
             //   SDK 仍会以内置默认装配记忆钩子/工具，disableMemoryHooks + disableMemoryTools 双关）
+            io.agentscope.core.model.Model memoryModelForFlush = null;
             if (harness.memoryEnabled() && !vikingMemory) {
-                // P1: 包装 memory 内部 LLM 调用追踪（flush + consolidation LLM 调用 span）
                 var memoryModel = new io.agentmanager.framework.service.TracingModelWrapper(loggingModel, "memory");
+                memoryModelForFlush = memoryModel;
                 builder
                     // 记忆管理（AGENT_MEMORY_* 可调）
                     .memory(MemoryConfig.builder()
@@ -492,22 +510,13 @@ public class HarnessAgentFactory {
                 builder.middleware(new SessionContextInjectionMiddleware(sessionContextStore, sessionKeyResolver));
             }
 
-            int softCapTokens = Integer.parseInt(
-                System.getenv().getOrDefault("AGENT_COMPACTION_SOFT_CAP_TOKENS", "240000"));
-            String effectiveSummaryPrompt = AdaptiveCompactionMiddleware.resolveSummaryPrompt(
-                System.getenv("AGENT_COMPACTION_SUMMARY_PROMPT"));
-            builder.middleware(new AdaptiveCompactionMiddleware(
-                compactionModel, sessionUserStore, modelCatalog, softCapTokens,
-                harness.compactionOffloadBeforeCompact(), effectiveSummaryPrompt));
-
             var agent = builder
                 .compaction(CompactionConfig.builder()
                     .triggerMessages(0)
                     .triggerTokens(Integer.MAX_VALUE)
                     .reserved(harness.compactionReservedTokens())
                     .keepMessages(harness.compactionKeepMessages())
-                    .flushBeforeCompact(harness.memoryEnabled() && !vikingMemory
-                        && harness.compactionFlushBeforeCompact())
+                    .flushBeforeCompact(effectiveFlushBeforeCompact)
                     .offloadBeforeCompact(harness.compactionOffloadBeforeCompact())
                     .summaryPrompt(effectiveSummaryPrompt)
                     .model(compactionModel)
@@ -516,11 +525,16 @@ public class HarnessAgentFactory {
                     .maxResultChars(20_000)
                     .previewChars(1_500)
                     .build())
-                // Plan Mode
                 .enablePlanMode()
-                // 技能自学习
                 .enableSkillManageTool(true)
                 .build();
+            if (effectiveFlushBeforeCompact || harness.compactionOffloadBeforeCompact()) {
+                var flushModel = (effectiveFlushBeforeCompact && memoryModelForFlush != null)
+                    ? memoryModelForFlush : compactionModel;
+                adaptiveCompaction.attachFlushManager(
+                    new io.agentscope.harness.agent.memory.MemoryFlushManager(
+                        agent.getWorkspaceManager(), flushModel));
+            }
             activeToolkit.set(agent.getToolkit());
 
             // 权限覆盖校验（仅启用权限系统时）：内置白名单 vs 实际注册集，SDK 升级漂移时 ERROR 提示
