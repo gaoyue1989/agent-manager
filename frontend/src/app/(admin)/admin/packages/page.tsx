@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, PackageRec } from "@/lib/api";
 import { Badge, Btn } from "@/components/ui";
+import PackageUploadButton from "@/components/PackageUploadButton";
 
 function fmtSize(n?: number) {
   if (!n && n !== 0) return "—";
@@ -57,15 +58,31 @@ export default function PackagesPage() {
     <div data-testid="packages-page">
       <div className="flex items-center justify-between mb-4">
         <h1 className="text-xl font-semibold">配置包</h1>
-        <Link href="/admin/publish" className="bg-blue-600 hover:bg-blue-700 text-white text-sm rounded px-4 py-2">
-          上传新包（发布页）
-        </Link>
+        <div className="flex items-center gap-2">
+          <PackageUploadButton
+            uploadFn={api.uploadPackage}
+            label="上传新包"
+            testId="packages-upload-btn"
+            onUploaded={async (rec, warning) => {
+              await load();
+              setMsg(
+                warning
+                  ? `已上传 ${rec.slug}@${rec.version}（校验警告：${warning}），可先编辑后再发布`
+                  : `已上传 ${rec.slug}@${rec.version}，可先预览或编辑后再发布`
+              );
+            }}
+            onError={(e) => setMsg(`上传失败: ${e.message}`)}
+          />
+          <Link href="/admin/publish" className="border border-gray-300 text-gray-700 hover:bg-gray-50 text-sm rounded px-3 py-2">
+            发布新服务
+          </Link>
+        </div>
       </div>
       {msg && <div className="mb-3 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded p-2">{msg}</div>}
       {loading ? (
         <p className="text-gray-500">加载中…</p>
       ) : packages.length === 0 ? (
-        <p className="text-gray-500" data-testid="packages-empty">暂无配置包，请在发布页上传 zip 包。</p>
+        <p className="text-gray-500" data-testid="packages-empty">暂无配置包，点击右上角「上传新包」上传 zip 包。</p>
       ) : (
         <div className="overflow-x-auto">
         <table className="w-full bg-white border border-gray-200 rounded text-sm" data-testid="packages-table">
@@ -102,7 +119,7 @@ export default function PackagesPage() {
                 <td className="p-2 space-x-1 whitespace-nowrap">
                   <Link href={`/admin/packages/${p.id}`} data-testid={`pkg-view-${p.id}`}
                     className="text-xs px-2 py-1 border rounded hover:bg-gray-100 inline-block">预览</Link>
-                  <Link href={`/packages/${p.id}/edit`} data-testid={`pkg-edit-${p.id}`}
+                  <Link href={`/admin/packages/${p.id}/edit`} data-testid={`pkg-edit-${p.id}`}
                     className="text-xs px-2 py-1 border rounded hover:bg-gray-100 inline-block">编辑</Link>
                   <button onClick={() => router.push(`/admin/publish?packageId=${p.id}`)}
                     className="text-xs px-2 py-1 border rounded hover:bg-gray-100">发布</button>
