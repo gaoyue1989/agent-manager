@@ -213,6 +213,17 @@ func Register(r *gin.Engine, core *service.Core, images []struct{ Image, Label s
 		sv.GET("", func(c *gin.Context) {
 			pid, _ := strconv.ParseUint(c.Query("packageId"), 10, 64)
 			wid, _ := strconv.ParseInt(c.Query("workspaceId"), 10, 64)
+			page, _ := strconv.Atoi(c.Query("page"))
+			pageSize, _ := strconv.Atoi(c.Query("pageSize"))
+			if page > 0 || pageSize > 0 {
+				result, err := core.ListPage(c.Query("status"), c.Query("keyword"), uint(pid), wid, page, pageSize)
+				if err != nil {
+					mapError(c, err)
+					return
+				}
+				OK(c, result)
+				return
+			}
 			list, err := core.List(c.Query("status"), c.Query("keyword"), uint(pid), wid)
 			if err != nil {
 				mapError(c, err)
