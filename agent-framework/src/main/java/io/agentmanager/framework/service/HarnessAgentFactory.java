@@ -204,7 +204,25 @@ public class HarnessAgentFactory {
             // P1: 包装 compaction 内部 LLM 调用追踪
             // 不设置 .model() 时 harness 回退使用主 model（无 trace），设置包装后行为不变且带 span
             // （memoryModel 的构造移入下方 memoryEnabled 分支：记忆关闭时不构造）
-            var compactionModel = new io.agentmanager.framework.service.TracingModelWrapper(loggingModel, "compaction");
+            String compactionModelOverride = System.getenv("AGENT_COMPACTION_MODEL_ID");
+            String compactionModelId = (compactionModelOverride != null && !compactionModelOverride.isBlank())
+                ? compactionModelOverride.trim() : llm.modelId();
+            var compactionLlm = new AgentManagerProperties.LLMConfig(
+                llm.apiKey(),
+                compactionModelId,
+                llm.baseUrl(),
+                llm.provider(),
+                0.15,
+                Math.min(llm.maxTokens() > 0 ? llm.maxTokens() : 2048, 2048),
+                llm.timeout(),
+                false,
+                llm.contextLength(),
+                null,
+                llm.frequencyPenalty()
+            );
+            var compactionBase = new io.agentmanager.framework.service.RequestBodyLoggingModelWrapper(
+                buildChatModel(compactionLlm, harness));
+            var compactionModel = new io.agentmanager.framework.service.TracingModelWrapper(compactionBase, "compaction");
 
             // 自定义 Toolkit：注册自定义工具 + MCP 工具（Harness 工具由框架自动注册）
             var toolkit = new io.agentscope.core.tool.Toolkit();
@@ -403,6 +421,8 @@ public class HarnessAgentFactory {
             var remoteSubagents = buildRemoteSubagentDeclarations(oafConfig);
             if (!remoteSubagents.isEmpty()) {
                 builder.subagents(remoteSubagents);
+            } else if (oafConfig.subAgents() == null || oafConfig.subAgents().isEmpty()) {
+                builder.disableSubagents().disableDynamicSubagents();
             }
 
             // OAF 包内技能目录注册为市场层（skill 四层优先级 L2）：
@@ -472,26 +492,28 @@ public class HarnessAgentFactory {
                 builder.middleware(new SessionContextInjectionMiddleware(sessionContextStore, sessionKeyResolver));
             }
 
+            int softCapTokens = Integer.parseInt(
+                System.getenv().getOrDefault("AGENT_COMPACTION_SOFT_CAP_TOKENS", "240000"));
+            builder.middleware(new AdaptiveCompactionMiddleware(
+                compactionModel, sessionUserStore, modelCatalog, softCapTokens,
+                harness.compactionOffloadBeforeCompact()));
+
             var agent = builder
-                // 上下文压缩（AGENT_COMPACTION_* 可调）
                 .compaction(CompactionConfig.builder()
-                    .triggerMessages(harness.compactionTriggerMessages())
-                    // token 触发：MCP 单次返回大量内容时不必等消息数攒够（二者任一命中即压缩）；
-                    // 0 = 交回 SDK 动态模式（模型上下文窗口 - reserved）
-                    .triggerTokens(harness.compactionTriggerTokens())
+                    .triggerMessages(0)
+                    .triggerTokens(Integer.MAX_VALUE)
                     .reserved(harness.compactionReservedTokens())
                     .keepMessages(harness.compactionKeepMessages())
-                    // 记忆总开关关闭时强制不刷写：SDK 2.0.3 的压缩前 flush 走 CompactionMiddleware
-                    // 内部自建的 MemoryFlushManager（仅判 CompactionConfig.isFlushBeforeCompact()），
-                    // 不经 disableMemoryHooks —— 不在此处置 false，压缩阈值触发仍会发起记忆抽取
-                    // LLM 调用并写 MEMORY.md/memory/，违反"完全关闭"。vikingMemory 同理关闸
                     .flushBeforeCompact(harness.memoryEnabled() && !vikingMemory
                         && harness.compactionFlushBeforeCompact())
                     .offloadBeforeCompact(harness.compactionOffloadBeforeCompact())
-                    .model(compactionModel)        // ← 新增：包装后的 model（compaction LLM 调用 span）
+                    .summaryPrompt(AdaptiveCompactionMiddleware.CHINESE_SUMMARY_PROMPT)
+                    .model(compactionModel)
                     .build())
-                // 大工具结果卸载
-                .toolResultEviction(ToolResultEvictionConfig.defaults())
+                .toolResultEviction(ToolResultEvictionConfig.builder()
+                    .maxResultChars(20_000)
+                    .previewChars(1_500)
+                    .build())
                 // Plan Mode
                 .enablePlanMode()
                 // 技能自学习

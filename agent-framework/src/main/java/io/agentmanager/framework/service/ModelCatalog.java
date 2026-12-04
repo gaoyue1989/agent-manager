@@ -74,6 +74,34 @@ public class ModelCatalog {
     }
 
     /** 有效备用模型选择：id + 来源（db/env/none）；id 空 = 未启用 */
+    public record ModelBudget(int contextLength, int maxTokens, boolean enableThinking) {}
+
+    public ModelBudget resolveBudget(String modelId) {
+        String id = modelId == null ? "" : modelId.trim();
+        if (!isSystemSelection(id)) {
+            try {
+                var cfg = store.findById(id);
+                if (cfg.isPresent() && cfg.get().enabled()) {
+                    var c = cfg.get();
+                    return new ModelBudget(c.contextLength(), c.maxTokens(), c.enableThinking());
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        String defId = defaultModelId();
+        if (!isSystemSelection(defId)) {
+            try {
+                var cfg = store.findById(defId);
+                if (cfg.isPresent() && cfg.get().enabled()) {
+                    var c = cfg.get();
+                    return new ModelBudget(c.contextLength(), c.maxTokens(), c.enableThinking());
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return new ModelBudget(systemLlm.contextLength(), systemLlm.maxTokens(), systemLlm.enableThinking());
+    }
+
     public record FallbackSelection(String id, String source) {
         public boolean enabled() {
             return id != null && !id.isBlank();
