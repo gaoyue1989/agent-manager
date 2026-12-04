@@ -11,6 +11,7 @@ const AVA_GRADIENTS = [
   "from-blue-600 to-blue-400", "from-violet-500 to-purple-400", "from-emerald-500 to-green-400",
   "from-orange-500 to-amber-400", "from-pink-500 to-rose-400", "from-gray-400 to-gray-300",
 ];
+const AGENTS_PAGE_SIZE = 24;
 function avaCls(id: number) { return AVA_GRADIENTS[id % AVA_GRADIENTS.length]; }
 
 export default function AgentsPage() {
@@ -19,9 +20,19 @@ export default function AgentsPage() {
   const writable = role === "owner" || role === "admin"; // member 只读：隐藏创建入口（issue #141）
   const [list, setList] = useState<AgentListItem[]>([]);
   const [status, setStatus] = useState("");
+  const [keywordInput, setKeywordInput] = useState("");
   const [keyword, setKeyword] = useState("");
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setKeyword(keywordInput.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [keywordInput]);
 
   const load = useCallback(async () => {
     try { setList(await api.console.agents(ws, status, keyword)); setMsg(""); }
@@ -32,6 +43,9 @@ export default function AgentsPage() {
 
   const running = list.filter((a) => a.status === "running").length;
   const bad = list.filter((a) => ["error", "deploy_failed", "register_failed"].includes(a.status)).length;
+  const totalPages = Math.max(1, Math.ceil(list.length / AGENTS_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedList = list.slice((safePage - 1) * AGENTS_PAGE_SIZE, safePage * AGENTS_PAGE_SIZE);
 
   return (
     <div data-testid="console-agents">
@@ -45,7 +59,7 @@ export default function AgentsPage() {
         <StatCard label="异常" value={bad} danger={bad > 0} />
       </div>
       <div className="mb-3.5 flex flex-wrap items-center gap-2">
-        <select value={status} onChange={(e) => setStatus(e.target.value)} data-testid="agents-status-filter"
+        <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} data-testid="agents-status-filter"
           className="w-[130px] rounded-md border border-gray-300 px-2 py-1.5 text-[13px]">
           <option value="">全部状态</option>
           <option value="running">运行中</option>
@@ -54,7 +68,7 @@ export default function AgentsPage() {
           <option value="register_failed">注册失败</option>
           <option value="error">异常</option>
         </select>
-        <input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="搜索 Agent 名称 / 描述"
+        <input value={keywordInput} onChange={(e) => setKeywordInput(e.target.value)} placeholder="搜索 Agent 名称 / 描述"
           data-testid="agents-keyword"
           className="w-[220px] rounded-md border border-gray-300 px-2.5 py-1.5 text-[13px]" />
       </div>
@@ -66,40 +80,63 @@ export default function AgentsPage() {
             : <>工作空间内暂无 Agent —— 点击右上角「创建 Agent」开始，或让管理员把存量服务纳管进本空间。</>}
         </div></Card>
       ) : (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" data-testid="agents-grid">
-          {list.map((a) => (
-            <div key={a.id} data-testid={`agent-card-${a.id}`}
-              className="flex flex-col gap-2 rounded-xl border border-gray-200 bg-white p-3.5 transition hover:border-blue-200 hover:shadow-md">
-              <div className="flex items-start gap-2.5">
-                <span className={`flex size-[34px] flex-none items-center justify-center rounded-lg bg-gradient-to-br text-sm font-semibold text-white ${avaCls(a.id)}`}>
-                  {(a.displayName || "?").slice(0, 1)}
-                </span>
-                <b className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{a.displayName}</b>
-                <Badge status={a.status} />
+        <>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" data-testid="agents-grid">
+            {pagedList.map((a) => (
+              <div key={a.id} data-testid={`agent-card-${a.id}`}
+                className="flex flex-col gap-2 rounded-xl border border-gray-200 bg-white p-3.5 transition hover:border-blue-200 hover:shadow-md">
+                <div className="flex items-start gap-2.5">
+                  <span className={`flex size-[34px] flex-none items-center justify-center rounded-lg bg-gradient-to-br text-sm font-semibold text-white ${avaCls(a.id)}`}>
+                    {(a.displayName || "?").slice(0, 1)}
+                  </span>
+                  <b className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">{a.displayName}</b>
+                  <Badge status={a.status} />
+                </div>
+                {/* break-all：描述含长 token（工具名/连接串）时强制换行，否则撑破卡片（issue #154 复测残留） */}
+                <p className="min-h-[32px] break-all text-xs leading-relaxed text-gray-400">
+                  {a.cardSummary.description || a.cardSummary.name || "（包内未声明描述）"}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {a.model && <Tag>{a.model}</Tag>}
+                  <Tag>{a.replicas} 副本</Tag>
+                  {a.version && <Tag>v{a.version}</Tag>}
+                </div>
+                <div className="mt-auto flex items-center gap-1.5 border-t border-gray-100 pt-2">
+                  <time className="mr-auto text-[11px] text-gray-400">
+                    {formatMonthDay(a.updatedAt)}
+                  </time>
+                  {(a.status === "running" || a.status === "register_failed") && (
+                    <Link href={`/console/agents/${a.id}?tab=debug`} data-testid={`agent-debug-${a.id}`}
+                      className="rounded border border-gray-300 px-2 py-0.5 text-xs text-gray-600 hover:border-blue-200 hover:text-blue-600">调试</Link>
+                  )}
+                  <Link href={`/console/agents/${a.id}`} data-testid={`agent-detail-${a.id}`}
+                    className="rounded border border-gray-300 px-2 py-0.5 text-xs text-gray-600 hover:border-blue-200 hover:text-blue-600">详情</Link>
+                </div>
               </div>
-              {/* break-all：描述含长 token（工具名/连接串）时强制换行，否则撑破卡片（issue #154 复测残留） */}
-              <p className="min-h-[32px] break-all text-xs leading-relaxed text-gray-400">
-                {a.cardSummary.description || a.cardSummary.name || "（包内未声明描述）"}
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {a.model && <Tag>{a.model}</Tag>}
-                <Tag>{a.replicas} 副本</Tag>
-                {a.version && <Tag>v{a.version}</Tag>}
-              </div>
-              <div className="mt-auto flex items-center gap-1.5 border-t border-gray-100 pt-2">
-                <time className="mr-auto text-[11px] text-gray-400">
-                  {formatMonthDay(a.updatedAt)}
-                </time>
-                {(a.status === "running" || a.status === "register_failed") && (
-                  <Link href={`/console/agents/${a.id}?tab=debug`} data-testid={`agent-debug-${a.id}`}
-                    className="rounded border border-gray-300 px-2 py-0.5 text-xs text-gray-600 hover:border-blue-200 hover:text-blue-600">调试</Link>
-                )}
-                <Link href={`/console/agents/${a.id}`} data-testid={`agent-detail-${a.id}`}
-                  className="rounded border border-gray-300 px-2 py-0.5 text-xs text-gray-600 hover:border-blue-200 hover:text-blue-600">详情</Link>
+            ))}
+          </div>
+          {totalPages > 1 && (
+            <div className="mt-4 flex items-center justify-between text-xs text-gray-500" data-testid="agents-pagination">
+              <span>共 {list.length} 个 Agent，第 {safePage} / {totalPages} 页</span>
+              <div className="flex items-center gap-2">
+                <button
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="rounded border border-gray-300 px-2 py-1 disabled:opacity-40 hover:bg-gray-100"
+                >
+                  上一页
+                </button>
+                <button
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="rounded border border-gray-300 px-2 py-1 disabled:opacity-40 hover:bg-gray-100"
+                >
+                  下一页
+                </button>
               </div>
             </div>
-          ))}
-        </div>
+          )}
+        </>
       )}
     </div>
   );

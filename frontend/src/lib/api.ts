@@ -321,6 +321,17 @@ export const api = {
   // 服务
   listServices: (status = "", keyword = "", packageId = 0, workspaceId = 0) =>
     request<(ServiceRec & { pods?: PodInfo[] })[]>(`/services?status=${status}&keyword=${encodeURIComponent(keyword)}&packageId=${packageId}&workspaceId=${workspaceId}`),
+  listServicesPage: (opts: { status?: string; keyword?: string; packageId?: number; workspaceId?: number; page?: number; pageSize?: number } = {}) => {
+    const q = new URLSearchParams({
+      status: opts.status ?? "",
+      keyword: opts.keyword ?? "",
+      packageId: String(opts.packageId ?? 0),
+      workspaceId: String(opts.workspaceId ?? 0),
+      page: String(opts.page ?? 1),
+      pageSize: String(opts.pageSize ?? 20),
+    });
+    return request<{ items: (ServiceRec & { pods?: PodInfo[] })[]; total: number; page: number; pageSize: number }>(`/services?${q.toString()}`);
+  },
   getService: (id: number) => request<ServiceDetail>(`/services/${id}`),
   publish: (body: { packageId: number; name?: string; image?: string; env?: Record<string, string>; secretKeys?: string[]; replicas?: number; workspaceId?: number }) =>
     request<ServiceRec>(`/services`, { method: "POST", body: JSON.stringify(body) }),
