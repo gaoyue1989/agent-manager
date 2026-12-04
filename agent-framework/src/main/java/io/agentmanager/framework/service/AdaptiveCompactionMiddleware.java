@@ -22,7 +22,9 @@ import io.agentscope.core.middleware.MiddlewareBase;
 import io.agentscope.core.middleware.ReasoningInput;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.state.AgentState;
+import io.agentscope.harness.agent.memory.MemoryFlushManager;
 import io.agentscope.harness.agent.memory.compaction.CompactionConfig;
+import io.agentscope.harness.agent.memory.compaction.CompactionL2Bridge;
 import io.agentscope.harness.agent.memory.compaction.ConversationCompactor;
 import io.agentscope.harness.agent.memory.compaction.TokenCounterUtil;
 import reactor.core.publisher.Flux;
@@ -73,10 +75,13 @@ public class AdaptiveCompactionMiddleware implements MiddlewareBase {
         int keepTokensMax
     ) {}
 
-    private final ConversationCompactor compactor;
+    private final Model compactionModel;
+    private volatile ConversationCompactor compactor;
+    private volatile boolean hasFlushManager;
     private final SessionUserStore sessionUserStore;
     private final ModelCatalog modelCatalog;
     private final int softCapTokens;
+    private final boolean flushBeforeCompact;
     private final boolean offloadBeforeCompact;
     private final String summaryPrompt;
 
@@ -86,7 +91,7 @@ public class AdaptiveCompactionMiddleware implements MiddlewareBase {
                                         int softCapTokens,
                                         boolean offloadBeforeCompact) {
         this(compactionModel, sessionUserStore, modelCatalog, softCapTokens,
-            offloadBeforeCompact, null);
+            false, offloadBeforeCompact, null);
     }
 
     public AdaptiveCompactionMiddleware(Model compactionModel,
@@ -95,16 +100,60 @@ public class AdaptiveCompactionMiddleware implements MiddlewareBase {
                                         int softCapTokens,
                                         boolean offloadBeforeCompact,
                                         String summaryPrompt) {
+        this(compactionModel, sessionUserStore, modelCatalog, softCapTokens,
+            false, offloadBeforeCompact, summaryPrompt);
+    }
+
+    public AdaptiveCompactionMiddleware(Model compactionModel,
+                                        SessionUserStore sessionUserStore,
+                                        ModelCatalog modelCatalog,
+                                        int softCapTokens,
+                                        boolean flushBeforeCompact,
+                                        boolean offloadBeforeCompact,
+                                        String summaryPrompt) {
+        this.compactionModel = compactionModel;
         this.compactor = new ConversationCompactor(compactionModel, null);
+        this.hasFlushManager = false;
         this.sessionUserStore = sessionUserStore;
         this.modelCatalog = modelCatalog;
         this.softCapTokens = softCapTokens > 0 ? softCapTokens : DEFAULT_SOFT_CAP_TOKENS;
+        this.flushBeforeCompact = flushBeforeCompact;
         this.offloadBeforeCompact = offloadBeforeCompact;
         this.summaryPrompt = resolveSummaryPrompt(summaryPrompt);
     }
 
+    public void attachFlushManager(MemoryFlushManager flushManager) {
+        this.compactor = new ConversationCompactor(this.compactionModel, flushManager);
+        this.hasFlushManager = flushManager != null;
+    }
+
+    static int parseSoftCapTokens(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return DEFAULT_SOFT_CAP_TOKENS;
+        }
+        try {
+            int parsed = Integer.parseInt(raw.trim());
+            if (parsed > 0) {
+                return parsed;
+            }
+            log.warn("[adaptive-compact] invalid soft cap tokens '{}', falling back to {}",
+                raw, DEFAULT_SOFT_CAP_TOKENS);
+        } catch (NumberFormatException e) {
+            log.warn("[adaptive-compact] non-numeric soft cap tokens '{}', falling back to {}",
+                raw, DEFAULT_SOFT_CAP_TOKENS);
+        }
+        return DEFAULT_SOFT_CAP_TOKENS;
+    }
+
     static String resolveSummaryPrompt(String customPrompt) {
-        return (customPrompt != null && !customPrompt.isBlank()) ? customPrompt : CHINESE_SUMMARY_PROMPT;
+        if (customPrompt == null || customPrompt.isBlank()) {
+            return CHINESE_SUMMARY_PROMPT;
+        }
+        if (!customPrompt.contains("{messages}")) {
+            log.warn("[adaptive-compact] custom summary prompt missing {messages} placeholder, appending default block");
+            return customPrompt.stripTrailing() + "\n\n<messages>\n{messages}\n</messages>";
+        }
+        return customPrompt;
     }
 
     @Override
@@ -150,34 +199,56 @@ public class AdaptiveCompactionMiddleware implements MiddlewareBase {
         int sdkPruneMin = Math.max(1_000, (int) Math.round(plan.pruneMinimumTokens() * sdkScale));
         int sdkKeepMin = Math.max(1_000, (int) Math.round(plan.keepTokensMin() * sdkScale));
         int sdkKeepMax = Math.max(sdkKeepMin + 500, (int) Math.round(plan.keepTokensMax() * sdkScale));
+        int sdkKeepTokens = clamp((int) Math.round(sdkTokens * 0.15), sdkKeepMin, sdkKeepMax);
+
+        ConversationCompactor activeCompactor = this.compactor;
+        boolean flushReady = this.hasFlushManager;
+
+        CompactionConfig.TruncateArgsConfig truncateArgsConfig = CompactionConfig.TruncateArgsConfig.builder()
+            .triggerMessages(0)
+            .triggerTokens(sdkTruncateTrigger)
+            .keepMessages(8)
+            .maxArgLength(1500)
+            .build();
+        CompactionConfig.PruneConfig pruneConfig = CompactionConfig.PruneConfig.builder()
+            .protectTokens(sdkPruneProtect)
+            .minimumTokens(sdkPruneMin)
+            .maxOutputChars(1500)
+            .build();
 
         CompactionConfig dynamicConfig = CompactionConfig.builder()
             .triggerMessages(0)
             .triggerTokens(sdkTrigger)
             .reserved(plan.outputReserve())
             .keepMessages(10)
+            .keepTokens(sdkKeepTokens)
             .keepTokensMin(sdkKeepMin)
             .keepTokensMax(sdkKeepMax)
-            .flushBeforeCompact(false)
-            .offloadBeforeCompact(false)
+            .flushBeforeCompact(this.flushBeforeCompact && flushReady)
+            .offloadBeforeCompact(this.offloadBeforeCompact && flushReady)
             .summaryPrompt(summaryPrompt)
-            .truncateArgs(CompactionConfig.TruncateArgsConfig.builder()
-                .triggerMessages(0)
-                .triggerTokens(sdkTruncateTrigger)
-                .keepMessages(8)
-                .maxArgLength(1500)
-                .build())
-            .prune(CompactionConfig.PruneConfig.builder()
-                .protectTokens(sdkPruneProtect)
-                .minimumTokens(sdkPruneMin)
-                .maxOutputChars(1500)
-                .build())
+            .truncateArgs(truncateArgsConfig)
+            .prune(pruneConfig)
             .build();
 
+        List<Msg> afterTruncate = CompactionL2Bridge.truncateArgs(
+            activeCompactor, working, truncateArgsConfig);
+        List<Msg> afterPrune = CompactionL2Bridge.pruneToolResults(
+            activeCompactor, afterTruncate, pruneConfig);
+        boolean l2Changed = !afterPrune.equals(working);
+        List<Msg> l2Working = l2Changed ? new ArrayList<>(afterPrune) : working;
+        if (l2Changed) {
+            state.contextMutable().clear();
+            state.contextMutable().addAll(l2Working);
+            int l2RealTokens = estimateCjkAwareTokens(l2Working);
+            log.info("[adaptive-compact] L2 applied (sid={}, realTokens {}->{})",
+                safeCtx.getSessionId(), realTokens, l2RealTokens);
+        }
+
         long t0 = System.currentTimeMillis();
-        return compactor.compactIfNeeded(safeCtx, working, dynamicConfig, safeCtx.getSessionId(), null)
+        return activeCompactor.compactIfNeeded(safeCtx, l2Working, dynamicConfig, safeCtx.getSessionId(), null)
             .flatMapMany(opt -> {
-                List<Msg> effectiveContext = working;
+                List<Msg> effectiveContext = l2Working;
                 if (opt.isPresent()) {
                     List<Msg> compacted = opt.get();
                     int afterRealTokens = estimateCjkAwareTokens(compacted);
@@ -185,12 +256,12 @@ public class AdaptiveCompactionMiddleware implements MiddlewareBase {
                     log.info("[adaptive-compact] applied in {}ms (sid={}, W={}, thinking={}, triggerReal={}, "
                             + "msgs {}->{}, realTokens {}->{}, strippedThinkingChars={})",
                         durMs, safeCtx.getSessionId(), plan.contextWindow(), budget.enableThinking(),
-                        plan.triggerTokens(), working.size(), compacted.size(),
+                        plan.triggerTokens(), l2Working.size(), compacted.size(),
                         realTokens, afterRealTokens, strippedChars);
                     state.contextMutable().clear();
                     state.contextMutable().addAll(compacted);
                     effectiveContext = compacted;
-                } else if (strippedChars == 0) {
+                } else if (strippedChars == 0 && !l2Changed) {
                     return next.apply(input);
                 }
                 List<Msg> rebuilt = rebuildInputMessages(input.messages(), effectiveContext);
@@ -294,10 +365,12 @@ public class AdaptiveCompactionMiddleware implements MiddlewareBase {
                     total += estimateStringTokens(th.getThinking());
                 } else if (b instanceof ToolUseBlock tu) {
                     total += 12 + estimateStringTokens(tu.getName());
-                    if (tu.getInput() != null && !tu.getInput().isEmpty()) {
+                    String rawContent = tu.getContent();
+                    if (rawContent != null && !rawContent.isEmpty()) {
+                        total += estimateStringTokens(rawContent);
+                    } else if (tu.getInput() != null && !tu.getInput().isEmpty()) {
                         total += estimateStringTokens(tu.getInput().toString());
                     }
-                    total += estimateStringTokens(tu.getContent());
                 } else if (b instanceof ToolResultBlock tr) {
                     total += 10 + estimateStringTokens(tr.getName());
                     if (tr.getOutput() != null) {

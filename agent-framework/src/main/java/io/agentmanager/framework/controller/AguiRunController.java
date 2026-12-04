@@ -1036,9 +1036,11 @@ public class AguiRunController {
             if (turnStopWatcher != null) {
                 turnStopWatcher.unregister(sessionId, runId);
             }
-            sink.next(runErrorSSE(sessionId, runId,
-                "turn_lease_lost: this replica lost the turn lease; reconnect to /agui/threads/"
-                    + sessionId + "/events for the takeover output"));
+            String errMsg = lease.isForceReleasing()
+                ? "turn_lease_max_lifetime_exceeded: turn exceeded maximum lease lifetime"
+                : "turn_lease_lost: this replica lost the turn lease; reconnect to /agui/threads/"
+                    + sessionId + "/events for the takeover output";
+            sink.next(runErrorSSE(sessionId, runId, errMsg));
             eventBus.abandonSession(sessionId);
             lease.release();
         }

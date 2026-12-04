@@ -1401,6 +1401,48 @@ class UserSkillServiceTest {
         }
     }
 
+    @Test
+    void validateZipHandlesPkPrefixedNonZipTruncatedZipAndCollisions() throws Exception {
+        byte[] pkText = "PKU_README_NOT_A_ZIP".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var r1 = service().validateSkillZip(USER, bais(pkText), "readme.zip");
+        assertFalse(r1.valid());
+        assertEquals("invalid_zip", r1.errors().get(0).code());
+
+        byte[] goodZip = zipText(
+            "demo/SKILL.md", "---\nname: demo\ndescription: ok\n---\n# Demo",
+            "demo/extra.txt", "hello world");
+        byte[] truncated = java.util.Arrays.copyOf(goodZip, goodZip.length - 22);
+        var r2 = service().validateSkillZip(USER, bais(truncated), "trunc.zip");
+        assertFalse(r2.valid());
+        assertEquals("invalid_zip", r2.errors().get(0).code());
+
+        byte[] collision = zipText(
+            "foo", "plain file",
+            "foo/SKILL.md", "---\nname: foo\n---\n# Foo");
+        var r3 = service().validateSkillZip(USER, bais(collision), "collide.zip");
+        assertFalse(r3.valid());
+        assertEquals("invalid_zip", r3.errors().get(0).code());
+        assertFalse(r3.errors().get(0).message().contains("/tmp/"));
+    }
+
+    @Test
+    void extractSkillNameRespectsYamlIndentationAndBlocksUnsafeTopLevelName() throws Exception {
+        String validNested = "---\nauthor:\n  name: Alice Smith\nname: valid-skill\ndescription: ok\n---\n# Body";
+        assertEquals("valid-skill", SkillZipSupport.extractSkillNameFromContent(validNested));
+
+        byte[] validZip = zipText("valid-skill/SKILL.md", validNested);
+        var okReport = service().validateSkillZip(USER, bais(validZip), "valid.zip");
+        assertTrue(okReport.valid());
+        assertEquals("valid-skill", okReport.name());
+
+        String unsafeTop = "---\nauthor:\n  name: alice\nname: \"bad;evil\"\ndescription: x\n---\n# Body";
+        assertEquals("bad;evil", SkillZipSupport.extractSkillNameFromContent(unsafeTop));
+        byte[] unsafeZip = zipText("alice/SKILL.md", unsafeTop);
+        var badReport = service().validateSkillZip(USER, bais(unsafeZip), "unsafe.zip");
+        assertFalse(badReport.valid());
+        assertEquals("skill_name_unsafe", badReport.errors().get(0).code());
+    }
+
     /** KV 后端整体不可用（DB 宕机）：读/写/搜/删一律抛异常，用于验证失败必须显式上报 */
     private static final class UnavailableBaseStore
             implements io.agentscope.harness.agent.filesystem.remote.store.BaseStore {

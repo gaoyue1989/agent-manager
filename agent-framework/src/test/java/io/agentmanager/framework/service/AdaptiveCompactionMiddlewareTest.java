@@ -104,4 +104,39 @@ class AdaptiveCompactionMiddlewareTest {
         assertEquals(p, AdaptiveCompactionMiddleware.resolveSummaryPrompt("  "));
         assertEquals("custom {messages}", AdaptiveCompactionMiddleware.resolveSummaryPrompt("custom {messages}"));
     }
+
+    @Test
+    void parseSoftCapTokensHandlesBlankInvalidAndPositiveValues() {
+        assertEquals(240_000, AdaptiveCompactionMiddleware.parseSoftCapTokens(null));
+        assertEquals(240_000, AdaptiveCompactionMiddleware.parseSoftCapTokens(""));
+        assertEquals(240_000, AdaptiveCompactionMiddleware.parseSoftCapTokens("   "));
+        assertEquals(240_000, AdaptiveCompactionMiddleware.parseSoftCapTokens("240k"));
+        assertEquals(240_000, AdaptiveCompactionMiddleware.parseSoftCapTokens("0"));
+        assertEquals(240_000, AdaptiveCompactionMiddleware.parseSoftCapTokens("-100"));
+        assertEquals(180_000, AdaptiveCompactionMiddleware.parseSoftCapTokens("180000"));
+    }
+
+    @Test
+    void resolveSummaryPromptAppendsMessagesBlockWhenPlaceholderMissing() {
+        String resolved = AdaptiveCompactionMiddleware.resolveSummaryPrompt("Summarize briefly.");
+        assertTrue(resolved.startsWith("Summarize briefly."));
+        assertTrue(resolved.contains("{messages}"));
+    }
+
+    @Test
+    void estimateCjkAwareTokensDoesNotDoubleCountToolUseInputAndContent() {
+        String payload = "{\"content\":\"" + "a".repeat(4000) + "\"}";
+        var contentOnly = List.of(Msg.builder().role(MsgRole.ASSISTANT).content(List.of(
+            ToolUseBlock.builder().id("t1").name("write_file").content(payload).build()
+        )).build());
+        var bothSet = List.of(Msg.builder().role(MsgRole.ASSISTANT).content(List.of(
+            ToolUseBlock.builder().id("t1").name("write_file")
+                .input(Map.of("content", "a".repeat(4000)))
+                .content(payload).build()
+        )).build());
+        assertEquals(
+            AdaptiveCompactionMiddleware.estimateCjkAwareTokens(contentOnly),
+            AdaptiveCompactionMiddleware.estimateCjkAwareTokens(bothSet));
+    }
+
 }

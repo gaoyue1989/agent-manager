@@ -324,6 +324,9 @@ agent:
     # 压缩前先刷写记忆（记忆 hooks 关闭时此项失效）
     compaction-flush-before-compact: ${AGENT_COMPACTION_FLUSH_BEFORE_COMPACT:true}
     compaction-offload-before-compact: ${AGENT_COMPACTION_OFFLOAD_BEFORE_COMPACT:true}
+    compaction-soft-cap-tokens: ${AGENT_COMPACTION_SOFT_CAP_TOKENS:240000}
+    compaction-model-id: ${AGENT_COMPACTION_MODEL_ID:}
+    compaction-summary-prompt: ${AGENT_COMPACTION_SUMMARY_PROMPT:}
     # HikariCP（毫秒）
     db-pool-max-size: ${AGENT_DB_POOL_MAX_SIZE:10}
     db-pool-min-idle: ${AGENT_DB_POOL_MIN_IDLE:2}

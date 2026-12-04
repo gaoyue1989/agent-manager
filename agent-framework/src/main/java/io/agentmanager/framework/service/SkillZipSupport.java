@@ -123,9 +123,80 @@ public final class SkillZipSupport {
         }
     }
 
-    /** 单轮解压（指定条目名字符集）；条目名解码失败抛 IllegalArgumentException 交给外层回退 */
+    public static boolean hasValidZipSignature(byte[] zipBytes) {
+        if (zipBytes == null || zipBytes.length < 4) {
+            return false;
+        }
+        if (zipBytes[0] != 'P' || zipBytes[1] != 'K') {
+            return false;
+        }
+        return (zipBytes[2] == 0x03 && zipBytes[3] == 0x04)
+            || (zipBytes[2] == 0x05 && zipBytes[3] == 0x06)
+            || (zipBytes[2] == 0x07 && zipBytes[3] == 0x08);
+    }
+
+    private static boolean isZipEntryNameCodingException(Throwable t) {
+        if (t instanceof IllegalArgumentException iae && isEntryNameCodingError(iae)) {
+            return true;
+        }
+        String msg = t.getMessage();
+        return msg != null && msg.contains("bad entry name");
+    }
+
+    public static void verifyZipArchiveIntegrity(byte[] zipBytes) throws IOException {
+        Path tmpZip = Files.createTempFile("skill-zip-check-", ".zip");
+        try {
+            Files.write(tmpZip, zipBytes);
+            try (var zf = new java.util.zip.ZipFile(tmpZip.toFile(), StandardCharsets.UTF_8)) {
+                zf.size();
+            } catch (IllegalArgumentException | java.util.zip.ZipException utf8Err) {
+                if (!isZipEntryNameCodingException(utf8Err)) {
+                    throw new SkillZipException("invalid_zip",
+                        "zip 文件损坏或不完整，解压失败：" + utf8Err.getMessage(),
+                        "用标准 zip 工具重新压缩（确认文件未损坏、下载完整）后重试", utf8Err);
+                }
+                try (var zf = new java.util.zip.ZipFile(tmpZip.toFile(), java.nio.charset.Charset.forName("GBK"))) {
+                    zf.size();
+                } catch (IllegalArgumentException | java.util.zip.ZipException gbkErr) {
+                    if (isZipEntryNameCodingException(gbkErr)) {
+                        throw new SkillZipException("zip_entry_encoding",
+                            "zip 包内文件名既不是 UTF-8 也不是 GBK 编码，请把文件名/目录名改成英文后重试",
+                            "把压缩包内的文件名和目录名改为英文（UTF-8 编码）后重新压缩", gbkErr);
+                    }
+                    throw new SkillZipException("invalid_zip",
+                        "zip 文件损坏或不完整，解压失败：" + gbkErr.getMessage(),
+                        "用标准 zip 工具重新压缩（确认文件未损坏、下载完整）后重试", gbkErr);
+                }
+            }
+        } catch (java.io.EOFException e) {
+            throw new SkillZipException("invalid_zip",
+                "zip 文件损坏或不完整，解压失败：" + e.getMessage(),
+                "用标准 zip 工具重新压缩（确认文件未损坏、下载完整）后重试", e);
+        } finally {
+            Files.deleteIfExists(tmpZip);
+        }
+    }
+
+    private static void ensureNoPathConflict(Path rootNorm, Path target, boolean targetIsDir) {
+        Path cur = targetIsDir ? target : target.getParent();
+        while (cur != null && !cur.equals(rootNorm) && cur.startsWith(rootNorm)) {
+            if (Files.exists(cur) && !Files.isDirectory(cur)) {
+                throw new SkillZipException("invalid_zip",
+                    "zip 包内存在文件与目录同名冲突，无法解压",
+                    "检查压缩包内是否存在同名文件与目录后重新打包");
+            }
+            cur = cur.getParent();
+        }
+        if (!targetIsDir && Files.isDirectory(target)) {
+            throw new SkillZipException("invalid_zip",
+                "zip 包内存在文件与目录同名冲突，无法解压",
+                "检查压缩包内是否存在同名文件与目录后重新打包");
+        }
+    }
+
     private static void extractZipOnce(InputStream is, Path targetDir, java.nio.charset.Charset charset)
             throws IOException {
+        Path rootNorm = targetDir.normalize();
         try (var zis = new ZipInputStream(is, charset)) {
             ZipEntry entry;
             int entryCount = 0;
@@ -138,34 +209,64 @@ public final class SkillZipSupport {
                         "删除临时文件、依赖目录（如 node_modules/.git）后重新压缩，包内条目需 ≤" + MAX_ENTRIES + " 个");
                 }
 
-                // 路径遍历防护
-                var dest = targetDir.resolve(entry.getName()).normalize();
-                if (!dest.startsWith(targetDir.normalize())) {
+                Path dest;
+                try {
+                    dest = rootNorm.resolve(entry.getName()).normalize();
+                } catch (java.nio.file.InvalidPathException e) {
+                    throw new SkillZipException("invalid_zip",
+                        "zip 包含非法条目路径",
+                        "移除含控制字符或非法字符的文件名后重新打包", e);
+                }
+                if (!dest.startsWith(rootNorm)) {
                     throw new SkillZipException("zip_path_traversal",
                         "zip 包含非法路径：" + entry.getName(),
                         "重新打包，确保包内只有相对路径（不含 ../ 或以 / 开头的绝对路径）");
                 }
 
                 if (entry.isDirectory()) {
-                    Files.createDirectories(dest);
+                    if (!dest.equals(rootNorm)) {
+                        ensureNoPathConflict(rootNorm, dest, true);
+                        try {
+                            Files.createDirectories(dest);
+                        } catch (java.nio.file.FileSystemException e) {
+                            throw new SkillZipException("invalid_zip",
+                                "zip 包内存在文件与目录同名冲突，无法解压",
+                                "检查压缩包内是否存在同名文件与目录后重新打包", e);
+                        }
+                    }
                 } else {
-                    // Mac 的 __MACOSX 目录和 .DS_Store 文件跳过
                     if (entry.getName().contains("__MACOSX") || entry.getName().endsWith(".DS_Store")) {
                         continue;
                     }
-                    Files.createDirectories(dest.getParent());
+                    if (dest.equals(rootNorm)) {
+                        throw new SkillZipException("invalid_zip",
+                            "zip 包含非法根目录文件条目",
+                            "使用标准 zip 工具重新打包技能目录");
+                    }
+                    ensureNoPathConflict(rootNorm, dest, false);
+                    try {
+                        Files.createDirectories(dest.getParent());
+                    } catch (java.nio.file.FileSystemException e) {
+                        throw new SkillZipException("invalid_zip",
+                            "zip 包内存在文件与目录同名冲突，无法解压",
+                            "检查压缩包内是否存在同名文件与目录后重新打包", e);
+                    }
                     var bytes = readEntryBytes(zis);
-                    // 文本条目统一落成 UTF-8：GBK 文本（Windows 记事本/ANSI）自动转码，
-                    // 二进制（图片等）原样写盘，由上层决定保留（L2）或跳过（L4）。
                     var text = decodeText(bytes);
                     long size;
-                    if (text != null) {
-                        var utf8 = text.getBytes(StandardCharsets.UTF_8);
-                        Files.write(dest, utf8);
-                        size = utf8.length;
-                    } else {
-                        Files.write(dest, bytes);
-                        size = bytes.length;
+                    try {
+                        if (text != null) {
+                            var utf8 = text.getBytes(StandardCharsets.UTF_8);
+                            Files.write(dest, utf8);
+                            size = utf8.length;
+                        } else {
+                            Files.write(dest, bytes);
+                            size = bytes.length;
+                        }
+                    } catch (java.nio.file.FileSystemException e) {
+                        throw new SkillZipException("invalid_zip",
+                            "zip 包内存在文件与目录同名冲突，无法解压",
+                            "检查压缩包内是否存在同名文件与目录后重新打包", e);
                     }
                     totalSize += size;
                     if (totalSize > MAX_EXTRACTED_BYTES) {
@@ -364,31 +465,26 @@ public final class SkillZipSupport {
     }
 
     public static String extractSkillNameFromContent(String content) {
-        if (content == null || !content.startsWith("---")) {
+        if (content == null || content.isBlank()) {
             return null;
         }
-
-        var end = content.indexOf("---", 3);
-        if (end < 0) {
-            return null;
-        }
-
-        var frontmatter = content.substring(3, end);
-        for (var line : frontmatter.split("\n")) {
-            var trimmed = line.trim();
-            if (trimmed.startsWith("name:")) {
-                var value = trimmed.substring(5).trim();
-                // 去除引号
-                if (value.startsWith("\"") && value.endsWith("\"") && value.length() > 1) {
-                    value = value.substring(1, value.length() - 1);
-                }
-                if (value.startsWith("'") && value.endsWith("'") && value.length() > 1) {
-                    value = value.substring(1, value.length() - 1);
-                }
-                return value.isBlank() ? null : value;
+        String normalized = content.charAt(0) == '\uFEFF' ? content.substring(1) : content;
+        try {
+            var parsed = io.agentscope.core.skill.util.MarkdownSkillParser.parse(normalized);
+            var meta = parsed != null ? parsed.getMetadata() : null;
+            if (meta == null) {
+                return null;
             }
+            var raw = meta.get("name");
+            if (raw == null) {
+                return null;
+            }
+            var value = String.valueOf(raw).trim();
+            return value.isBlank() ? null : value;
+        } catch (Exception e) {
+            log.debug("extractSkillNameFromContent: YAML frontmatter parse failed: {}", e.getMessage());
+            return null;
         }
-        return null;
     }
 
     /**
