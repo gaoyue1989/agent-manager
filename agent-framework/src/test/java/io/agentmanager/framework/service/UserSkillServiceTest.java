@@ -957,6 +957,22 @@ class UserSkillServiceTest {
         assertNull(report.name());
     }
 
+    /** 预校验：非 zip 文件 / 损坏 zip → invalid_zip（不是 500，也不是笼统的缺少 SKILL.md） */
+    @Test
+    void validateZipShouldReportInvalidZipFiles() throws IOException {
+        var notZip = service().validateSkillZip(USER, bais("not a zip".getBytes(StandardCharsets.UTF_8)), "demo.zip");
+        assertFalse(notZip.valid());
+        assertEquals("invalid_zip", notZip.errors().get(0).code());
+        assertFalse(notZip.errors().get(0).fix().isBlank());
+
+        var full = zipText(WorkspaceReader.SKILL_FILE, USER_SKILL_MD,
+            "scripts/run.sh", "echo run".repeat(64));
+        var truncated = java.util.Arrays.copyOf(full, 40);
+        var broken = service().validateSkillZip(USER, bais(truncated), "demo-a.zip");
+        assertFalse(broken.valid());
+        assertEquals("invalid_zip", broken.errors().get(0).code());
+        assertFalse(broken.errors().get(0).fix().isBlank());
+    }
 
     @Test
     void validateZipShouldReportPackageNameConflict() throws IOException {

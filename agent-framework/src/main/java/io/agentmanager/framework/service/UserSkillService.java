@@ -875,8 +875,19 @@ public class UserSkillService {
         Path tmpDir = null;
         try {
             var zipBytes = SkillZipSupport.readZip(zipStream, MAX_ZIP_BYTES);
+            if (zipBytes.length < 4 || zipBytes[0] != 'P' || zipBytes[1] != 'K') {
+                return failedPlan("invalid_zip", "",
+                    "上传的文件不是 zip 格式（缺少 zip 文件头），无法按安装包解析",
+                    "确认上传的是 .zip 压缩包；把文件夹重新压缩为 zip 后再试");
+            }
             tmpDir = Files.createTempDirectory("user-skill-validate-");
-            SkillZipSupport.extractZip(zipBytes, tmpDir);
+            try {
+                SkillZipSupport.extractZip(zipBytes, tmpDir);
+            } catch (java.util.zip.ZipException | java.io.EOFException e) {
+                return failedPlan("invalid_zip", "",
+                    "zip 文件损坏或不完整，解压失败：" + e.getMessage(),
+                    "用标准 zip 工具重新压缩（确认文件未损坏、下载完整）后重试");
+            }
             var located = SkillZipSupport.locateSkillRoot(tmpDir);
             if (located == null) {
                 return failedPlan("missing_skill_md", "SKILL.md",
