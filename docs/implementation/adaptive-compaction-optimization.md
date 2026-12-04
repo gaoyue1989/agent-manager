@@ -17,7 +17,7 @@
 
 | 文件 | 变更类型 | 说明 |
 | :--- | :--- | :--- |
-| `agent-framework/src/main/java/io/agentmanager/framework/service/AdaptiveCompactionMiddleware.java` | 新增 | 实现跨轮历史 `ThinkingBlock` 剥离（保留当前 ReAct 回合与 DB 归档）、按模型 `(contextLength, maxTokens, enableThinking)` + `SoftCap` 动态推导 L2/L3 阈值、CJK 感知 Token 换算、启用 `TruncateArgsConfig` + 收紧 `PruneConfig`、中文结构化 `summaryPrompt`。 |
+| `agent-framework/src/main/java/io/agentmanager/framework/service/AdaptiveCompactionMiddleware.java` | 新增 | 实现跨轮历史 `ThinkingBlock` 剥离（保留当前 ReAct 回合与 DB 归档）、按模型 `(contextLength, maxTokens, enableThinking)` + `SoftCap` 动态推导 L2/L3 阈值、CJK 感知 Token 换算、启用 `TruncateArgsConfig` + 收紧 `PruneConfig`、框架级通用中文结构化 `summaryPrompt`（支持 `AGENT_COMPACTION_SUMMARY_PROMPT` 覆盖）。 |
 | `agent-framework/src/main/java/io/agentmanager/framework/service/ModelCatalog.java` | 修改 | 新增 `ModelBudget(contextLength, maxTokens, enableThinking)` 与 `resolveBudget(modelId)`，按「会话绑定托管模型 → 全局默认模型 → 系统模型」解析生效窗口与思考参数。 |
 | `agent-framework/src/main/java/io/agentmanager/framework/service/HarnessAgentFactory.java` | 修改 | 无子 Agent 时调用 `.disableSubagents().disableDynamicSubagents()`；挂载 `AdaptiveCompactionMiddleware`；收紧 `ToolResultEvictionConfig`（`maxResultChars=20000`, `previewChars=1500`）；为摘要模型构造独立配置（`temperature=0.15`, `maxTokens<=2048`, `enableThinking=false`，支持 `AGENT_COMPACTION_MODEL_ID`）；SDK 内置 `CompactionMiddleware` 保留为 `emergencyCompact` 兜底（`triggerMessages=0`, `triggerTokens=Integer.MAX_VALUE`）。 |
 | `agent-framework/src/test/java/io/agentmanager/framework/service/AdaptiveCompactionMiddlewareTest.java` | 新增 | 覆盖 30k / 200k / 1M（SoftCap）动态计划推导、非思考模型预留、跨轮 `ThinkingBlock` 剥离边界、CJK Token 估算单测。 |

@@ -42,10 +42,10 @@ public class AdaptiveCompactionMiddleware implements MiddlewareBase {
         </role>
 
         <instructions>
-        请将下方历史对话压缩为高密度、结构化的中文工作记忆（用于替换旧上下文，避免模型失忆或重复调用工具）。
+        请将下方历史对话压缩为高密度、结构化的中文工作记忆（用于替换旧上下文，避免信息丢失或重复执行已完成操作）。
         严格要求：
-        1. 必须保留所有精确标识符与约束：配色方案（含十六进制色号）、文件名与路径、页码/图表类型、packageId/serviceId/k8sName、关键数据指标、用户已确认或明确拒绝的操作。
-        2. 只保留继续任务所需的事实与决策，删除寒暄、重复试错日志与冗长中间思考。
+        1. 必须原样保留所有精确标识符、数值与硬性约束（如各类实体 ID/名称、文件路径与 URL、关键参数与格式要求、核心数据指标，以及用户已确认或明确拒绝的操作），禁止模糊概括。
+        2. 只保留继续当前任务所需的事实、结论与决策，删除寒暄、重复试错日志与冗长中间过程。
         3. 仅输出压缩后的结构化摘要，不要添加多余说明。
 
         按以下四个小节输出（无内容写「无」）：
@@ -78,17 +78,33 @@ public class AdaptiveCompactionMiddleware implements MiddlewareBase {
     private final ModelCatalog modelCatalog;
     private final int softCapTokens;
     private final boolean offloadBeforeCompact;
+    private final String summaryPrompt;
 
     public AdaptiveCompactionMiddleware(Model compactionModel,
                                         SessionUserStore sessionUserStore,
                                         ModelCatalog modelCatalog,
                                         int softCapTokens,
                                         boolean offloadBeforeCompact) {
+        this(compactionModel, sessionUserStore, modelCatalog, softCapTokens,
+            offloadBeforeCompact, null);
+    }
+
+    public AdaptiveCompactionMiddleware(Model compactionModel,
+                                        SessionUserStore sessionUserStore,
+                                        ModelCatalog modelCatalog,
+                                        int softCapTokens,
+                                        boolean offloadBeforeCompact,
+                                        String summaryPrompt) {
         this.compactor = new ConversationCompactor(compactionModel, null);
         this.sessionUserStore = sessionUserStore;
         this.modelCatalog = modelCatalog;
         this.softCapTokens = softCapTokens > 0 ? softCapTokens : DEFAULT_SOFT_CAP_TOKENS;
         this.offloadBeforeCompact = offloadBeforeCompact;
+        this.summaryPrompt = resolveSummaryPrompt(summaryPrompt);
+    }
+
+    static String resolveSummaryPrompt(String customPrompt) {
+        return (customPrompt != null && !customPrompt.isBlank()) ? customPrompt : CHINESE_SUMMARY_PROMPT;
     }
 
     @Override
@@ -144,7 +160,7 @@ public class AdaptiveCompactionMiddleware implements MiddlewareBase {
             .keepTokensMax(sdkKeepMax)
             .flushBeforeCompact(false)
             .offloadBeforeCompact(false)
-            .summaryPrompt(CHINESE_SUMMARY_PROMPT)
+            .summaryPrompt(summaryPrompt)
             .truncateArgs(CompactionConfig.TruncateArgsConfig.builder()
                 .triggerMessages(0)
                 .triggerTokens(sdkTruncateTrigger)
