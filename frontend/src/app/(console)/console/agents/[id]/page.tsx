@@ -11,6 +11,7 @@ import { api, type ApiKeyView, type ServiceDetail, type PackageRec, type PodInfo
 import { useConsoleWs, useConsoleWsRole, useMe } from "@/lib/useMe";
 import { Badge, Btn, Card, CopyBtn, Note, PageHead, Tag } from "@/components/ui";
 import ChatPane from "@/components/chat/ChatPane";
+import PackageUploadButton from "@/components/PackageUploadButton";
 
 const TABS = [
   { id: "overview", label: "概览" },
@@ -366,6 +367,25 @@ function VersionsTab({ ws, sid, detail, writable, onReload }: {
 
   return (
     <>
+      {writable && (
+        <div className="mb-3 flex items-center justify-end">
+          <PackageUploadButton
+            uploadFn={(file) => api.console.uploadPackage(ws, file)}
+            label="上传新版本"
+            testId="versions-upload-pkg-btn"
+            className="rounded border border-blue-600 px-3 py-1.5 text-xs text-blue-600 hover:bg-blue-50 disabled:opacity-50"
+            onUploaded={async (rec, warning) => {
+              await load();
+              setMsg(
+                warning
+                  ? `已上传 ${rec.slug}@${rec.version}（校验警告：${warning}）；可先在包编辑器修改，确认后点「升级到此版本」生效`
+                  : `已上传 ${rec.slug}@${rec.version}；可先在包编辑器修改，确认后点「升级到此版本」生效`
+              );
+            }}
+            onError={(e) => setMsg(`上传失败: ${e.message}`)}
+          />
+        </div>
+      )}
       {msg && <div className="mb-3 rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-700">{msg}</div>}
       <div className="overflow-x-auto">
       <table className="w-full rounded-lg border border-gray-200 bg-white text-sm" data-testid="versions-table">

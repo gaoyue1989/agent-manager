@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { api, PackageRec, ServiceDetail } from "@/lib/api";
 import { CopyBtn } from "@/components/ui";
+import PackageUploadButton from "@/components/PackageUploadButton";
 
 const STATUS_STYLE: Record<string, string> = {
   running: "bg-green-100 text-green-800",
@@ -38,6 +39,7 @@ export default function ServiceDetailPage() {
   const [pkg, setPkg] = useState<PackageRec | null>(null);
   const [versions, setVersions] = useState<PackageRec[]>([]);
   const [versionsLoaded, setVersionsLoaded] = useState(false);
+  const [selectedPkgId, setSelectedPkgId] = useState<number>(0);
 
   const load = useCallback(async () => {
     try {
@@ -57,6 +59,7 @@ export default function ServiceDetailPage() {
       // 配置包信息 + 同 slug 版本列表（升级用）；失败不阻塞主视图。
       // 版本列表只拉一次（versionsLoaded 守卫）：5s 轮询重拉会重置升级下拉选择
       if (!versionsLoaded) {
+        setSelectedPkgId((cur) => cur || d.packageId);
         api.getPackage(d.packageId).then((pd) => {
           setPkg(pd.package);
           api.listPackages("", pd.package.slug).then((vs) => { setVersions(vs); setVersionsLoaded(true); })
@@ -137,8 +140,31 @@ const saveEnv = async () => {
   const upgradePackage = async (target: PackageRec) => {
     if (!svc) return;
     if (target.id === svc.packageId) return;
-    if (!confirm(`将配置包从 ${pkg?.slug}@${pkg?.version} 升级到 ${target.slug}@${target.version}？将触发滚动重启并重新注册。`)) return;
-    await act(() => api.republish(id, { packageId: target.id }), "配置包升级中，滚动完成后回到 running");
+    if (!confirm(`将配置包从 ${pkg?.slug}@${pkg?.version} 切换到 ${target.slug}@${target.version}？将触发滚动重启并重新注册。`)) return;
+    await act(() => api.republish(id, { packageId: target.id }), "配置包切换中，滚动重启完成后回到 running");
+    setPkg(target);
+    setSelectedPkgId(target.id);
+  };
+
+  const handleUploadedPkg = async (rec: PackageRec, warning: string) => {
+    if (pkg) {
+      const vs = await api.listPackages("", pkg.slug).catch(() => versions);
+      setVersions(vs);
+      if (rec.slug === pkg.slug) {
+        setSelectedPkgId(rec.id);
+        setMsg(
+          warning
+            ? `已上传 ${rec.slug}@${rec.version}（校验警告：${warning}），已选中该版本；可先编辑修改，确认后点击「切换并重启」生效`
+            : `已上传 ${rec.slug}@${rec.version} 并自动选中；可先编辑修改，确认后点击「切换并重启」生效`
+        );
+        return;
+      }
+    }
+    setMsg(
+      warning
+        ? `已上传 ${rec.slug}@${rec.version} 到配置包库（校验警告：${warning}）；与当前服务包 ${pkg?.slug ?? ""} 不同，未自动选中`
+        : `已上传 ${rec.slug}@${rec.version} 到配置包库（与当前服务包 ${pkg?.slug ?? ""} 不同，未自动选中）`
+    );
   };
 
   // 删除成功即回列表（issue #377）：留在本页会因已删 id 的 5s 轮询永久 404
@@ -170,23 +196,52 @@ const saveEnv = async () => {
         <div>镜像：<code className="text-xs">{svc.image}</code></div>
         <div>Endpoint：<a href={svc.endpoint} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline break-all" data-testid="endpoint-link">{svc.endpoint}</a></div>
         <div>副本数:{svc.replicas}</div>
-        <div>
-          配置包：
+        <div className="col-span-2 flex flex-wrap items-center gap-2">
+          <span>配置包：</span>
           {pkg ? (
             <>
-              <Link href={`/packages/${svc.packageId}`} data-testid="svc-package-link" className="text-blue-600 hover:underline">
+              <Link href={`/admin/packages/${svc.packageId}`} data-testid="svc-package-link" className="text-blue-600 hover:underline">
                 {pkg.slug}@{pkg.version}
               </Link>
-              {versions.length > 1 && (
-                <select data-testid="upgrade-pkg-select" defaultValue=""
-                  onChange={(e) => { const v = versions.find((x) => x.id === Number(e.target.value)); if (v) upgradePackage(v); }}
-                  className="ml-2 border rounded p-0.5 text-xs">
-                  <option value="">升级到…</option>
-                  {versions.filter((v) => v.id !== svc.packageId).map((v) => (
-                    <option key={v.id} value={v.id}>v{v.version}</option>
-                  ))}
-                </select>
-              )}
+              <select
+                data-testid="upgrade-pkg-select"
+                value={selectedPkgId || svc.packageId}
+                onChange={(e) => setSelectedPkgId(Number(e.target.value))}
+                className="border rounded px-2 py-0.5 text-xs"
+              >
+                {versions.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    v{v.version}{v.id === svc.packageId ? "（当前）" : ""}
+                  </option>
+                ))}
+              </select>
+              <PackageUploadButton
+                uploadFn={api.uploadPackage}
+                label="上传新包"
+                testId="svc-upload-pkg-btn"
+                className="text-xs px-2 py-1 border border-blue-600 text-blue-600 rounded hover:bg-blue-50 disabled:opacity-50"
+                onUploaded={handleUploadedPkg}
+                onError={(e) => setMsg(`上传失败: ${e.message}`)}
+              />
+              <Link
+                href={`/admin/packages/${selectedPkgId || svc.packageId}/edit`}
+                data-testid="svc-edit-pkg-link"
+                className="text-xs px-2 py-1 border rounded text-gray-700 hover:bg-gray-100"
+              >
+                编辑选中包
+              </Link>
+              <button
+                type="button"
+                data-testid="upgrade-pkg-btn"
+                disabled={!selectedPkgId || selectedPkgId === svc.packageId}
+                onClick={() => {
+                  const v = versions.find((x) => x.id === selectedPkgId);
+                  if (v) upgradePackage(v);
+                }}
+                className="text-xs px-2.5 py-1 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-40"
+              >
+                切换并重启
+              </button>
             </>
           ) : (
             <span className="text-gray-400">#{svc.packageId}</span>
