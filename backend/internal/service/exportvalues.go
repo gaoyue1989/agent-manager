@@ -33,7 +33,7 @@ var exportMetaKeys = map[string]bool{
 }
 
 // defaultExportChartVersion chartVersion 缺省常量（契约 §4.3）。
-const defaultExportChartVersion = "0.1.0"
+const defaultExportChartVersion = "0.2.0"
 
 // parseBaseImageWhitelist BASE_IMAGE_WHITELIST 解析（口径同 config.parseImages："ref|label"
 // 逗号分隔）；L1 PUT 时已校验格式，此处解析失败按 400 兜底。
@@ -262,12 +262,28 @@ func renderExportValues(in *exportRenderInput) (string, error) {
 	if mode == "" {
 		mode = "host"
 	}
-	ingress := map[string]interface{}{"mode": mode, "tls": false}
-	if mode == "host" {
-		ingress["hostSuffix"] = in.Merged["ROUTING_HOST_SUFFIX"]
+	v02 := isChartV02OrLater(in.ChartVersion)
+	var ingress map[string]interface{}
+	if v02 {
+		if mode == "host" {
+			ingress = map[string]interface{}{
+				"enabled":    true,
+				"hostSuffix": in.Merged["ROUTING_HOST_SUFFIX"],
+				"tls":        false,
+			}
+		} else {
+			ingress = map[string]interface{}{
+				"enabled": false,
+				"tls":     false,
+			}
+		}
 	} else {
-		// router 模式：chart 以 pathPrefix 挂 ingress-nginx rewrite 注解（§6.3/§9-D9）
-		ingress["pathPrefix"] = "/agent/" + short
+		ingress = map[string]interface{}{"mode": mode, "tls": false}
+		if mode == "host" {
+			ingress["hostSuffix"] = in.Merged["ROUTING_HOST_SUFFIX"]
+		} else {
+			ingress["pathPrefix"] = "/agent/" + short
+		}
 	}
 	if strings.EqualFold(strings.TrimSpace(plain["SKILL_STORAGE_TYPE"]), "s3") {
 		if strings.TrimSpace(plain["OAF_PACKAGE_VERSION"]) == "" {
@@ -289,12 +305,13 @@ func renderExportValues(in *exportRenderInput) (string, error) {
 		"secretEnv":        secret,
 		"configInjection":  map[string]string{"mode": "initContainer", "dir": "/config"},
 		"ingress":          ingress,
-		// L1 配置了 CHECKPOINT_JDBC_BASE 即启用 pre-install hook 幂等建库（双保险，§5.4）
-		"mysql": map[string]interface{}{"createDatabase": in.Merged["CHECKPOINT_JDBC_BASE"] != ""},
 		"podAnnotations": map[string]string{
 			"oaf.platform/export-id":        in.OrderNo,
 			"oaf.platform/package-checksum": "sha256:" + in.Mark.Checksum,
 		},
+	}
+	if !v02 {
+		values["mysql"] = map[string]interface{}{"createDatabase": in.Merged["CHECKPOINT_JDBC_BASE"] != ""}
 	}
 	if strings.EqualFold(strings.TrimSpace(plain["SKILL_STORAGE_TYPE"]), "s3") {
 		s3Cfg := map[string]string{"type": "s3"}
@@ -493,4 +510,22 @@ func manifestAppendEvents(raw string, evts []ExportDownloadEvent) (string, error
 	}
 	m.Audit.DownloadedBy = append(m.Audit.DownloadedBy, evts...)
 	return marshalExportManifest(m)
+}
+
+func isChartV02OrLater(chartVersion string) bool {
+	v := strings.TrimSpace(chartVersion)
+	if v == "" {
+		v = defaultExportChartVersion
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) < 2 {
+		return true
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minorPart := strings.SplitN(parts[1], "-", 2)[0]
+	minor, err2 := strconv.Atoi(minorPart)
+	if err1 != nil || err2 != nil {
+		return true
+	}
+	return major > 0 || minor >= 2
 }

@@ -380,6 +380,12 @@ public class ConfirmController {
             // 为何本 turn 只收尾一次（同 ChatStreamController，迟到的回调不得重复 closeSession/release）：
             // 见 TurnFinalizer#endTurn 的教训注释
             var turnEnded = new java.util.concurrent.atomic.AtomicBoolean(false);
+            lease.setOnForceRelease(() -> {
+                if (lease.tryMarkLostNotified()) {
+                    sink.next(TurnFinalizer.interruptedSSE(finalSessionId, "max_lifetime_exceeded"));
+                }
+                endTurnAndLifecycle(eventBus, lease, finalSessionId, replyId, turnEnded);
+            });
             // 沙箱换代提示（§4.4 T4）：confirm 恢复段保留窗过期后被改绑 → 归属校验拦截降级重建
             // → 首个事件前一次性提示「沙箱已重建，未保存的工作区文件可能丢失」
             var turnStartedAt = new java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis());
