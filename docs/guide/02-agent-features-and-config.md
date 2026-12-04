@@ -113,7 +113,7 @@ permissions:
 
 1. **多租户用户头与参数透传（`userHeaders`）**：
    - 支持两种取值源：`userId`（当前生效用户 ID）与 `reqHeader:<小写请求头名>`（前端请求 `/threads/chat` 或 `/confirm-stream` 时携带的自定义头，如业务 Token）。
-   - 支持双通道注入：`headers`（写入下游 MCP HTTP 请求头，支持 `on-missing: deny|passthrough`，默认 `deny`）与 `arguments`（按工具 inputSchema 自动补缺写入 `params.arguments`，不覆盖模型显式传参）。
+   - 支持双通道注入：`headers`（写入下游 MCP HTTP 请求头，支持 `on-missing: deny|passthrough`，默认 `deny`）与 `arguments`（按工具 inputSchema 注入 `params.arguments`，有值时强制覆盖模型显式传参、缺值跳过）。
 2. **工具结果直返（`direct_return.tools`）**：
    - 在 `config.yaml` 顶层声明 `direct_return.tools: ["generate_chart"]`（或在控制台工具页逐工具开关）。
    - 工具执行成功后，SDK 原生短路 ReAct 循环，将工具输出原样直返给前端并结束本轮，不再二次调用大模型总结（显著降低延迟与 Token 消耗）。失败、拒绝或与普通工具同批调用时自动回退正常流程。

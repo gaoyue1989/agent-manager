@@ -17,6 +17,7 @@ import {
   resolveCodeLanguage,
 } from "@/lib/artifact-preview";
 import { isSafeFileDownloadUrl, isSafeInlineImageUrl } from "@/lib/assistant-events";
+import { copyToClipboard } from "@/lib/clipboard";
 import { IconCheck, IconDownload, IconFileText, IconImage, IconLoader, IconX } from "./icons";
 
 type Props = {
@@ -181,17 +182,17 @@ export default function ArtifactDrawer({
 
   const handleCopy = async () => {
     if (!textContent) return;
-    try {
-      await navigator.clipboard.writeText(textContent);
-      setCopied(true);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        setCopied(false);
-        copyTimerRef.current = null;
-      }, 1500);
-    } catch {
+    const res = await copyToClipboard(textContent);
+    if (!res.ok) {
       setCopied(false);
+      return;
     }
+    setCopied(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      setCopied(false);
+      copyTimerRef.current = null;
+    }, 1500);
   };
 
   return (

@@ -181,7 +181,7 @@ test('S5b chat 请求级透传头注入 MCP（reqHeader: 取值源 + _meta 剥�
 test('S5c chat 请求级透传头注入工具参数（arguments 通道）', async () => {
   // mcp-header-arguments-injection-design：下游 MCP 业务服务的工具参数只从
   // params.arguments 取值（HTTP header 到不了业务代码）——请求头 taskId 按
-  // userHeaders.arguments 声明合并进 bench_echo 入参；schema 门控与 args-win
+  // userHeaders.arguments 声明合并进 bench_echo 入参；schema 门控与 header-win
   // 负例由单测覆盖，e2e 断言端到端注入与缺值跳过
   const taskId = `1001-${uniq()}`;
   const sid = sessionIdFor(`s5c-${uniq()}`);

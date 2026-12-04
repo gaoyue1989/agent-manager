@@ -29,8 +29,8 @@ import reactor.core.publisher.Mono;
  * <p>arguments 通道（mcp-header-arguments-injection-design）：规则 arguments 映射在
  * callTool 出站前合并进工具调用入参（JSON-RPC params.arguments）——下游 MCP 业务服务的
  * 工具参数只从 arguments 取值，HTTP header 到不了业务代码。缺值恒跳过（无 fail-closed）；
- * schema 门控（inputSchema 未声明且禁追加的参数不注入）+ args-win（调用方/模型显式参数
- * 优先，只补缺）。
+ * schema 门控（inputSchema 未声明且禁追加的参数不注入）+ header-win（有值时强制覆盖
+ * 模型显式参数，防篡改）。
  *
  * <p>meta 出站处理：userId 等既有 entries 原样下传（agentscope McpTool 写入
  * CallToolRequest._meta，协议通道）；{@code reqHeader:*}（chat 请求透传头原始值）
@@ -218,7 +218,7 @@ import reactor.core.publisher.Mono;
 
     /**
      * arguments 通道注入（mcp-header-arguments-injection-design §5.3）：按本 server
-     * arguments 映射从 McpMeta 取值，schema 门控 + args-win 合并进工具调用入参。
+     * arguments 映射从 McpMeta 取值，schema 门控 + header-win 合并进工具调用入参。
      *
      * <p>与 headers 通道的语义差异：缺值恒跳过（无 fail-closed——工具若必需该参数，
      * 下游按自身 schema 校验报错，链路天然可定位）；值用捕获原串，不做 HTTP 合法性
@@ -240,12 +240,6 @@ import reactor.core.publisher.Mono;
             var text = value != null ? String.valueOf(value) : "";
             if (text.isBlank()) {
                 // 缺值恒跳过：参数通道不做 fail-closed（设计 §5.4）
-                continue;
-            }
-            if (arguments != null && arguments.containsKey(argName)) {
-                // args-win：调用方/模型显式给出的参数优先，框架只补缺
-                log.debug("MCP {}: tool '{}' argument '{}' already provided, injection skipped",
-                    getName(), toolName, argName);
                 continue;
             }
             if (!acceptsArgument(toolName, argName)) {

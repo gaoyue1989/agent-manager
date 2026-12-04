@@ -135,7 +135,7 @@ class McpCallTracingTest extends TracingTestBase {
         }
 
         assertEquals("secret-token-xyz", seenOutbound.get().get("apiKey"));
-        assertEquals("model-val", seenOutbound.get().get("explicitArg"));
+        assertEquals("header-val", seenOutbound.get().get("explicitArg"));
         assertEquals("hello", seenOutbound.get().get("query"));
 
         var spans = findSpans("mcp.call_tool");
@@ -143,9 +143,10 @@ class McpCallTracingTest extends TracingTestBase {
         String recordedArgs = String.valueOf(spans.get(0).getAttributes().get(
             io.opentelemetry.api.common.AttributeKey.stringKey("mcp.call.arguments")));
         assertFalse(recordedArgs.contains("secret-token-xyz"), recordedArgs);
+        assertFalse(recordedArgs.contains("header-val"), recordedArgs);
         assertTrue(recordedArgs.contains("\"apiKey\":\"[REDACTED]\""), recordedArgs);
+        assertTrue(recordedArgs.contains("\"explicitArg\":\"[REDACTED]\""), recordedArgs);
         assertTrue(recordedArgs.contains("\"query\":\"hello\""), recordedArgs);
-        assertTrue(recordedArgs.contains("\"explicitArg\":\"model-val\""), recordedArgs);
     }
 
     @Test

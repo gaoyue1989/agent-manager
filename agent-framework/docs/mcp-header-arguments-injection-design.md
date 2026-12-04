@@ -37,7 +37,7 @@
 
 1. 包作者在 `config.yaml` 声明 `arguments: { taskId: reqHeader:taskid }`；
 2. 调用方 `POST /threads/chat` 带 `taskId: 1001-1757858` → 本次 turn 内该 server 的
-   工具调用 `arguments.taskId` 被注入原值（调用方/模型显式给过的参数**不覆盖**）；
+   工具调用 `arguments.taskId` 被注入原值（Header 有值时**强制覆盖**模型显式参数，防篡改；缺值时跳过）；
 3. 未声明 → 行为与今天逐字节一致（零影响）。
 
 存量 HTTP header 通道（`headers` 节）**原样保留**——网关鉴权/审计场景仍然需要它；
@@ -70,7 +70,7 @@ UserScopedMcpClientWrapper.callTool（★ 唯一改动点）
         │    a. 按本 server arguments 映射从 meta 取值（reqHeader:* / userId 同款取值源）
         │    b. schema 门控：getCachedTool(toolName).inputSchema() 已声明该参数（或允许
         │       additionalProperties）才注入；schema 不可得时 best-effort 注入（§6.3）
-        │    c. args-win 合并：仅填 arguments 中**不存在**的键，显式参数优先
+        │    c. header-win 合并：Header/McpMeta 有值时强制覆盖同名键，防止模型篡改
         │ ⑥ _meta 剥离 reqHeader:*（存量不变——arguments 注入不改变 _meta 单通道语义）
         ▼
 下游 MCP server：CallToolRequest.params.arguments 含注入参数 → 工具业务逻辑可达
@@ -81,8 +81,8 @@ UserScopedMcpClientWrapper.callTool（★ 唯一改动点）
 - **捕获即声明**：arguments 节的 `reqHeader:*` 头名并入捕获名单，未声明不捕获（不变）；
 - **值全程 in-band**：入口 → RuntimeContext → McpMeta → wrapper，无落盘、无 store（不变）；
 - **McpMeta 写入单点不变**：middleware 零改动，注入只发生在 wrapper 出站层；
-- **args-win**：框架只补缺，不覆盖调用方/模型显式给出的参数——幂等、可预期，避免
-  「header 旧值静默顶替模型决策值」。
+- **header-win**：Header/McpMeta 有值时强制覆盖模型显式给出的同名参数，防止模型
+  篡改受控业务参数；Header 缺值时跳过注入。
 
 ## 3. 现状核对（锚点）
 
@@ -182,8 +182,8 @@ var merged = injectArguments(toolName, arguments, meta);   // 新增；无映射
      与工具名）——防止污染同 server 上不接受该参数的严格 schema 工具；
    - 工具/schema 不可得（未缓存、异常）→ best-effort 注入（与「下游 schema 写漏但
      实际读参」的松散实现兼容）；
-3. **args-win 合并**：`arguments` 中**已存在**同名键 → 保留原值不注入（DEBUG 日志）；
-   注入时对 arguments 做防御性拷贝（入参可能不可变），构造 `LinkedHashMap` 合并。
+3. **header-win 合并**：Header/McpMeta 有值时直接覆盖 `arguments` 中的同名键（含空串/`null`），
+   防止模型篡改；注入时对 arguments 做防御性拷贝（入参可能不可变），构造 `LinkedHashMap` 合并。
 
 `arguments` 映射为空（存量包）→ 方法首行短路，零开销、零行为变化。
 

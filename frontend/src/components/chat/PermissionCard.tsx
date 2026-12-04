@@ -102,7 +102,7 @@ export default function PermissionCard({ card, disabled, onSubmit }: {
                   return (
                     <label key={String(approved)}
                       className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition
-                        has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-blue-400 has-[:focus-visible]:ring-offset-1
+                        focus-within:ring-2 focus-within:ring-blue-400 focus-within:ring-offset-1
                         ${active
                           ? approved ? "border-emerald-300 bg-emerald-50 font-medium text-emerald-700" : "border-red-300 bg-red-50 font-medium text-red-700"
                           : "border-gray-200 text-gray-500 hover:border-gray-300 hover:text-gray-700"}`}>

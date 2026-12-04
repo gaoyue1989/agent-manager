@@ -422,7 +422,7 @@ userHeaders:
   工具参数只从 arguments 取值**（HTTP header 到不了工具业务逻辑），业务参数（taskId/
   订单号等）走此通道。注入规则：schema 门控（工具 `inputSchema.properties` 已声明该参数、
   或允许追加（`additionalProperties` 非 `false`）才注入；schema 不可得 best-effort 注入）
-  + args-win（调用方/模型显式参数优先，只补缺）；值恒为字符串（schema 期望 number/boolean
+  + header-win（Header/McpMeta 有值时强制覆盖模型显式参数，防篡改；缺值时跳过）；值恒为字符串（schema 期望 number/boolean
   的参数勿声明此通道）；缺值恒跳过（无 fail-closed，工具必需参数由下游按 schema 校验报错）；
   仅 HTTP 传输（sse/streamableHttp）生效，stdio 整节告警忽略。
 
