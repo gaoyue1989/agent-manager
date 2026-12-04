@@ -888,7 +888,125 @@ class UserSkillServiceTest {
             () -> service().uploadSkillZip("u:v", bais(zip), "demo-a.zip"));
     }
 
-    // ========== 导出 zip（下载） ==========
+    /** 预校验：合法包返回 valid、技能名与文件清单，且绝不写 KV */
+    @Test
+    void validateZipShouldReportValidPackageWithoutWriting() throws IOException {
+        var zip = zipText(WorkspaceReader.SKILL_FILE, USER_SKILL_MD,
+            "scripts/run.sh", "echo run", "assets/logo.png", "not-binary");
+
+        var report = service().validateSkillZip(USER, bais(zip), "demo-a.zip");
+
+        assertTrue(report.valid());
+        assertEquals("demo-a", report.name());
+        assertEquals("created", report.action());
+        assertEquals(".", report.skillRoot());
+        assertTrue(report.errors().isEmpty());
+        assertEquals(3, report.files().size());
+        assertEquals("ok", report.files().get(0).status());
+        assertNull(store.get(skillNs(USER), "/demo-a/SKILL.md"), "预校验不得写入 L4");
+        assertNull(store.get(skillNs(USER), "/demo-a/scripts/run.sh"));
+    }
+
+    /** 预校验：包裹目录 + 未声明 name + 二进制文件 → 仍 valid，并给出可执行提示 */
+    @Test
+    void validateZipShouldReportWarningsForWrappedLayoutAndBinaryFiles() throws IOException {
+        var entries = new java.util.LinkedHashMap<String, byte[]>();
+        entries.put("my-skill/SKILL.md", "---\ndescription: no name\n---\n".getBytes(StandardCharsets.UTF_8));
+        entries.put("my-skill/scripts/run.sh", "echo run".getBytes(StandardCharsets.UTF_8));
+        entries.put("my-skill/assets/logo.png",
+            new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, (byte) 0xFF});
+
+        var report = service().validateSkillZip(USER, bais(zipBytes(entries)), "ignored.zip");
+
+        assertTrue(report.valid(), report.errors().toString());
+        assertEquals("my-skill", report.name(), "frontmatter 无 name 时回落到包裹目录名");
+        assertEquals("my-skill", report.skillRoot());
+        assertEquals(List.of("assets/logo.png"), report.skipped());
+        assertTrue(report.warnings().stream().anyMatch(w -> w.code().equals("wrapped_layout")));
+        assertTrue(report.warnings().stream().anyMatch(w -> w.code().equals("name_fallback")));
+        assertTrue(report.warnings().stream().anyMatch(w -> w.code().equals("binary_file_skipped")));
+        assertEquals("skipped", report.files().stream()
+            .filter(f -> f.path().equals("assets/logo.png")).findFirst().orElseThrow().status());
+    }
+
+    /** 预校验：SKILL.md 为二进制 → skill_md_encoding（不误报 missing_skill_md） */
+    @Test
+    void validateZipShouldReportSkillMdEncoding() throws IOException {
+        var entries = new java.util.LinkedHashMap<String, byte[]>();
+        entries.put(WorkspaceReader.SKILL_FILE,
+            new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, (byte) 0xFF});
+
+        var report = service().validateSkillZip(USER, bais(zipBytes(entries)), "demo-a.zip");
+
+        assertFalse(report.valid());
+        assertEquals(1, report.errors().size(), report.errors().toString());
+        assertEquals("skill_md_encoding", report.errors().get(0).code());
+        assertEquals(WorkspaceReader.SKILL_FILE, report.errors().get(0).path());
+        assertNull(report.name());
+    }
+
+    /** 预校验：zip 路径穿越 → zip_path_traversal，带可行修改建议 */
+    @Test
+    void validateZipShouldReportPathTraversal() throws IOException {
+        var report = service().validateSkillZip(USER,
+            bais(zipText("../evil.sh", "echo")), "demo-a.zip");
+
+        assertFalse(report.valid());
+        assertEquals("zip_path_traversal", report.errors().get(0).code());
+        assertFalse(report.errors().get(0).fix().isBlank());
+        assertNull(report.name());
+    }
+
+
+    @Test
+    void validateZipShouldReportPackageNameConflict() throws IOException {
+        seedPackageSkill("demo-a", PKG_SKILL_MD, null, null);
+        var zip = zipText(WorkspaceReader.SKILL_FILE, USER_SKILL_MD);
+
+        var report = service().validateSkillZip(USER, bais(zip), "demo-a.zip");
+
+        assertFalse(report.valid());
+        assertEquals("name_conflicts_with_package", report.errors().get(0).code());
+        assertTrue(report.errors().get(0).fix().contains("改名"));
+        assertNull(store.get(skillNs(USER), "/demo-a/SKILL.md"));
+    }
+
+    /** 预校验：已有同名 L4 覆盖时 action=updated，不报重名 */
+    @Test
+    void validateZipShouldPredictUpdatedForExistingOverride() throws IOException {
+        var svc = service();
+        svc.writeSkill(USER, "demo-a", "# override");
+
+        var report = svc.validateSkillZip(USER,
+            bais(zipText(WorkspaceReader.SKILL_FILE, USER_SKILL_MD)), "demo-a.zip");
+
+        assertTrue(report.valid());
+        assertEquals("updated", report.action());
+    }
+
+    /** 预校验：结构/命名/体积问题都带 code 与 fix，供市场侧直接展示 */
+    @Test
+    void validateZipShouldReportActionableErrors() throws IOException {
+        var noSkillMd = service().validateSkillZip(USER,
+            bais(zipText("README.md", "no skill here")), "demo-a.zip");
+        assertFalse(noSkillMd.valid());
+        assertEquals("missing_skill_md", noSkillMd.errors().get(0).code());
+        assertFalse(noSkillMd.errors().get(0).fix().isBlank());
+
+        var unsafe = service().validateSkillZip(USER,
+            bais(zipText(WorkspaceReader.SKILL_FILE, "---\nname: a&b\n---\n")), "demo-a.zip");
+        assertFalse(unsafe.valid());
+        assertEquals("skill_name_unsafe", unsafe.errors().get(0).code());
+        assertFalse(unsafe.errors().get(0).fix().isBlank());
+
+        var tooLargeZip = service().validateSkillZip(USER,
+            bais(new byte[(int) UserSkillService.MAX_ZIP_BYTES + 1]), "big.zip");
+        assertFalse(tooLargeZip.valid());
+        assertEquals("zip_too_large", tooLargeZip.errors().get(0).code());
+        assertFalse(tooLargeZip.errors().get(0).fix().isBlank());
+    }
+
+
 
     /** 有 L4 覆盖：导出 L4 全部文件 */
     @Test

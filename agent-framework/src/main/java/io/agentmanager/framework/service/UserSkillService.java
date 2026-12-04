@@ -188,6 +188,55 @@ public class UserSkillService {
     public record ZipUploadOutcome(String name, String action, List<String> files,
                                    List<String> skipped, long version) {}
 
+    /**
+     * 预校验问题项。
+     *
+     * @param code    机器可读错误码（与安装失败原因一一对应）
+     * @param path    包内相对路径（包级问题为空串）
+     * @param message 用户可读描述
+     * @param fix     修改方式
+     */
+    public record SkillIssue(String code, String path, String message, String fix) {}
+
+    /**
+     * 预校验文件项。
+     *
+     * @param path   包内相对路径（以技能根为基准）
+     * @param size   文件字节数
+     * @param status ok（会写入 L4）/ skipped（二进制，安装时跳过）/ ignored（隐藏/元数据，安装时忽略）/
+     *               invalid（触发校验错误，不会写入）
+     */
+    public record SkillFileEntry(String path, long size, String status) {}
+
+    /**
+     * Skill 安装包预校验报告（只读，不写 agent_fs）。
+     *
+     * @param valid     true = 安装会成功（errors 为空）
+     * @param name      安装时使用的技能名（包在解析阶段即失败时为 null）
+     * @param action    created（新建）| updated（覆盖已有个人技能）；解析失败时为 null
+     * @param skillRoot 技能根目录在 zip 内的相对路径（扁平包为 "."）
+     * @param errors    必然导致安装失败的问题
+     * @param warnings  可安装但需注意的问题（二进制被跳过、外层目录被剥离等）
+     * @param files     包内文件清单与安装处置
+     * @param skipped   安装时会被跳过的非文本文件
+     */
+    public record SkillValidationReport(boolean valid, String name, String action, String skillRoot,
+                                        List<SkillIssue> errors, List<SkillIssue> warnings,
+                                        List<SkillFileEntry> files, List<String> skipped) {}
+
+    /** 预校验与上传共用的目录扫描结果 */
+    private record ScannedDirectory(Map<String, String> textFiles, Set<String> packagePaths,
+                                    List<String> skipped, List<SkillFileEntry> files,
+                                    List<SkillIssue> errors, List<SkillIssue> warnings) {}
+
+    /** 预校验与上传共用的包解析结果；apply 前必须 valid */
+    private record SkillPlan(String name, String action, String skillRoot, ScannedDirectory scan,
+                             List<SkillIssue> errors, List<SkillIssue> warnings) {
+        boolean valid() {
+            return errors.isEmpty();
+        }
+    }
+
     // ==================== 名称校验（集中一处维护，禁止路径穿越） ====================
     // 两条硬约束，违反其一就会“写成功但 SDK 读不到”或直接 500：
     //   1) 控制字符（含 0x1F 命名空间分隔符）不得进入命名空间/拼段——JdbcStore.namespacePath
@@ -780,50 +829,125 @@ public class UserSkillService {
         if (!isValidUserId(userId)) {
             throw new IllegalArgumentException("无效的用户标识");
         }
-        Path tmpDir;
-        try {
-            tmpDir = Files.createTempDirectory("user-skill-upload-");
-        } catch (IOException e) {
-            throw new IllegalStateException("创建临时目录失败: " + e.getMessage());
+        var plan = planSkillZip(userId, zipStream, zipFileName);
+        if (!plan.valid()) {
+            var first = plan.errors().get(0);
+            if ("name_conflicts_with_package".equals(first.code())) {
+                throw new SkillNameConflictException(plan.name());
+            }
+            if ("content_too_large".equals(first.code())
+                    || "skill_total_too_large".equals(first.code())) {
+                throw new ContentTooLargeException(first.message());
+            }
+            throw new IllegalArgumentException(first.message());
         }
+        var sync = applyScannedDirectory(userId, plan.name(), plan.scan());
+        var version = workspaceReader.userSkillFileVersion(userId, plan.name(), WorkspaceReader.SKILL_FILE);
+        log.info("upload_skill_zip: skill {} ({} files, {} skipped) → user {}",
+            plan.name(), sync.files().size(), sync.skipped().size(), userId);
+        return new ZipUploadOutcome(plan.name(), plan.action(), sync.files(), sync.skipped(), version);
+    }
+
+    /**
+     * 预校验 zip 包（只读，不写 agent_fs）：返回与真实安装同口径的结构化报告。
+     *
+     * <p>解析、命名、包内重名判断、逐文件规则全部复用 {@link #planSkillZip}，
+     * 与 {@link #uploadSkillZip} 共用同一份解析结果，安装规则变化时校验结果自动同步。
+     *
+     * @param userId 目标用户（用于判断是否覆盖已有 L4、是否与包内公共技能重名）
+     * @return 报告；包级解析失败也通过 {@code errors} 返回（HTTP 仍为 200）
+     */
+    public SkillValidationReport validateSkillZip(String userId, InputStream zipStream, String zipFileName) {
+        if (!isValidUserId(userId)) {
+            throw new IllegalArgumentException("无效的用户标识");
+        }
+        var plan = planSkillZip(userId, zipStream, zipFileName);
+        return new SkillValidationReport(plan.valid(), plan.name(), plan.action(), plan.skillRoot(),
+            List.copyOf(plan.errors()), List.copyOf(plan.warnings()),
+            List.copyOf(plan.scan().files()), List.copyOf(plan.scan().skipped()));
+    }
+
+    /**
+     * 解析 zip 安装包（解压 → 定位 SKILL.md → 命名 → 包内重名 → 逐文件扫描），
+     * 返回完整计划而不抛业务异常，供上传（失败即抛）与预校验（收集为报告）共用。
+     */
+    private SkillPlan planSkillZip(String userId, InputStream zipStream, String zipFileName) {
+        Path tmpDir = null;
         try {
-            SkillZipSupport.extractZip(zipStream, tmpDir);
+            var zipBytes = SkillZipSupport.readZip(zipStream, MAX_ZIP_BYTES);
+            tmpDir = Files.createTempDirectory("user-skill-validate-");
+            SkillZipSupport.extractZip(zipBytes, tmpDir);
             var located = SkillZipSupport.locateSkillRoot(tmpDir);
             if (located == null) {
-                throw new IllegalArgumentException("Zip 包中未找到 SKILL.md 文件");
+                return failedPlan("missing_skill_md", "SKILL.md",
+                    "Zip 包中未找到 SKILL.md 文件",
+                    "把技能主文件命名为 SKILL.md，放在包根目录或一层包裹目录内（最多 4 层）后重新压缩");
             }
-            var name = SkillZipSupport.extractSkillName(located.skillMd());
-            if (name != null && !name.isBlank() && !SkillZipSupport.isShellSafeSegment(name)) {
-                throw new IllegalArgumentException("SKILL.md frontmatter name '" + name
-                    + "' 包含不支持的字符（空白、路径分隔符或 shell 元字符）");
+            var relRoot = tmpDir.relativize(located.skillRoot()).toString().replace('\\', '/');
+            var skillRoot = relRoot.isEmpty() ? "." : relRoot;
+            var resolved = resolveUploadSkillName(located, tmpDir, zipFileName);
+            var existed = workspaceReader.hasUserSkill(userId, resolved.name());
+            var errors = new ArrayList<SkillIssue>();
+            var warnings = new ArrayList<SkillIssue>();
+            warnings.addAll(resolved.warnings());
+            if (!".".equals(skillRoot)) {
+                warnings.add(new SkillIssue("wrapped_layout", skillRoot,
+                    "zip 内技能根目录为 " + skillRoot + "，安装时会剥离外层目录，以该目录为技能根",
+                    "无需修改；也可直接压缩技能目录本身以减少包裹层"));
             }
-            if (name == null || name.isBlank()) {
-                // 降级：用包裹目录名或 zip 文件名
-                name = !located.skillRoot().equals(tmpDir)
-                    ? located.skillRoot().getFileName().toString()
-                    : SkillZipSupport.stripExtension(zipFileName, "zip");
+            if (!existed && hasPackageBaseline(resolved.name())) {
+                errors.add(new SkillIssue("name_conflicts_with_package", "SKILL.md",
+                    "技能名 '" + resolved.name() + "' 与包内公共技能重名",
+                    "修改 SKILL.md frontmatter 的 name 或 zip 内目录名（改名）后重新上传；"
+                        + "如需基于公共技能定制，请先用「从包内下发」再编辑"));
             }
-            name = SkillZipSupport.sanitizeSkillName(name);
-            if (name == null || name.isBlank() || !isValidSkillName(name)) {
-                throw new IllegalArgumentException("无效的 Skill 名称");
-            }
-            var existed = workspaceReader.hasUserSkill(userId, name);
-            if (!existed && hasPackageBaseline(name)) {
-                // 新建即与公共技能重名：拒绝（同名 L4 会整体覆盖 L2，用户预期是“新增”而非“改公共技能”）；
-                // 已有个人覆盖时放行（那是更新自己的副本，历史数据与重复上传都必须可走）
-                throw new SkillNameConflictException(name);
-            }
-            var sync = materializeFromDirectory(userId, name, located.skillRoot());
-            var version = workspaceReader.userSkillFileVersion(userId, name, WorkspaceReader.SKILL_FILE);
-            log.info("upload_skill_zip: skill {} ({} files, {} skipped) → user {}",
-                name, sync.files().size(), sync.skipped().size(), userId);
-            return new ZipUploadOutcome(name, existed ? "updated" : "created",
-                sync.files(), sync.skipped(), version);
+            var scan = scanDirectory(located.skillRoot(), resolved.name());
+            errors.addAll(scan.errors());
+            warnings.addAll(scan.warnings());
+            return new SkillPlan(resolved.name(), existed ? "updated" : "created", skillRoot,
+                scan, errors, warnings);
+        } catch (SkillZipSupport.SkillZipException e) {
+            var path = "skill_md_encoding".equals(e.code()) ? WorkspaceReader.SKILL_FILE : "";
+            return failedPlan(e.code(), path, e.getMessage(), e.fix());
         } catch (IOException e) {
             throw new IllegalStateException("Zip 解压失败: " + e.getMessage());
         } finally {
             SkillZipSupport.deleteRecursive(tmpDir);
         }
+    }
+
+    private static SkillPlan failedPlan(String code, String path, String message, String fix) {
+        var emptyScan = new ScannedDirectory(Map.of(), Set.of(), List.of(), List.of(), List.of(), List.of());
+        return new SkillPlan(null, null, null, emptyScan,
+            List.of(new SkillIssue(code, path, message, fix)), List.of());
+    }
+
+    private record ResolvedSkillName(String name, List<SkillIssue> warnings) {}
+
+    private static ResolvedSkillName resolveUploadSkillName(SkillZipSupport.LocatedSkill located,
+                                                            Path tmpDir, String zipFileName) throws IOException {
+        var name = SkillZipSupport.extractSkillName(located.skillMd());
+        if (name != null && !name.isBlank() && !SkillZipSupport.isShellSafeSegment(name)) {
+            throw new SkillZipSupport.SkillZipException("skill_name_unsafe",
+                "SKILL.md frontmatter name '" + name + "' 包含不支持的字符（空白、路径分隔符或 shell 元字符）",
+                "把 name 改为只含字母/数字/中文/连字符的名称（如 my-skill），或删除 name 让其回落到目录名");
+        }
+        var warnings = new ArrayList<SkillIssue>();
+        if (name == null || name.isBlank()) {
+            name = !located.skillRoot().equals(tmpDir)
+                ? located.skillRoot().getFileName().toString()
+                : SkillZipSupport.stripExtension(zipFileName, "zip");
+            warnings.add(new SkillIssue("name_fallback", "SKILL.md",
+                "SKILL.md 未声明 frontmatter name，安装时将使用 '" + name + "' 作为技能名",
+                "在 SKILL.md frontmatter 增加 name 字段（建议与技能目录同名）以避免名称随文件名变化"));
+        }
+        name = SkillZipSupport.sanitizeSkillName(name);
+        if (name == null || name.isBlank() || !isValidSkillName(name)) {
+            throw new SkillZipSupport.SkillZipException("skill_name_invalid",
+                "无效的 Skill 名称（不能为空、不能以 . 或 _ 开头、长度需 ≤128）",
+                "把 SKILL.md frontmatter 的 name 或 zip 内技能目录名改为字母/数字/中文/连字符组合（如 my-skill）");
+        }
+        return new ResolvedSkillName(name, warnings);
     }
 
     /**
@@ -842,64 +966,117 @@ public class UserSkillService {
      * @param sourceDir 含 SKILL.md 的源目录（包内技能目录 或 zip 解压根目录）
      */
     private SyncOutcome materializeFromDirectory(String userId, String name, Path sourceDir) {
-        Map<String, String> sourceFiles = new LinkedHashMap<>();
-        var packagePaths = new LinkedHashSet<String>();  // 源文件全集（含跳过项，用于差集清理）
-        var skipped = new ArrayList<String>();           // 二进制/未知编码被显式跳过的文件
-        long totalBytes = 0;                             // 单技能累计字节（含被跳过的二进制文件）
+        var scan = scanDirectory(sourceDir, name);
+        if (!scan.errors().isEmpty()) {
+            throw asUploadException(scan.errors().get(0));
+        }
+        return applyScannedDirectory(userId, name, scan);
+    }
+
+    private static RuntimeException asUploadException(SkillIssue issue) {
+        if ("content_too_large".equals(issue.code()) || "skill_total_too_large".equals(issue.code())) {
+            return new ContentTooLargeException(issue.message());
+        }
+        return new IllegalArgumentException(issue.message());
+    }
+
+    /**
+     * 扫描技能目录：读取文本文件、收集 fatal 问题与告警，不写任何存储。
+     *
+     * <p>规则与旧上传实现逐条一致（路径/元数据过滤、KV key 长度、总大小、单文件大小、
+     * 文件数、SKILL.md 编码），区别只在“失败即抛”改为“全部收集”——上传取首个错误抛出，
+     * 预校验原样下发，二者不会漂移。
+     */
+    private ScannedDirectory scanDirectory(Path sourceDir, String name) {
+        Map<String, String> textFiles = new LinkedHashMap<>();
+        var packagePaths = new LinkedHashSet<String>();
+        var skipped = new ArrayList<String>();
+        var files = new ArrayList<SkillFileEntry>();
+        var errors = new ArrayList<SkillIssue>();
+        var warnings = new ArrayList<SkillIssue>();
+        long totalBytes = 0;
+        boolean totalTooLarge = false;
+        boolean skillMdPresent = false;
+        boolean skillMdBinary = false;
         try (Stream<Path> stream = Files.walk(sourceDir)) {
             for (var path : stream.filter(Files::isRegularFile)
                     .sorted(java.util.Comparator.comparing(
                         p -> sourceDir.relativize(p).toString().replace('\\', '/')))
                     .toList()) {
                 var rel = sourceDir.relativize(path).toString().replace('\\', '/');
+                if (WorkspaceReader.SKILL_FILE.equals(rel)) {
+                    skillMdPresent = true;
+                }
                 if (!isValidSkillFilePath(rel) || isMetadataFile(rel)) {
-                    continue; // 隐藏/元数据文件（含 .skill-states.json）不参与物化
-                }
-                if (!isValidSkillIdentity(name, rel)) {
-                    // KV key 上限（item_key VARCHAR(255)）：入口即拦，否则会落到 KV 写入 500
-                    throw new IllegalArgumentException(
-                        "技能名与文件路径合计超过 " + MAX_SKILL_KEY_LENGTH
-                            + " 字符，请缩短技能名或文件名后重试（当前: " + rel + "）");
-                }
-                packagePaths.add(rel);
-                var bytes = Files.readAllBytes(path);
-                totalBytes += bytes.length;
-                if (totalBytes > MAX_SKILL_TOTAL_BYTES) {
-                    throw new ContentTooLargeException("技能「" + name + "」所有文件总大小超过 "
-                        + (MAX_SKILL_TOTAL_BYTES / 1024 / 1024) + "MB 限制，请精简后重试");
-                }
-                // UTF-8 优先、GBK 兜底（GBK 文本自动转成 UTF-8 落库）；都解不出 = 二进制/未知编码
-                var content = SkillZipSupport.decodeText(bytes);
-                if (content == null) {
-                    // 图片/二进制等非文本资源：KV 只存字符串，跳过并随响应下发（不整体拒绝上传）
-                    skipped.add(rel);
-                    log.warn("materialize_skill: 跳过非文本/未知编码文件 {}/{}（{} 字节）",
-                        name, rel, bytes.length);
+                    files.add(new SkillFileEntry(rel, Files.size(path), "ignored"));
                     continue;
                 }
-                // 单文件上限只约束落 KV 的文本文件；资源文件不落 KV，仅受技能总大小约束
-                if (content.getBytes(StandardCharsets.UTF_8).length > MAX_CONTENT_BYTES) {
-                    throw new ContentTooLargeException("技能文本文件「" + rel + "」超过单文件 "
-                        + (MAX_CONTENT_BYTES / 1024 / 1024) + "MB 限制，请精简后重试");
+                var bytes = Files.readAllBytes(path);
+                var size = bytes.length;
+                if (!isValidSkillIdentity(name, rel)) {
+                    files.add(new SkillFileEntry(rel, size, "invalid"));
+                    errors.add(new SkillIssue("skill_key_too_long", rel,
+                        "技能名与文件路径合计超过 " + MAX_SKILL_KEY_LENGTH + " 字符，安装会因 KV key 超长失败",
+                        "缩短技能名或该文件路径（当前 " + (name.length() + rel.length())
+                            + " 字符，上限 " + MAX_SKILL_KEY_LENGTH + "）"));
+                    continue;
                 }
-                sourceFiles.put(rel, content);
+                packagePaths.add(rel);
+                totalBytes += size;
+                if (totalBytes > MAX_SKILL_TOTAL_BYTES && !totalTooLarge) {
+                    totalTooLarge = true;
+                    errors.add(new SkillIssue("skill_total_too_large", "",
+                        "技能所有文件总大小超过 " + (MAX_SKILL_TOTAL_BYTES / 1024 / 1024) + "MB",
+                        "删除无关资源或压缩图片/数据文件，使总大小不超过 "
+                            + (MAX_SKILL_TOTAL_BYTES / 1024 / 1024) + "MB"));
+                }
+                var content = SkillZipSupport.decodeText(bytes);
+                if (content == null) {
+                    if (WorkspaceReader.SKILL_FILE.equals(rel)) {
+                        skillMdBinary = true;
+                        files.add(new SkillFileEntry(rel, size, "invalid"));
+                        continue;
+                    }
+                    skipped.add(rel);
+                    files.add(new SkillFileEntry(rel, size, "skipped"));
+                    warnings.add(new SkillIssue("binary_file_skipped", rel,
+                        "该文件不是文本（图片/二进制），安装时会被跳过，不会写入用户技能",
+                        "如该文件是运行必需资源，请改为文本内联；否则可删除以减小包体"));
+                    continue;
+                }
+                if (content.getBytes(StandardCharsets.UTF_8).length > MAX_CONTENT_BYTES) {
+                    files.add(new SkillFileEntry(rel, size, "invalid"));
+                    errors.add(new SkillIssue("content_too_large", rel,
+                        "文本文件超过单文件 " + (MAX_CONTENT_BYTES / 1024 / 1024) + "MB 上限",
+                        "精简该文件内容，或把大段资料拆成多个文件/外链"));
+                    continue;
+                }
+                files.add(new SkillFileEntry(rel, size, "ok"));
+                textFiles.put(rel, content);
             }
-        } catch (ContentTooLargeException e) {
-            throw e;
         } catch (IOException e) {
             throw new IllegalStateException("读取技能目录失败: " + e.getMessage());
         }
-        if (skipped.contains(WorkspaceReader.SKILL_FILE)) {
-            // 主文件被跳过只可能是编码问题：给可执行的 400，而不是笼统的「缺少 SKILL.md」
-            throw new IllegalArgumentException(
-                WorkspaceReader.SKILL_FILE + " 既不是 UTF-8 也不是 GBK 文本（二进制/未知编码文件不允许）");
+        if (skillMdBinary) {
+            errors.add(new SkillIssue("skill_md_encoding", WorkspaceReader.SKILL_FILE,
+                WorkspaceReader.SKILL_FILE + " 既不是 UTF-8 也不是 GBK 文本（二进制/未知编码文件不允许）",
+                "用 UTF-8 或 GBK 文本格式重新保存 SKILL.md 后重新打包"));
+        } else if (!textFiles.containsKey(WorkspaceReader.SKILL_FILE) && !skillMdPresent) {
+            errors.add(new SkillIssue("missing_skill_md", WorkspaceReader.SKILL_FILE,
+                "技能缺少 " + WorkspaceReader.SKILL_FILE,
+                "在技能根目录放置 SKILL.md 主文件（含 frontmatter name/description）"));
         }
-        if (sourceFiles.isEmpty() || !sourceFiles.containsKey(WorkspaceReader.SKILL_FILE)) {
-            throw new IllegalArgumentException("技能 '" + name + "' 缺少 " + WorkspaceReader.SKILL_FILE);
+        if (textFiles.size() > MAX_SYNC_FILES) {
+            errors.add(new SkillIssue("skill_files_too_many", "",
+                "技能文本文件数量超过 " + MAX_SYNC_FILES + " 个，安装会因 KV 写入过多失败",
+                "删除无关文件（依赖目录/示例数据），使文本文件不超过 " + MAX_SYNC_FILES + " 个"));
         }
-        if (sourceFiles.size() > MAX_SYNC_FILES) {
-            throw new IllegalArgumentException("技能文件数量超过 " + MAX_SYNC_FILES + " 个，请精简后重试");
-        }
+        return new ScannedDirectory(textFiles, packagePaths, skipped, files, errors, warnings);
+    }
+
+    /** 把扫描结果物化为用户 L4 技能（全量替换 + 失败回滚）；调用方保证 {@code scan} 无 fatal 问题 */
+    private SyncOutcome applyScannedDirectory(String userId, String name, ScannedDirectory scan) {
+        Map<String, String> sourceFiles = new LinkedHashMap<>(scan.textFiles());
 
         // 物化前取 L4 现有文件的“相对路径 → 内容”快照：既用于差集清理，也用于失败回滚
         Map<String, String> previous = new LinkedHashMap<>();
@@ -926,7 +1103,7 @@ public class UserSkillService {
             }
             // 差集清理：源目录已不存在的旧文件必须删掉，否则个人版本 ≠ 源目录（旧 scripts 仍被 L4 覆盖可见）
             for (var rel : previous.keySet()) {
-                if (packagePaths.contains(rel)) {
+                if (scan.packagePaths().contains(rel)) {
                     continue;
                 }
                 if (!workspaceReader.deleteUserSkillFile(userId, name, rel)) {
@@ -952,8 +1129,8 @@ public class UserSkillService {
             throw new IllegalStateException("物化成功但启停标记清除失败（KV " + namespaceHint() + "）");
         }
         log.info("materialize_skill: skill {} ({} files, {} skipped) → user {}",
-            name, orderedFiles.size(), skipped.size(), userId);
-        return new SyncOutcome(new ArrayList<>(orderedFiles.keySet()), skipped);
+            name, orderedFiles.size(), scan.skipped().size(), userId);
+        return new SyncOutcome(new ArrayList<>(orderedFiles.keySet()), scan.skipped());
     }
 
     /**
