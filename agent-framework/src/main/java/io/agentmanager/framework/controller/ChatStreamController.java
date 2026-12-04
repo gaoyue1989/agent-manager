@@ -641,7 +641,13 @@ public class ChatStreamController {
             // 按 turn 粒度隔离：清理只删本 turn 登记过的 key，toolCallId 跨 session 不可能
             // 撞 key，并行 turn 的桶不受影响（A4）
             var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
-            lease.setOnForceRelease(() -> endTurnAndCleanupBuckets(lease, finalSessionId, replyId, turnEnded, turnBucketKeys));
+            lease.setOnForceRelease(() -> {
+                cancelHeartbeat(heartbeat);
+                if (lease.tryMarkLostNotified()) {
+                    sink.next(TurnFinalizer.interruptedSSE(finalSessionId, "max_lifetime_exceeded"));
+                }
+                endTurnAndCleanupBuckets(lease, finalSessionId, replyId, turnEnded, turnBucketKeys);
+            });
             var emittedFileIds = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
 
             // 工具摘要累积器（turn 级）：累积 delta 参数/结果，在 END 事件合成人可读摘要帧。

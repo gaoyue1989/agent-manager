@@ -97,8 +97,12 @@ test('L12 租约硬释放不误判：>1min 长命令执行中（turn_lease 已�
   expect(t.terminal?.type).toBe('done');
   expect((await bindingOf(sidLong))?.sandbox_id, '长命令会话在 turn_lease 消失后被改绑（L12 回归）')
     .toBe(longSandbox);
-  await waitTerminal(long);
-  expect(long.terminal?.type, '长命令 turn 未正常完成').toBe('done');
+  await long.closed;
+  expect(
+    long.frames.some(f => f.type === 'interrupted' && f.reason === 'max_lifetime_exceeded'),
+    '硬寿命到期应发出 interrupted(max_lifetime_exceeded) 帧'
+  ).toBe(true);
+  expect(long.terminal?.type, '硬寿命到期后不应继续写入 done 终态').not.toBe('done');
 });
 
 test('L19 同 user 继承残留（契约钉死）：LRU 复用后新会话可见旧会话工作区文件', async () => {
