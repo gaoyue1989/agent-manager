@@ -264,7 +264,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
     void compactionShouldBeWiredWithTokenThresholdFromHarnessSettings() throws Exception {
         var harness = new AgentManagerProperties.HarnessConfig(
             20, 30, 180, 30, true, 10, 8000, 60,
-            30, 12345, 4321, 10, true, true, 10, 2, 30000L, 600000L, 1800000L);
+            30, 12345, 4321, 10, true, true, "240000", "", "", 10, 2, 30000L, 600000L, 1800000L);
         var store = mock(DistributedStore.class);
         when(store.baseStore())
             .thenReturn(new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
