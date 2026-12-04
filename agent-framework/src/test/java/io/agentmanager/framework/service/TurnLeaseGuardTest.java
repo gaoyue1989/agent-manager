@@ -258,6 +258,39 @@ class TurnLeaseGuardTest {
         }
     }
 
+    @Test
+    void maxLifetimeForceReleaseMarksLostAndRunsCleanupCallback() {
+        var store = mock(TurnLeaseStore.class);
+        when(store.renewInterval()).thenReturn(Duration.ofMillis(20));
+        when(store.ttl()).thenReturn(Duration.ofSeconds(10));
+        var callbackCount = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        var guard = new TurnLeaseGuard(store, "sid-life", "tok-life", 0L);
+        guard.setOnForceRelease(callbackCount::incrementAndGet);
+
+        assertTrue(awaitTrue(guard::isLost, 2000));
+        assertTrue(awaitTrue(() -> callbackCount.get() == 1, 2000));
+        verify(store, times(1)).release("sid-life", "tok-life");
+        guard.release();
+        assertEquals(1, callbackCount.get());
+    }
+
+    @Test
+    void normalReleaseDoesNotTriggerOnForceReleaseCallback() {
+        var store = mock(TurnLeaseStore.class);
+        when(store.renewInterval()).thenReturn(Duration.ofMillis(50));
+        when(store.ttl()).thenReturn(Duration.ofSeconds(10));
+        var callbackCount = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        var guard = new TurnLeaseGuard(store, "sid-norm", "tok-norm", Duration.ofMinutes(15).toNanos());
+        guard.setOnForceRelease(callbackCount::incrementAndGet);
+        guard.release();
+
+        assertFalse(guard.isLost());
+        assertEquals(0, callbackCount.get());
+        verify(store, times(1)).release("sid-norm", "tok-norm");
+    }
+
     private boolean renewCalledAtLeast(int n, long timeoutMs) {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {

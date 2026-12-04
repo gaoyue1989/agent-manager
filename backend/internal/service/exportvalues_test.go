@@ -4,6 +4,7 @@ package service
 
 import (
 	"encoding/json"
+	"os"
 	"errors"
 	"strings"
 	"testing"
@@ -186,7 +187,7 @@ func TestRenderExportValuesShape(t *testing.T) {
 	}
 	// 注释头部（拼接字符串）：导出单号/服务/工作空间/源包/chart/基底镜像/明文警示行
 	for _, frag := range []string{"# oaf-agent values.yaml — 由导出单 EXP-20261030-0001 自动生成",
-		"e2e-export-agent", ws.Slug, pkg.Slug, mark.Marker, "oaf-agent-0.1.0",
+		"e2e-export-agent", ws.Slug, pkg.Slug, mark.Marker, "oaf-agent-0.2.0",
 		"172.20.0.1:5001/agent-framework:agentscope-2.1.0-v20261018", "敏感值明文写入本文件"} {
 		if !strings.Contains(raw, frag) {
 			t.Fatalf("values header missing %q:\n%s", frag, raw)
@@ -218,18 +219,20 @@ func TestRenderExportValuesShape(t *testing.T) {
 		t.Fatalf("replicas = %v", doc["replicas"])
 	}
 	ing := doc["ingress"].(map[string]interface{})
-	if ing["mode"] != "host" || ing["hostSuffix"] != ".prod.example.com" {
-		t.Fatalf("ingress wrong: %v", ing)
+	if ing["enabled"] != true || ing["hostSuffix"] != ".prod.example.com" {
+		t.Fatalf("ingress wrong for 0.2.0 host: %v", ing)
 	}
-	if doc["mysql"].(map[string]interface{})["createDatabase"] != true {
-		t.Fatal("mysql.createDatabase must be true when L1 has CHECKPOINT_JDBC_BASE")
+	if _, hasMode := ing["mode"]; hasMode {
+		t.Fatalf("0.2.0 ingress must not emit mode: %v", ing)
+	}
+	if _, hasMysql := doc["mysql"]; hasMysql {
+		t.Fatalf("0.2.0 values must not emit mysql section: %v", doc["mysql"])
 	}
 	pa := doc["podAnnotations"].(map[string]interface{})
 	if pa["oaf.platform/export-id"] != "EXP-20261030-0001" ||
 		pa["oaf.platform/package-checksum"] != "sha256:"+mark.Checksum {
 		t.Fatalf("podAnnotations wrong: %v", pa)
 	}
-	// router 模式渲染 pathPrefix
 	in2 := renderFixtureInput(t, core, ws, svc, pkg, mark, &ExportOrderRequest{
 		Marker: mark.Marker, Env: map[string]string{"ROUTING_MODE": "router"},
 	})
@@ -240,8 +243,28 @@ func TestRenderExportValuesShape(t *testing.T) {
 	var doc2 map[string]interface{}
 	yaml.Unmarshal([]byte(raw2), &doc2)
 	ing2 := doc2["ingress"].(map[string]interface{})
-	if ing2["mode"] != "router" || ing2["pathPrefix"] != "/agent/e2e-export-agent" {
-		t.Fatalf("router ingress wrong: %v", ing2)
+	if ing2["enabled"] != false {
+		t.Fatalf("0.2.0 router ingress must set enabled=false: %v", ing2)
+	}
+	if _, hasPathPrefix := ing2["pathPrefix"]; hasPathPrefix {
+		t.Fatalf("0.2.0 router ingress must not emit pathPrefix: %v", ing2)
+	}
+	inLegacy := renderFixtureInput(t, core, ws, svc, pkg, mark, &ExportOrderRequest{
+		Marker: mark.Marker, Env: map[string]string{"ROUTING_MODE": "router"},
+	})
+	inLegacy.ChartVersion = "0.1.0"
+	rawLegacy, err := renderExportValues(inLegacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var docLegacy map[string]interface{}
+	yaml.Unmarshal([]byte(rawLegacy), &docLegacy)
+	ingLegacy := docLegacy["ingress"].(map[string]interface{})
+	if ingLegacy["mode"] != "router" || ingLegacy["pathPrefix"] != "/agent/e2e-export-agent" {
+		t.Fatalf("legacy 0.1.0 router ingress wrong: %v", ingLegacy)
+	}
+	if docLegacy["mysql"].(map[string]interface{})["createDatabase"] != true {
+		t.Fatal("legacy 0.1.0 mysql.createDatabase must be true when L1 has CHECKPOINT_JDBC_BASE")
 	}
 }
 
@@ -352,7 +375,7 @@ func TestRenderExportManifestShape(t *testing.T) {
 		t.Fatalf("package section wrong: %v", pkgM)
 	}
 	bundle := m["bundle"].(map[string]interface{})
-	if bundle["chart"] != "oaf-agent-0.1.0" || bundle["values"] == "" {
+	if bundle["chart"] != "oaf-agent-0.2.0" || bundle["values"] == "" {
 		t.Fatalf("bundle section wrong: %v", bundle)
 	}
 	summary := m["overrideSummary"].(map[string]interface{})
@@ -412,5 +435,44 @@ func TestResolveExportLayersIgnoresRetiredRuntimeDefaultKey(t *testing.T) {
 	}
 	if _, ok := merged["SKILLSYNC_TOKEN"]; ok {
 		t.Fatalf("retired SKILLSYNC_TOKEN must not leak into export merged env: %+v", merged)
+	}
+}
+
+func TestRenderExportValuesV02MatchesChartSchema(t *testing.T) {
+	chartRaw, err := os.ReadFile("../../../charts/oaf-agent/values.yaml")
+	if err != nil {
+		t.Fatalf("read chart values.yaml: %v", err)
+	}
+	var chartDoc map[string]interface{}
+	if err := yaml.Unmarshal(chartRaw, &chartDoc); err != nil {
+		t.Fatalf("parse chart values.yaml: %v", err)
+	}
+	core, _, ws, svc, pkg, done := newExportFixture(t)
+	defer done()
+	mark := freezeMark(t, core, ws.ID, svc.ID)
+	for _, mode := range []string{"host", "router"} {
+		in := renderFixtureInput(t, core, ws, svc, pkg, mark, &ExportOrderRequest{
+			Marker: mark.Marker, Replicas: 2, Env: map[string]string{"ROUTING_MODE": mode},
+		})
+		raw, err := renderExportValues(in)
+		if err != nil {
+			t.Fatalf("mode=%s render error: %v", mode, err)
+		}
+		var doc map[string]interface{}
+		if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatalf("mode=%s unmarshal error: %v", mode, err)
+		}
+		for k := range doc {
+			if _, ok := chartDoc[k]; !ok {
+				t.Fatalf("mode=%s emitted unknown top-level key %q absent from charts/oaf-agent/values.yaml", mode, k)
+			}
+		}
+		chartIng := chartDoc["ingress"].(map[string]interface{})
+		gotIng := doc["ingress"].(map[string]interface{})
+		for k := range gotIng {
+			if _, ok := chartIng[k]; !ok {
+				t.Fatalf("mode=%s emitted unknown ingress key %q absent from charts/oaf-agent/values.yaml", mode, k)
+			}
+		}
 	}
 }

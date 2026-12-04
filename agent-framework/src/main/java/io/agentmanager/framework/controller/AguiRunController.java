@@ -460,6 +460,7 @@ public class AguiRunController {
                 : null;
             var renderer = new AguiTailRenderer(threadId, runId);
             var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+            lease.setOnForceRelease(() -> endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys));
             var emittedFileIds = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
             var busSub = new java.util.concurrent.atomic.AtomicReference<reactor.core.Disposable>();
 
@@ -666,6 +667,7 @@ public class AguiRunController {
                 : null;
             var renderer = new AguiTailRenderer(threadId, runId);
             var turnBucketKeys = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+            lease.setOnForceRelease(() -> endTurnAndCleanup(lease, threadId, runId, turnEnded, turnBucketKeys));
             var emittedFileIds = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
 
             java.util.List<String> turnSkills;

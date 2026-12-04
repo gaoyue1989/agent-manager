@@ -71,14 +71,21 @@ public final class TurnLeaseGuard implements TurnLease {
     static final long MAX_LIFETIME_NANOS = java.time.Duration.ofMinutes(
         Long.getLong("agent.cleanup.turn-lease-max-lifetime-minutes", 15L)).toNanos();
 
+    private final long maxLifetimeNanos;
+    private volatile Runnable onForceRelease;
+
     /** 丢锁终态帧的一次性闸门（见 {@link #tryMarkLostNotified()}） */
     private final AtomicBoolean lostNotified = new AtomicBoolean(false);
 
     public TurnLeaseGuard(TurnLeaseStore store, String sessionId, String token) {
+        this(store, sessionId, token, MAX_LIFETIME_NANOS);
+    }
+
+    TurnLeaseGuard(TurnLeaseStore store, String sessionId, String token, long maxLifetimeNanos) {
         this.store = store;
         this.sessionId = sessionId;
         this.token = token;
-        // 先算判据再起线程：构造失败不该留下一个已经在跑的续租线程
+        this.maxLifetimeNanos = maxLifetimeNanos;
         this.lostAfterNanos = lostAfterNanos(store);
         this.lastHeldNanos = System.nanoTime();
         this.renewer = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -87,6 +94,10 @@ public final class TurnLeaseGuard implements TurnLease {
             return t;
         });
         startRenew();
+    }
+
+    public void setOnForceRelease(Runnable callback) {
+        this.onForceRelease = callback;
     }
 
     public String token() {
@@ -161,11 +172,27 @@ public final class TurnLeaseGuard implements TurnLease {
             return;
         }
         // 硬寿命兜底：turn 卡死（订阅取消后 SDK 不再推进）时强制收尾，防续租线程常驻（D7）
-        if (System.nanoTime() - bornNanos > MAX_LIFETIME_NANOS) {
+        if (System.nanoTime() - bornNanos > maxLifetimeNanos) {
             log.error("Turn lease guard exceeded max lifetime ({}min), force releasing (sid={}) —— "
                 + "turn 可能卡死（客户端断连后无终态），本兜底防续租线程泄漏",
-                MAX_LIFETIME_NANOS / 60_000_000_000L, sessionId);
-            release();
+                maxLifetimeNanos / 60_000_000_000L, sessionId);
+            lost.set(true);
+            if (released.compareAndSet(false, true)) {
+                renewer.shutdown();
+                try {
+                    store.release(sessionId, token);
+                } catch (Exception e) {
+                    log.warn("Force release of turn lease failed (sid={}): {}", sessionId, e.getMessage());
+                }
+                Runnable cb = onForceRelease;
+                if (cb != null) {
+                    try {
+                        cb.run();
+                    } catch (Exception e) {
+                        log.warn("Force release cleanup callback failed (sid={}): {}", sessionId, e.getMessage());
+                    }
+                }
+            }
             return;
         }
         switch (store.renew(sessionId, token)) {

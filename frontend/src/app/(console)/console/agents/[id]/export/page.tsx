@@ -59,7 +59,7 @@ export default function AgentExportPage() {
   const [active, setActive] = useState("");
   const [envRows, setEnvRows] = useState<EnvRow[]>([]);
   const [baseImage, setBaseImage] = useState("");
-  const [chartVersion, setChartVersion] = useState("0.1.0");
+  const [chartVersion, setChartVersion] = useState("0.2.0");
   const [replicas, setReplicas] = useState(2);
   const [order, setOrder] = useState<ExportOrderView | null>(null);
   const [orders, setOrders] = useState<ExportOrderListItem[]>([]);
@@ -393,7 +393,7 @@ export default function AgentExportPage() {
           <label className="text-[13px]">
             <span className="mb-1 block text-xs text-gray-500">Chart 版本</span>
             <input value={chartVersion} onChange={(e) => setChartVersion(e.target.value)} data-testid="export-chart-version"
-              className="w-full rounded border border-gray-300 px-2 py-1.5 text-sm" placeholder="0.1.0" />
+              className="w-full rounded border border-gray-300 px-2 py-1.5 text-sm" placeholder="0.2.0" />
           </label>
           <label className="text-[13px]">
             <span className="mb-1 block text-xs text-gray-500">副本数（生产缺省 2，无 sessionAffinity）</span>
