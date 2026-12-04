@@ -267,6 +267,56 @@ public class UserSkillController {
     }
 
     /**
+     * 预校验 zip 安装包（只读，不写 agent_fs）：返回与 {@link #uploadSkillZip} 同口径的结构化报告。
+     *
+     * <p>校验通过与否都返回 HTTP 200，用 {@code valid} 区分；{@code errors[]} 的每项含
+     * {@code code/path/message/fix}，市场方可直接展示“哪里错、怎么改”。包体超过 10MB
+     * 也作为报告内的一条 {@code zip_too_large} 错误返回，而不是 413，便于上传前统一处理。
+     */
+    @PostMapping(value = "/validate", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> validateSkillZip(
+            @RequestHeader(value = USER_ID_HEADER, required = false) String headerUserId,
+            @RequestParam("file") MultipartFile file) {
+        var invalid = userIdError(headerUserId);
+        if (invalid != null) {
+            return invalid;
+        }
+        if (file == null || file.isEmpty()) {
+            return err(HttpStatus.BAD_REQUEST, "empty_file", "请选择要校验的 zip 文件");
+        }
+        try (var in = file.getInputStream()) {
+            var report = userSkillService.validateSkillZip(
+                headerUserId, in, file.getOriginalFilename());
+            var summary = new LinkedHashMap<String, Object>();
+            summary.put("errors", report.errors().size());
+            summary.put("warnings", report.warnings().size());
+            summary.put("files", report.files().size());
+            summary.put("skipped", report.skipped().size());
+            var resp = new LinkedHashMap<String, Object>();
+            resp.put("userId", headerUserId);
+            resp.put("valid", report.valid());
+            resp.put("name", report.name());
+            resp.put("action", report.action());
+            resp.put("skillRoot", report.skillRoot());
+            resp.put("summary", summary);
+            resp.put("errors", report.errors());
+            resp.put("warnings", report.warnings());
+            resp.put("files", report.files());
+            resp.put("skipped", report.skipped());
+            resp.put("message", report.valid()
+                ? "校验通过，可安装"
+                    + (report.warnings().isEmpty() ? "" : "（" + report.warnings().size() + " 条提示）")
+                : "校验未通过：发现 " + report.errors().size() + " 个错误，安装将失败");
+            return ResponseEntity.ok(resp);
+        } catch (IllegalArgumentException e) {
+            return err(HttpStatus.BAD_REQUEST, "invalid_user_id", e.getMessage());
+        } catch (Exception e) {
+            log.warn("User skill zip validation failed for {}: {}", headerUserId, e.getMessage());
+            return err(HttpStatus.INTERNAL_SERVER_ERROR, "validate_failed", "校验失败: " + e.getMessage());
+        }
+    }
+
+    /**
      * 新建/覆盖当前用户的技能主文件（SKILL.md）。
      *
      * <p>提示文案分档：非沙箱档“下轮会话生效”；沙箱档只写 agent_fs KV，由会话开始物化 L4 投影进容器。

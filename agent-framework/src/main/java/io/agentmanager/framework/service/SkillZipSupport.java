@@ -25,6 +25,38 @@ public final class SkillZipSupport {
 
     private static final Logger log = LoggerFactory.getLogger(SkillZipSupport.class);
 
+    /**
+     * zip 解析/安全校验失败（带机器可读 code，供上传错误映射与预校验报告共用）。
+     *
+     * <p>仍继承 {@link IllegalArgumentException}，既有上传链路按 400 映射的语义不变；
+     * 预校验接口直接读取 {@link #code()} 生成结构化问题项。
+     */
+    public static class SkillZipException extends IllegalArgumentException {
+        private final String code;
+        private final String fix;
+
+        public SkillZipException(String code, String message, String fix) {
+            super(message);
+            this.code = code;
+            this.fix = fix;
+        }
+
+        public SkillZipException(String code, String message, String fix, Throwable cause) {
+            super(message, cause);
+            this.code = code;
+            this.fix = fix;
+        }
+
+        public String code() {
+            return code;
+        }
+
+        /** 面向用户的修改建议（预校验报告直接展示） */
+        public String fix() {
+            return fix;
+        }
+    }
+
     /** 单包条目数上限 */
     public static final int MAX_ENTRIES = 1000;
     /** 解压后总大小上限（防 zip 炸弹；上传的压缩包本体大小由调用方另行限制） */
@@ -60,7 +92,11 @@ public final class SkillZipSupport {
      * @throws IOException              解压 IO 失败
      */
     public static void extractZip(InputStream is, Path targetDir) throws IOException {
-        var zipBytes = readZipBytes(is);
+        extractZip(readZipBytes(is), targetDir);
+    }
+
+    /** 解压已读入内存的 zip 包体（预校验与上传共用同一份字节，避免重复读流） */
+    public static void extractZip(byte[] zipBytes, Path targetDir) throws IOException {
         try {
             extractZipOnce(new java.io.ByteArrayInputStream(zipBytes), targetDir, StandardCharsets.UTF_8);
         } catch (IllegalArgumentException e) {
@@ -80,9 +116,9 @@ public final class SkillZipSupport {
                 clearDirectory(targetDir);
                 log.warn("zip 条目名 UTF-8/GBK 均解码失败（utf8={}, gbk={}）",
                     e.getMessage(), gbkError.getMessage());
-                throw new IllegalArgumentException(
+                throw new SkillZipException("zip_entry_encoding",
                     "zip 包内文件名既不是 UTF-8 也不是 GBK 编码，请把文件名/目录名改成英文后重试",
-                    gbkError);
+                    "把压缩包内的文件名和目录名改为英文（UTF-8 编码）后重新压缩", gbkError);
             }
         }
     }
@@ -97,14 +133,17 @@ public final class SkillZipSupport {
             while ((entry = zis.getNextEntry()) != null) {
                 entryCount++;
                 if (entryCount > MAX_ENTRIES) {
-                    throw new IllegalArgumentException(
-                        "zip 包内文件数量超过 " + MAX_ENTRIES + " 个，请精简后重试");
+                    throw new SkillZipException("zip_entries_too_many",
+                        "zip 包内文件数量超过 " + MAX_ENTRIES + " 个，请精简后重试",
+                        "删除临时文件、依赖目录（如 node_modules/.git）后重新压缩，包内条目需 ≤" + MAX_ENTRIES + " 个");
                 }
 
                 // 路径遍历防护
                 var dest = targetDir.resolve(entry.getName()).normalize();
                 if (!dest.startsWith(targetDir.normalize())) {
-                    throw new IllegalArgumentException("zip 包含非法路径：" + entry.getName());
+                    throw new SkillZipException("zip_path_traversal",
+                        "zip 包含非法路径：" + entry.getName(),
+                        "重新打包，确保包内只有相对路径（不含 ../ 或以 / 开头的绝对路径）");
                 }
 
                 if (entry.isDirectory()) {
@@ -130,9 +169,11 @@ public final class SkillZipSupport {
                     }
                     totalSize += size;
                     if (totalSize > MAX_EXTRACTED_BYTES) {
-                        throw new IllegalArgumentException(
+                        throw new SkillZipException("zip_extract_too_large",
                             "解压后总大小超过 " + (MAX_EXTRACTED_BYTES / 1024 / 1024)
-                                + "MB，请精简技能资源后重试");
+                                + "MB，请精简技能资源后重试",
+                            "删除大文件或压缩重复资源，使解压后总大小不超过 "
+                                + (MAX_EXTRACTED_BYTES / 1024 / 1024) + "MB");
                     }
                 }
                 zis.closeEntry();
@@ -142,15 +183,26 @@ public final class SkillZipSupport {
 
     /** 读取 zip 包体（上限按解压后上限兜底，防止无界内存占用） */
     private static byte[] readZipBytes(InputStream is) throws IOException {
+        return readZip(is, MAX_EXTRACTED_BYTES);
+    }
+
+    /**
+     * 读取 zip 包体并校验体积上限（调用方按自身限制传入 {@code maxBytes}）。
+     *
+     * @throws SkillZipException 包体超过 {@code maxBytes}
+     */
+    public static byte[] readZip(InputStream is, long maxBytes) throws IOException {
         var out = new java.io.ByteArrayOutputStream();
         var buf = new byte[8192];
         long total = 0;
         int n;
         while ((n = is.read(buf)) != -1) {
             total += n;
-            if (total > MAX_EXTRACTED_BYTES) {
-                throw new IllegalArgumentException(
-                    "zip 包体超过 " + (MAX_EXTRACTED_BYTES / 1024 / 1024) + "MB，请精简后重试");
+            if (total > maxBytes) {
+                throw new SkillZipException("zip_too_large",
+                    "zip 包体超过 " + (maxBytes / 1024 / 1024) + "MB，请精简后重试",
+                    "删除包内无关的大文件（示例数据/图片/依赖目录），把 zip 压缩到 "
+                        + (maxBytes / 1024 / 1024) + "MB 以内");
             }
             out.write(buf, 0, n);
         }
@@ -166,8 +218,9 @@ public final class SkillZipSupport {
         while ((n = zis.read(buf)) != -1) {
             total += n;
             if (total > MAX_EXTRACTED_BYTES) {
-                throw new IllegalArgumentException(
-                    "解压后单文件超过 " + (MAX_EXTRACTED_BYTES / 1024 / 1024) + "MB，请精简后重试");
+                throw new SkillZipException("zip_extract_too_large",
+                    "解压后单文件超过 " + (MAX_EXTRACTED_BYTES / 1024 / 1024) + "MB，请精简后重试",
+                    "删除该超大文件，或拆分为多个小文件后重新压缩");
             }
             out.write(buf, 0, n);
         }
@@ -303,8 +356,9 @@ public final class SkillZipSupport {
         var bytes = Files.readAllBytes(skillMd);
         var content = decodeText(bytes);
         if (content == null) {
-            throw new IllegalArgumentException(
-                "SKILL.md 既不是 UTF-8 也不是 GBK 文本（二进制/未知编码文件不允许）");
+            throw new SkillZipException("skill_md_encoding",
+                "SKILL.md 既不是 UTF-8 也不是 GBK 文本（二进制/未知编码文件不允许）",
+                "用 UTF-8 或 GBK 文本格式重新保存 SKILL.md 后重新打包");
         }
         return extractSkillNameFromContent(content);
     }

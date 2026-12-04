@@ -495,6 +495,45 @@ class UserSkillControllerTest {
             .andExpect(jsonPath("$.error").value("upload_failed"));
     }
 
+    // ---------- 预校验 ----------
+
+    @Test
+    void validateZipShouldReturnStructuredReportWith200() throws Exception {
+        when(service.validateSkillZip(eq(USER), any(java.io.InputStream.class), eq("demo-a.zip")))
+            .thenReturn(new UserSkillService.SkillValidationReport(
+                false, "demo-a", "created", ".",
+                List.of(new UserSkillService.SkillIssue(
+                    "missing_skill_md", "SKILL.md", "技能缺少 SKILL.md", "放置 SKILL.md 后重试")),
+                List.of(),
+                List.of(new UserSkillService.SkillFileEntry("README.md", 12, "ignored")),
+                List.of()));
+
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .multipart("/skills/users/validate").file(zipFile("demo-a.zip", new byte[] {1}))
+                .header(HDR, USER))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.valid").value(false))
+            .andExpect(jsonPath("$.name").value(NAME))
+            .andExpect(jsonPath("$.errors[0].code").value("missing_skill_md"))
+            .andExpect(jsonPath("$.errors[0].fix").value("放置 SKILL.md 后重试"))
+            .andExpect(jsonPath("$.summary.errors").value(1))
+            .andExpect(jsonPath("$.files[0].status").value("ignored"));
+    }
+
+    @Test
+    void validateZipShouldReturn400ForMissingHeaderAndEmptyFile() throws Exception {
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .multipart("/skills/users/validate").file(zipFile("demo-a.zip", new byte[] {1})))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value("missing_user_id"));
+
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .multipart("/skills/users/validate").file(zipFile("empty.zip", new byte[0]))
+                .header(HDR, USER))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value("empty_file"));
+    }
+
     // ---------- 下载 ----------
 
     @Test
