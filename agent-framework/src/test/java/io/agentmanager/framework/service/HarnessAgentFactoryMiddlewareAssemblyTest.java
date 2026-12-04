@@ -281,9 +281,10 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         Field configField = CompactionMiddleware.class.getDeclaredField("config");
         configField.setAccessible(true);
         var cfg = (CompactionConfig) configField.get(compaction);
-        assertEquals(12345, cfg.getTriggerTokens(), "AGENT_COMPACTION_TRIGGER_TOKENS 必须接线");
-        assertEquals(4321, cfg.getReserved(), "AGENT_COMPACTION_RESERVED_TOKENS 必须接线");
-        assertEquals(30, cfg.getTriggerMessages(), "消息数阈值保持并存（二者任一命中即压缩）");
+        assertTrue(middlewaresOf(agent).stream().anyMatch(AdaptiveCompactionMiddleware.class::isInstance));
+        assertEquals(Integer.MAX_VALUE, cfg.getTriggerTokens());
+        assertEquals(4321, cfg.getReserved());
+        assertEquals(0, cfg.getTriggerMessages());
     }
 
     /**
@@ -517,7 +518,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
 
         var runtimeNames = agent.getToolkit().getToolNames();
         for (String builtin : List.of("read_file", "write_file", "edit_file", "list_files",
-                "web_search", "agent_spawn", "load_skill_through_path")) {
+                "web_search", "grep_files", "load_skill_through_path")) {
             assertTrue(runtimeNames.contains(builtin),
                 "前置校验：SDK 内置工具 " + builtin + " 应在运行期 toolkit（SDK 升级漂移时同步更新本清单）");
         }
