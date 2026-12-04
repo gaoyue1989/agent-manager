@@ -198,6 +198,22 @@ func (f *FakeK8s) PodStatuses(ns, labelSelector string) ([]k8s.PodInfo, error) {
 	return out, nil
 }
 
+func (f *FakeK8s) ListPodsInNamespace(ns string) (map[string][]k8s.PodInfo, error) {
+	pods, err := f.cs.CoreV1().Pods(ns).List(context.TODO(), metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	grouped := make(map[string][]k8s.PodInfo)
+	for _, p := range pods.Items {
+		app := p.Labels[k8s.LabelKey]
+		if app == "" {
+			continue
+		}
+		grouped[app] = append(grouped[app], k8s.PodInfo{Name: p.Name, Phase: string(p.Status.Phase), Ready: p.Status.Phase == corev1.PodRunning})
+	}
+	return grouped, nil
+}
+
 // SetReady 将 Deployment 状态置为完整滚动更新完成。
 func (f *FakeK8s) SetReady(ns, name string, replicas int32) error {
 	d, err := f.cs.AppsV1().Deployments(ns).Get(context.TODO(), name, metav1.GetOptions{})

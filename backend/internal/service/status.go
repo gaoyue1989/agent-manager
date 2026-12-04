@@ -113,10 +113,13 @@ func (c *Core) List(status, keyword string, packageID uint, workspaceID int64) (
 	if err := q.Find(&rows).Error; err != nil {
 		return nil, err
 	}
+	var podsByApp map[string][]k8s.PodInfo
+	if len(rows) > 0 {
+		podsByApp, _ = c.K8s.ListPodsInNamespace(c.Cfg.Namespace)
+	}
 	out := make([]ListService, 0, len(rows))
 	for _, r := range rows {
-		pods, _ := c.K8s.PodStatuses(c.Cfg.Namespace, k8s.LabelKey+"="+r.K8sName)
-		out = append(out, ListService{ServiceEntity: r, Pods: pods, EnvSecretKeys: c.envSecretKeys(&r)})
+		out = append(out, ListService{ServiceEntity: r, Pods: podsByApp[r.K8sName], EnvSecretKeys: c.envSecretKeys(&r)})
 	}
 	return out, nil
 }
