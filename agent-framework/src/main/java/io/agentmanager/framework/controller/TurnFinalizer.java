@@ -88,7 +88,8 @@ public final class TurnFinalizer {
         }
         if (lease.tryMarkLostNotified()) {
             log.error("{} turn lease lost, stopping writer (sid={})", logTag, sessionId);
-            sink.next(interruptedSSE(sessionId, lease.lostReason()));
+            String reason = lease.lostReason();
+            sink.next(interruptedSSE(sessionId, reason != null ? reason : "lease_lost"));
             eventBus.abandonSession(sessionId);
             lease.release();
         }
