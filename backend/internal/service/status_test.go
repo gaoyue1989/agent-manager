@@ -82,6 +82,50 @@ func TestListBulkPodsSingleK8sCall(t *testing.T) {
 	}
 }
 
+func TestListPage(t *testing.T) {
+	core, fk, done := newTestCore(t)
+	defer done()
+
+	names := []string{"svc-a", "svc-b", "svc-c", "svc-d", "svc-e"}
+	suffixes := []string{"", "a", "b", "c", "d"}
+	for i, n := range names {
+		pkg := uploadTestPkg(t, core, suffixes[i])
+		svc, err := core.Publish(PublishRequest{PackageID: pkg.ID, Name: n})
+		if err != nil {
+			t.Fatalf("publish %s: %v", n, err)
+		}
+		fk.MarkPodRunning(core.Cfg.Namespace, svc.K8sName+"-pod-0", svc.K8sName)
+	}
+
+	fk.CS().ClearActions()
+	p1, err := core.ListPage("", "", 0, 0, 1, 2)
+	if err != nil {
+		t.Fatalf("ListPage p1: %v", err)
+	}
+	if p1.Total != 5 || p1.Page != 1 || p1.PageSize != 2 || len(p1.Items) != 2 {
+		t.Fatalf("unexpected p1: total=%d page=%d size=%d items=%d", p1.Total, p1.Page, p1.PageSize, len(p1.Items))
+	}
+	if p1.Items[0].DisplayName != "svc-e" || p1.Items[1].DisplayName != "svc-d" {
+		t.Fatalf("unexpected order: %s, %s", p1.Items[0].DisplayName, p1.Items[1].DisplayName)
+	}
+
+	p3, err := core.ListPage("", "", 0, 0, 3, 2)
+	if err != nil {
+		t.Fatalf("ListPage p3: %v", err)
+	}
+	if p3.Total != 5 || len(p3.Items) != 1 || p3.Items[0].DisplayName != "svc-a" {
+		t.Fatalf("unexpected p3: %+v", p3)
+	}
+
+	filtered, err := core.ListPage("", "svc-c", 0, 0, 0, 500)
+	if err != nil {
+		t.Fatalf("ListPage filtered: %v", err)
+	}
+	if filtered.Page != 1 || filtered.PageSize != maxListPageSize || filtered.Total != 1 || len(filtered.Items) != 1 {
+		t.Fatalf("unexpected filtered: total=%d page=%d size=%d items=%d", filtered.Total, filtered.Page, filtered.PageSize, len(filtered.Items))
+	}
+}
+
 // 纯中文 displayName 清洗后为空 → 回退通用名 oaf-svc，重名由 uniqName 加后缀解决。
 func TestListChineseNameFallback(t *testing.T) {
 	core, _, done := newTestCore(t)

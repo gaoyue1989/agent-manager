@@ -4,9 +4,16 @@ import (
 	"encoding/json"
 	"sort"
 
+	"gorm.io/gorm"
+
 	"agent-manager/backend/internal/k8s"
 	"agent-manager/backend/internal/service/platformconfig"
 	"agent-manager/backend/internal/store"
+)
+
+const (
+	defaultListPageSize = 20
+	maxListPageSize     = 100
 )
 
 // Get 单条记录。
@@ -77,6 +84,13 @@ type ListService struct {
 	EnvSecretKeys []EnvSecretKeyView `json:"envSecretKeys"`
 }
 
+type ListServicesPage struct {
+	Items    []ListService `json:"items"`
+	Total    int64         `json:"total"`
+	Page     int           `json:"page"`
+	PageSize int           `json:"pageSize"`
+}
+
 // PreviewK8sName preview-name 轻端点：按 agentKey 同源派生 K8s 名并检测冲突（不落库）。
 func (c *Core) PreviewK8sName(name string) (string, bool) {
 	if name == "" {
@@ -90,10 +104,8 @@ func (c *Core) PreviewK8sName(name string) (string, bool) {
 	return base, cnt > 0
 }
 
-// List 列表（可按状态/关键字/包/工作空间过滤），合并实时 Pod 状态。
-// workspaceID 0=不过滤（存量语义）；>0=仅该空间；-1=仅未归属（运维「查看待纳管」）。
-func (c *Core) List(status, keyword string, packageID uint, workspaceID int64) ([]ListService, error) {
-	q := c.DB.Model(&store.ServiceEntity{}).Order("id DESC")
+func (c *Core) listServicesQuery(status, keyword string, packageID uint, workspaceID int64) *gorm.DB {
+	q := c.DB.Model(&store.ServiceEntity{})
 	if status != "" {
 		q = q.Where("status = ?", status)
 	}
@@ -109,10 +121,10 @@ func (c *Core) List(status, keyword string, packageID uint, workspaceID int64) (
 	case workspaceID < 0:
 		q = q.Where("workspace_id = 0")
 	}
-	var rows []store.ServiceEntity
-	if err := q.Find(&rows).Error; err != nil {
-		return nil, err
-	}
+	return q
+}
+
+func (c *Core) hydrateListServices(rows []store.ServiceEntity) []ListService {
 	var podsByApp map[string][]k8s.PodInfo
 	if len(rows) > 0 {
 		podsByApp, _ = c.K8s.ListPodsInNamespace(c.Cfg.Namespace)
@@ -121,7 +133,45 @@ func (c *Core) List(status, keyword string, packageID uint, workspaceID int64) (
 	for _, r := range rows {
 		out = append(out, ListService{ServiceEntity: r, Pods: podsByApp[r.K8sName], EnvSecretKeys: c.envSecretKeys(&r)})
 	}
-	return out, nil
+	return out
+}
+
+// List 列表（可按状态/关键字/包/工作空间过滤），合并实时 Pod 状态。
+// workspaceID 0=不过滤（存量语义）；>0=仅该空间；-1=仅未归属（运维「查看待纳管」）。
+func (c *Core) List(status, keyword string, packageID uint, workspaceID int64) ([]ListService, error) {
+	var rows []store.ServiceEntity
+	if err := c.listServicesQuery(status, keyword, packageID, workspaceID).Order("id DESC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return c.hydrateListServices(rows), nil
+}
+
+func (c *Core) ListPage(status, keyword string, packageID uint, workspaceID int64, page, pageSize int) (*ListServicesPage, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = defaultListPageSize
+	} else if pageSize > maxListPageSize {
+		pageSize = maxListPageSize
+	}
+	q := c.listServicesQuery(status, keyword, packageID, workspaceID)
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, err
+	}
+	var rows []store.ServiceEntity
+	if total > 0 {
+		if err := q.Order("id DESC").Limit(pageSize).Offset((page - 1) * pageSize).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+	}
+	return &ListServicesPage{
+		Items:    c.hydrateListServices(rows),
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+	}, nil
 }
 
 // Detail 详情：基础信息 + Pod 状态 + 最近事件。
