@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"encoding/json"
 	"sort"
 
@@ -110,7 +111,8 @@ func (c *Core) listServicesQuery(status, keyword string, packageID uint, workspa
 		q = q.Where("status = ?", status)
 	}
 	if keyword != "" {
-		q = q.Where("display_name LIKE ? OR k8s_name LIKE ?", "%"+keyword+"%", "%"+keyword+"%")
+		pat := "%" + escapeLike(keyword) + "%"
+		q = q.Where("display_name LIKE ? ESCAPE '!' OR k8s_name LIKE ? ESCAPE '!'", pat, pat)
 	}
 	if packageID > 0 {
 		q = q.Where("package_id = ?", packageID)
@@ -161,7 +163,7 @@ func (c *Core) ListPage(status, keyword string, packageID uint, workspaceID int6
 		return nil, err
 	}
 	var rows []store.ServiceEntity
-	if total > 0 {
+	if total > 0 && int64(page-1) <= (total-1)/int64(pageSize) {
 		if err := q.Order("id DESC").Limit(pageSize).Offset((page - 1) * pageSize).Find(&rows).Error; err != nil {
 			return nil, err
 		}
@@ -200,4 +202,8 @@ func (c *Core) Events(id uint) ([]store.ServiceEvent, error) {
 	var events []store.ServiceEvent
 	err := c.DB.Where("service_id = ?", id).Order("created_at DESC").Limit(50).Find(&events).Error
 	return events, err
+}
+
+func escapeLike(s string) string {
+	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s)
 }

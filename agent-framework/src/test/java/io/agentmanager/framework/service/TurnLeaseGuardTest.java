@@ -364,4 +364,27 @@ class TurnLeaseGuardTest {
         }
     }
 
+
+    @Test
+    void beginReleaseBlocksMaxLifetimeForceReleaseUntilNormalReleaseRuns() {
+        when(store.renewInterval()).thenReturn(Duration.ofMillis(10));
+        when(store.ttl()).thenReturn(Duration.ofSeconds(10));
+        var cbCount = new java.util.concurrent.atomic.AtomicInteger();
+
+        var guard = new TurnLeaseGuard(store, "sid-begin", "tok-begin", 0L);
+        guard.setOnForceRelease(cbCount::incrementAndGet);
+        boolean claimed = guard.beginRelease();
+        if (claimed) {
+            sleep(60);
+            assertEquals(0, cbCount.get());
+            verify(store, times(0)).release("sid-begin", "tok-begin");
+            guard.release();
+            verify(store, times(1)).release("sid-begin", "tok-begin");
+        } else {
+            assertTrue(awaitTrue(() -> cbCount.get() == 1, 1_000));
+            guard.release();
+            verify(store, times(1)).release("sid-begin", "tok-begin");
+        }
+    }
+
 }

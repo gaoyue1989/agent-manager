@@ -2,6 +2,22 @@
 import { useRef, useState } from "react";
 import type { PackageRec } from "@/lib/api";
 
+function parseWarningsJson(raw?: string): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "null" || trimmed === "[]") return "";
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      const items = parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+      return items.join("；");
+    }
+    return "";
+  } catch {
+    return trimmed;
+  }
+}
+
 interface PackageUploadButtonProps {
   uploadFn: (file: File) => Promise<PackageRec>;
   onUploaded: (pkg: PackageRec, warning: string) => void | Promise<void>;
@@ -26,8 +42,7 @@ export default function PackageUploadButton({
     setUploading(true);
     try {
       const rec = await uploadFn(file);
-      const rawWarnings = (rec as PackageRec & { warningsJson?: string }).warningsJson;
-      const warning = rawWarnings && rawWarnings !== "[]" ? rawWarnings : "";
+      const warning = parseWarningsJson(rec.warningsJson);
       await onUploaded(rec, warning);
     } catch (e: any) {
       onError?.(e instanceof Error ? e : new Error(String(e?.message || e)));

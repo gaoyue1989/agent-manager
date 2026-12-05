@@ -1443,6 +1443,24 @@ class UserSkillServiceTest {
         assertEquals("skill_name_unsafe", badReport.errors().get(0).code());
     }
 
+    @Test
+    void extractSkillNameMatchesSdkOnWhitespaceNumericAndBom() throws Exception {
+        String paddedName = "---\nname: \" valid-skill\\n\"\ndescription: ok\n---\n# Body";
+        assertEquals(" valid-skill\n", SkillZipSupport.extractSkillNameFromContent(paddedName));
+        var badWs = service().validateSkillZip(USER, bais(zipText("s/SKILL.md", paddedName)), "s.zip");
+        assertFalse(badWs.valid());
+        assertEquals("skill_name_unsafe", badWs.errors().get(0).code());
+
+        String numName = "---\nname: 12345\ndescription: ok\n---\n# Body";
+        assertNull(SkillZipSupport.extractSkillNameFromContent(numName));
+
+        byte[] bomBytes = "\uFEFF---\nname: bom-skill\ndescription: ok\n---\n# Body"
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String decoded = SkillZipSupport.decodeText(bomBytes);
+        assertFalse(decoded.startsWith("\uFEFF"));
+        assertEquals("bom-skill", SkillZipSupport.extractSkillNameFromContent(decoded));
+    }
+
     /** KV 后端整体不可用（DB 宕机）：读/写/搜/删一律抛异常，用于验证失败必须显式上报 */
     private static final class UnavailableBaseStore
             implements io.agentscope.harness.agent.filesystem.remote.store.BaseStore {

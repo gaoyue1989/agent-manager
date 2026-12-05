@@ -30,7 +30,7 @@ async function upload<T = any>(path: string, file: File): Promise<T> {
   return body?.data as T;
 }
 
-export interface PackageRec { id: number; name: string; slug: string; version: string; description: string; refCount: number; fileCount: number; totalSize?: number; sourcePackageId?: number; checksum?: string; workspaceId?: number; isTemplate?: boolean; createdAt: string; }
+export interface PackageRec { id: number; name: string; slug: string; version: string; description: string; refCount: number; fileCount: number; totalSize?: number; sourcePackageId?: number; checksum?: string; workspaceId?: number; isTemplate?: boolean; warningsJson?: string; createdAt: string; }
 export interface PackageDetail { package: PackageRec; tree: any[]; agentsMd: string; }
 export interface FileEntry { name: string; path: string; isDir: boolean; size?: number; readOnly?: boolean; children?: FileEntry[]; }
 export interface PackageFileContent { path: string; size: number; binary: boolean; content?: string; }
@@ -306,7 +306,17 @@ export const api = {
     request<PackageRec[]>(`/packages?keyword=${encodeURIComponent(keyword)}&slug=${encodeURIComponent(slug)}`),
   getPackage: (id: number) => request<PackageDetail>(`/packages/${id}`),
   deletePackage: (id: number) => request(`/packages/${id}`, { method: "DELETE" }),
-  uploadPackage: (file: File) => upload<PackageRec>(`/packages`, file),
+  uploadPackage: (file: File, workspaceId?: number) => {
+    if (!workspaceId || workspaceId <= 0) return upload<PackageRec>(`/packages`, file);
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("workspaceId", String(workspaceId));
+    return fetch(`${BASE}/packages`, { method: "POST", body: fd }).then(async (res) => {
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.message || `HTTP ${res.status}`);
+      return body?.data as PackageRec;
+    });
+  },
   getPackageFile: (id: number, path: string) =>
     request<PackageFileContent>(`/packages/${id}/files?path=${encodeURIComponent(path)}`),
   downloadPackageFile: (id: number, path: string) =>

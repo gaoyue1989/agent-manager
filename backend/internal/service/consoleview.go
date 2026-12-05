@@ -108,7 +108,8 @@ func (c *Core) ConsoleAgents(workspaceID uint, status, keyword string) ([]AgentL
 		q = q.Where("status = ?", status)
 	}
 	if keyword != "" {
-		q = q.Where("display_name LIKE ? OR k8s_name LIKE ?", "%"+keyword+"%", "%"+keyword+"%")
+		pat := "%" + escapeLike(keyword) + "%"
+		q = q.Where("display_name LIKE ? ESCAPE '!' OR k8s_name LIKE ? ESCAPE '!'", pat, pat)
 	}
 	var rows []store.ServiceEntity
 	if err := q.Order("id DESC").Find(&rows).Error; err != nil {
@@ -414,7 +415,8 @@ type SandboxItem struct {
 func (c *Core) ConsoleSandbox(workspaceID uint, keyword string) ([]SandboxItem, error) {
 	q := c.DB.Model(&store.ServiceEntity{}).Where("workspace_id = ?", workspaceID)
 	if keyword != "" {
-		q = q.Where("display_name LIKE ? OR k8s_name LIKE ?", "%"+keyword+"%", "%"+keyword+"%")
+		pat := "%" + escapeLike(keyword) + "%"
+		q = q.Where("display_name LIKE ? ESCAPE '!' OR k8s_name LIKE ? ESCAPE '!'", pat, pat)
 	}
 	var rows []store.ServiceEntity
 	if err := q.Order("id DESC").Find(&rows).Error; err != nil {

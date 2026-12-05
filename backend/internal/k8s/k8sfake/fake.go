@@ -193,13 +193,42 @@ func (f *FakeK8s) PodStatuses(ns, labelSelector string) ([]k8s.PodInfo, error) {
 	}
 	var out []k8s.PodInfo
 	for _, p := range pods.Items {
-		out = append(out, k8s.PodInfo{Name: p.Name, Phase: string(p.Status.Phase), Ready: p.Status.Phase == corev1.PodRunning})
+		out = append(out, fakePodToInfo(p))
 	}
 	return out, nil
 }
 
+func fakePodToInfo(p corev1.Pod) k8s.PodInfo {
+	info := k8s.PodInfo{Name: p.Name, Phase: string(p.Status.Phase)}
+	if len(p.Status.ContainerStatuses) > 0 {
+		allReady := true
+		for _, cs := range p.Status.ContainerStatuses {
+			info.Restarts += cs.RestartCount
+			if !cs.Ready {
+				allReady = false
+			}
+		}
+		for _, cond := range p.Status.Conditions {
+			if cond.Type == corev1.PodReady {
+				info.Ready = cond.Status == corev1.ConditionTrue
+				return info
+			}
+		}
+		info.Ready = allReady
+		return info
+	}
+	for _, cond := range p.Status.Conditions {
+		if cond.Type == corev1.PodReady {
+			info.Ready = cond.Status == corev1.ConditionTrue
+			return info
+		}
+	}
+	info.Ready = p.Status.Phase == corev1.PodRunning
+	return info
+}
+
 func (f *FakeK8s) ListPodsInNamespace(ns string) (map[string][]k8s.PodInfo, error) {
-	pods, err := f.cs.CoreV1().Pods(ns).List(context.TODO(), metav1.ListOptions{})
+	pods, err := f.cs.CoreV1().Pods(ns).List(context.TODO(), metav1.ListOptions{LabelSelector: k8s.LabelKey})
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +238,7 @@ func (f *FakeK8s) ListPodsInNamespace(ns string) (map[string][]k8s.PodInfo, erro
 		if app == "" {
 			continue
 		}
-		grouped[app] = append(grouped[app], k8s.PodInfo{Name: p.Name, Phase: string(p.Status.Phase), Ready: p.Status.Phase == corev1.PodRunning})
+		grouped[app] = append(grouped[app], fakePodToInfo(p))
 	}
 	return grouped, nil
 }

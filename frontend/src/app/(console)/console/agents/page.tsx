@@ -1,7 +1,7 @@
 "use client";
 // 用户侧 · Agent 列表（demo c/agents）：统计卡 + 状态/关键字筛选 + 卡片网格。
 import { formatMonthDay } from "@/lib/time";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api, type AgentListItem } from "@/lib/api";
 import { useConsoleWs, useConsoleWsRole } from "@/lib/useMe";
@@ -25,6 +25,7 @@ export default function AgentsPage() {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -34,10 +35,25 @@ export default function AgentsPage() {
     return () => clearTimeout(timer);
   }, [keywordInput]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [ws]);
+
   const load = useCallback(async () => {
-    try { setList(await api.console.agents(ws, status, keyword)); setMsg(""); }
-    catch (e: any) { setMsg(`加载失败: ${e.message}`); }
-    finally { setLoading(false); }
+    const reqId = ++reqIdRef.current;
+    try {
+      const items = await api.console.agents(ws, status, keyword);
+      if (reqId !== reqIdRef.current) return;
+      setList(items);
+      setMsg("");
+    } catch (e: any) {
+      if (reqId !== reqIdRef.current) return;
+      setMsg(`加载失败: ${e.message}`);
+    } finally {
+      if (reqId === reqIdRef.current) {
+        setLoading(false);
+      }
+    }
   }, [ws, status, keyword]);
   useEffect(() => { if (ws) load(); }, [ws, load]);
 
@@ -121,14 +137,14 @@ export default function AgentsPage() {
               <div className="flex items-center gap-2">
                 <button
                   disabled={safePage <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  onClick={() => setPage(Math.max(1, safePage - 1))}
                   className="rounded border border-gray-300 px-2 py-1 disabled:opacity-40 hover:bg-gray-100"
                 >
                   上一页
                 </button>
                 <button
                   disabled={safePage >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  onClick={() => setPage(Math.min(totalPages, safePage + 1))}
                   className="rounded border border-gray-300 px-2 py-1 disabled:opacity-40 hover:bg-gray-100"
                 >
                   下一页

@@ -349,6 +349,7 @@ func (s *PackageService) commitVersionTx(base *store.OafPackage, files map[strin
 			ManifestJSON: string(manifest), WarningsJSON: string(warnJSON),
 			Checksum:  zi.Checksum,
 			FileCount: zi.FileCount, TotalSize: zi.TotalSize,
+			WorkspaceID:     base.WorkspaceID,
 			SourcePackageID: base.ID,
 		}
 		if err := tx.Create(rec).Error; err != nil {

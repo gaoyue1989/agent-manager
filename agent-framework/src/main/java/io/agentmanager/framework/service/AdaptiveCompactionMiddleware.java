@@ -227,8 +227,8 @@ public class AdaptiveCompactionMiddleware implements MiddlewareBase {
             .flushBeforeCompact(this.flushBeforeCompact && flushReady)
             .offloadBeforeCompact(this.offloadBeforeCompact && flushReady)
             .summaryPrompt(summaryPrompt)
-            .truncateArgs(truncateArgsConfig)
-            .prune(pruneConfig)
+            .truncateArgs(null)
+            .prune(null)
             .build();
 
         List<Msg> afterTruncate = CompactionL2Bridge.truncateArgs(

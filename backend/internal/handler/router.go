@@ -62,7 +62,11 @@ func Register(r *gin.Engine, core *service.Core, images []struct{ Image, Label s
 				return
 			}
 			defer f.Close()
-			rec, err := core.Packages.Upload(fh.Filename, f)
+			var wsID uint64
+			if rawWS := c.PostForm("workspaceId"); rawWS != "" {
+				wsID, _ = strconv.ParseUint(rawWS, 10, 64)
+			}
+			rec, err := core.Packages.UploadInWorkspace(fh.Filename, f, uint(wsID))
 			if err != nil {
 				mapError(c, err)
 				return
@@ -213,9 +217,26 @@ func Register(r *gin.Engine, core *service.Core, images []struct{ Image, Label s
 		sv.GET("", func(c *gin.Context) {
 			pid, _ := strconv.ParseUint(c.Query("packageId"), 10, 64)
 			wid, _ := strconv.ParseInt(c.Query("workspaceId"), 10, 64)
-			page, _ := strconv.Atoi(c.Query("page"))
-			pageSize, _ := strconv.Atoi(c.Query("pageSize"))
-			if page > 0 || pageSize > 0 {
+			pageRaw, hasPage := c.GetQuery("page")
+			sizeRaw, hasSize := c.GetQuery("pageSize")
+			if hasPage || hasSize {
+				var page, pageSize int
+				if hasPage && pageRaw != "" {
+					p, err := strconv.Atoi(pageRaw)
+					if err != nil {
+						Fail(c, http.StatusBadRequest, "invalid page parameter")
+						return
+					}
+					page = p
+				}
+				if hasSize && sizeRaw != "" {
+					ps, err := strconv.Atoi(sizeRaw)
+					if err != nil {
+						Fail(c, http.StatusBadRequest, "invalid pageSize parameter")
+						return
+					}
+					pageSize = ps
+				}
 				result, err := core.ListPage(c.Query("status"), c.Query("keyword"), uint(pid), wid, page, pageSize)
 				if err != nil {
 					mapError(c, err)

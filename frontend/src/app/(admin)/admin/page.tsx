@@ -1,6 +1,6 @@
 "use client";
 // 服务列表页：状态/Endpoint/A2A 注册信息 + 行操作
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api, type WorkspaceAdminView } from "@/lib/api";
 import { STATUS_STYLE } from "@/lib/status";
@@ -22,6 +22,7 @@ export default function ServicesPage() {
   const [workspaces, setWorkspaces] = useState<WorkspaceAdminView[]>([]);
   const [wsFilter, setWsFilter] = useState(0);
   const [bindTo, setBindTo] = useState(0);
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
     api.admin.listWorkspaces().then(setWorkspaces).catch(() => {});
@@ -36,6 +37,7 @@ export default function ServicesPage() {
   }, [keywordInput]);
 
   const load = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
     try {
       const res = await api.listServicesPage({
         status: statusFilter,
@@ -44,13 +46,24 @@ export default function ServicesPage() {
         page,
         pageSize,
       });
+      if (reqId !== reqIdRef.current) return;
+      const nextTotal = res.total || 0;
+      const maxPage = Math.max(1, Math.ceil(nextTotal / pageSize));
+      if (nextTotal > 0 && page > maxPage) {
+        setTotal(nextTotal);
+        setPage(maxPage);
+        return;
+      }
       setServices(res.items || []);
-      setTotal(res.total || 0);
+      setTotal(nextTotal);
       setMsg("");
     } catch (e: any) {
+      if (reqId !== reqIdRef.current) return;
       setMsg(`加载失败: ${e.message}`);
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [statusFilter, keyword, wsFilter, page, pageSize]);
 
@@ -162,7 +175,7 @@ export default function ServicesPage() {
       </div>
       {loading ? (
         <p className="text-gray-500">加载中…</p>
-      ) : services.length === 0 ? (
+      ) : services.length === 0 && total === 0 ? (
         <p className="text-gray-500" data-testid="empty-hint">
           {keyword || statusFilter || wsFilter !== 0
             ? "未找到匹配的服务，请调整搜索或筛选条件。"
