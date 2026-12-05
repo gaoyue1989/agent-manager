@@ -152,8 +152,8 @@ func (c *Core) skillRefAgents(workspaceID uint, skillNames ...string) map[string
 func (c *Core) ListSkills(workspaceID uint, keyword string) ([]SkillView, error) {
 	q := c.DB.Model(&store.Skill{}).Where("workspace_id = ?", workspaceID)
 	if keyword != "" {
-		kw := "%" + keyword + "%"
-		q = q.Where("name LIKE ? OR display_name LIKE ? OR description LIKE ? OR tags_json LIKE ?",
+		kw := "%" + escapeLike(keyword) + "%"
+		q = q.Where("name LIKE ? ESCAPE '!' OR display_name LIKE ? ESCAPE '!' OR description LIKE ? ESCAPE '!' OR tags_json LIKE ? ESCAPE '!'",
 			kw, kw, kw, kw)
 	}
 	var rows []store.Skill
@@ -1058,8 +1058,8 @@ func (c *Core) ListMarketItems(workspaceID uint, sourceKey, keyword string) ([]M
 		q = q.Where("source_id = ?", src.ID)
 	}
 	if keyword != "" {
-		kw := "%" + keyword + "%"
-		q = q.Where("key LIKE ? OR display_name LIKE ? OR description LIKE ?", kw, kw, kw)
+		kw := "%" + escapeLike(keyword) + "%"
+		q = q.Where("`key` LIKE ? ESCAPE '!' OR display_name LIKE ? ESCAPE '!' OR description LIKE ? ESCAPE '!'", kw, kw, kw)
 	}
 	var items []store.SkillMarketItem
 	if err := q.Order("downloads DESC, id ASC").Find(&items).Error; err != nil {

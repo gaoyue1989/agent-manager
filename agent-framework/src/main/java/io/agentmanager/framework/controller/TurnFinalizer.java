@@ -46,10 +46,16 @@ public final class TurnFinalizer {
     public static boolean endTurn(SessionEventBus eventBus, TurnLeaseGuard lease,
                                   String sessionId, AtomicBoolean turnEnded,
                                   Runnable postCloseCleanup) {
-        if (!turnEnded.compareAndSet(false, true)) {
+        boolean claimedRelease = lease.beginRelease();
+        if (!claimedRelease && lease.isForceReleasingByOtherThread()) {
             return false;
         }
-        lease.beginRelease();
+        if (!turnEnded.compareAndSet(false, true)) {
+            if (claimedRelease) {
+                lease.release();
+            }
+            return false;
+        }
         try {
             boolean lost = lease.isLost();
             if (lost) {
@@ -78,7 +84,10 @@ public final class TurnFinalizer {
      * {@code released} 参与判断，时间判据会被短路成 false，丢锁的 turn 就误走刷缓冲了。
      */
     public static void endTurn(SessionEventBus eventBus, TurnLeaseGuard lease, String sessionId) {
-        lease.beginRelease();
+        boolean claimedRelease = lease.beginRelease();
+        if (!claimedRelease && lease.isForceReleasingByOtherThread()) {
+            return;
+        }
         try {
             boolean lost = lease.isLost();
             if (lost) {

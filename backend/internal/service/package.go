@@ -293,7 +293,8 @@ func (s *PackageService) SetWorkspace(id, workspaceID uint) error {
 func (s *PackageService) List(keyword, slug string) ([]store.OafPackage, error) {
 	q := s.DB.Model(&store.OafPackage{}).Order("id DESC")
 	if keyword != "" {
-		q = q.Where("name LIKE ? OR slug LIKE ?", "%"+keyword+"%", "%"+keyword+"%")
+		pat := "%" + escapeLike(keyword) + "%"
+		q = q.Where("name LIKE ? ESCAPE '!' OR slug LIKE ? ESCAPE '!'", pat, pat)
 	}
 	if slug != "" {
 		q = q.Where("slug = ?", slug)

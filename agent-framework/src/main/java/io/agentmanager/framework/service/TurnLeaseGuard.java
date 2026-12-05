@@ -76,6 +76,7 @@ public final class TurnLeaseGuard implements TurnLease {
 
     private final long maxLifetimeNanos;
     private volatile Runnable onForceRelease;
+    private volatile Thread forceReleasingThread;
 
     /** 丢锁终态帧的一次性闸门（见 {@link #tryMarkLostNotified()}） */
     private final AtomicBoolean lostNotified = new AtomicBoolean(false);
@@ -131,6 +132,12 @@ public final class TurnLeaseGuard implements TurnLease {
         return lifecycleState.get() == LifecycleState.FORCE_RELEASING;
     }
 
+    public boolean isForceReleasingByOtherThread() {
+        return onForceRelease != null
+            && lifecycleState.get() == LifecycleState.FORCE_RELEASING
+            && forceReleasingThread != Thread.currentThread();
+    }
+
     public String lostReason() {
         return lifecycleState.get() == LifecycleState.FORCE_RELEASING
             ? "max_lifetime_exceeded"
@@ -147,6 +154,10 @@ public final class TurnLeaseGuard implements TurnLease {
     }
 
     public boolean beginRelease() {
+        if (System.nanoTime() - lastHeldNanos > lostAfterNanos) {
+            markLost("lease expired before beginRelease");
+            return false;
+        }
         if (lifecycleState.compareAndSet(LifecycleState.ACTIVE, LifecycleState.RELEASING)) {
             renewer.shutdown();
             return true;
@@ -184,6 +195,7 @@ public final class TurnLeaseGuard implements TurnLease {
         }
         if (System.nanoTime() - bornNanos > maxLifetimeNanos) {
             if (lifecycleState.compareAndSet(LifecycleState.ACTIVE, LifecycleState.FORCE_RELEASING)) {
+                forceReleasingThread = Thread.currentThread();
                 log.error("Turn lease guard exceeded max lifetime ({}min), force releasing (sid={}) —— "
                     + "turn 可能卡死（客户端断连后无终态），本兜底防续租线程泄漏",
                     maxLifetimeNanos / 60_000_000_000L, sessionId);
@@ -198,6 +210,7 @@ public final class TurnLeaseGuard implements TurnLease {
                         }
                     }
                 } finally {
+                    forceReleasingThread = null;
                     try {
                         store.release(sessionId, token);
                     } catch (Exception e) {
@@ -221,7 +234,8 @@ public final class TurnLeaseGuard implements TurnLease {
     }
 
     private void markLost(String reason) {
-        if (lifecycleState.compareAndSet(LifecycleState.ACTIVE, LifecycleState.LOST_BY_TAKEOVER)) {
+        if (lifecycleState.compareAndSet(LifecycleState.ACTIVE, LifecycleState.LOST_BY_TAKEOVER)
+                || lifecycleState.compareAndSet(LifecycleState.RELEASING, LifecycleState.LOST_BY_TAKEOVER)) {
             log.error("Turn lease LOST (sid={}): {} —— 执行副本必须立即停止写入该 session 的事件",
                 sessionId, reason);
         }

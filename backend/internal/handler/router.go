@@ -64,7 +64,12 @@ func Register(r *gin.Engine, core *service.Core, images []struct{ Image, Label s
 			defer f.Close()
 			var wsID uint64
 			if rawWS := c.PostForm("workspaceId"); rawWS != "" {
-				wsID, _ = strconv.ParseUint(rawWS, 10, 64)
+				parsed, err := strconv.ParseUint(rawWS, 10, 64)
+				if err != nil {
+					Fail(c, http.StatusBadRequest, "invalid workspaceId parameter")
+					return
+				}
+				wsID = parsed
 			}
 			rec, err := core.Packages.UploadInWorkspace(fh.Filename, f, uint(wsID))
 			if err != nil {
