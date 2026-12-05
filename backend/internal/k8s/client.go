@@ -216,12 +216,20 @@ func (c *RealClient) GetDeployment(ns, name string) (*appsv1.Deployment, error) 
 
 func podToInfo(p corev1.Pod) PodInfo {
 	info := PodInfo{Name: p.Name, Phase: string(p.Status.Phase)}
+	allReady := len(p.Status.ContainerStatuses) > 0
 	for _, cs := range p.Status.ContainerStatuses {
 		info.Restarts += cs.RestartCount
-		if cs.Ready {
-			info.Ready = true
+		if !cs.Ready {
+			allReady = false
 		}
 	}
+	for _, cond := range p.Status.Conditions {
+		if cond.Type == corev1.PodReady {
+			info.Ready = cond.Status == corev1.ConditionTrue
+			return info
+		}
+	}
+	info.Ready = allReady
 	return info
 }
 
@@ -242,7 +250,7 @@ func (c *RealClient) PodStatuses(ns, labelSelector string) ([]PodInfo, error) {
 func (c *RealClient) ListPodsInNamespace(ns string) (map[string][]PodInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), podListTimeout)
 	defer cancel()
-	pods, err := c.cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+	pods, err := c.cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: LabelKey, ResourceVersion: "0"})
 	if err != nil {
 		return nil, err
 	}

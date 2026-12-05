@@ -734,19 +734,18 @@ public class ConfirmController {
     private void endTurnAndLifecycle(SessionEventBus eventBus, TurnLeaseGuard lease,
                                      String sessionId, String replyId,
                                      java.util.concurrent.atomic.AtomicBoolean turnEnded) {
-        if (!TurnFinalizer.endTurn(eventBus, lease, sessionId, turnEnded)) {
-            return;
-        }
-        if (turnStopWatcher != null) {
-            turnStopWatcher.unregister(sessionId, replyId);
-        }
-        clearTurnIntent(sessionId, replyId);
-        if (sandboxLifecycle != null) {
-            sandboxLifecycle.onTurnEnd(sessionId);
-        }
-        if (sandboxOutputAutoPresenter != null && runtimeService.findPendingConfirm(sessionId) == null) {
-            sandboxOutputAutoPresenter.clearTurn(sessionId);
-        }
+        TurnFinalizer.endTurn(eventBus, lease, sessionId, turnEnded, () -> {
+            if (turnStopWatcher != null) {
+                turnStopWatcher.unregister(sessionId, replyId);
+            }
+            clearTurnIntent(sessionId, replyId);
+            if (sandboxLifecycle != null) {
+                sandboxLifecycle.onTurnEnd(sessionId);
+            }
+            if (sandboxOutputAutoPresenter != null && runtimeService.findPendingConfirm(sessionId) == null) {
+                sandboxOutputAutoPresenter.clearTurn(sessionId);
+            }
+        });
     }
 
     /** 清理本轮意图行（replyId 栅栏；store 不可用时 no-op，TTL 兜底）。 */

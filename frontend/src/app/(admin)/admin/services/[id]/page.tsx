@@ -40,6 +40,7 @@ export default function ServiceDetailPage() {
   const [versions, setVersions] = useState<PackageRec[]>([]);
   const [versionsLoaded, setVersionsLoaded] = useState(false);
   const [selectedPkgId, setSelectedPkgId] = useState<number>(0);
+  const [upgrading, setUpgrading] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -65,11 +66,16 @@ export default function ServiceDetailPage() {
           api.listPackages("", pd.package.slug).then((vs) => { setVersions(vs); setVersionsLoaded(true); })
             .catch(() => setVersionsLoaded(true));
         }).catch(() => {});
+      } else if (pkg && d.packageId !== pkg.id) {
+        api.getPackage(d.packageId).then((pd) => {
+          setPkg(pd.package);
+          setSelectedPkgId(d.packageId);
+        }).catch(() => {});
       }
     } catch (e: any) {
       setMsg(`加载失败: ${e.message}`);
     }
-  }, [id, envDirty, secretDirty, versionsLoaded]);
+  }, [id, envDirty, secretDirty, versionsLoaded, pkg]);
 
   // 轮询依赖 load 本体（其 useCallback 闭包携带 envDirty/secretDirty 最新值）：
   // 若只依赖 [id]，setInterval 会永远持有挂载时的旧闭包（dirty 恒为 false），
@@ -81,13 +87,15 @@ export default function ServiceDetailPage() {
     return () => clearInterval(t);
   }, [load, deleting]);
 
-  const act = async (fn: () => Promise<unknown>, okMsg: string) => {
+  const act = async (fn: () => Promise<unknown>, okMsg: string): Promise<boolean> => {
     try {
       await fn();
       setMsg(okMsg);
       await load();
+      return true;
     } catch (e: any) {
       setMsg(`操作失败: ${e.message}`);
+      return false;
     }
   };
 
@@ -138,18 +146,31 @@ const saveEnv = async () => {
   };
 
   const upgradePackage = async (target: PackageRec) => {
-    if (!svc) return;
+    if (!svc || upgrading) return;
     if (target.id === svc.packageId) return;
     if (!confirm(`将配置包从 ${pkg?.slug}@${pkg?.version} 切换到 ${target.slug}@${target.version}？将触发滚动重启并重新注册。`)) return;
-    await act(() => api.republish(id, { packageId: target.id }), "配置包切换中，滚动重启完成后回到 running");
-    setPkg(target);
-    setSelectedPkgId(target.id);
+    setUpgrading(true);
+    try {
+      const ok = await act(() => api.republish(id, { packageId: target.id }), "配置包切换中，滚动重启完成后回到 running");
+      if (ok) {
+        setPkg(target);
+        setSelectedPkgId(target.id);
+      }
+    } finally {
+      setUpgrading(false);
+    }
   };
 
   const handleUploadedPkg = async (rec: PackageRec, warning: string) => {
     if (pkg) {
-      const vs = await api.listPackages("", pkg.slug).catch(() => versions);
-      setVersions(vs);
+      const fallback = rec.slug === pkg.slug
+        ? [rec, ...versions.filter((v) => v.id !== rec.id)]
+        : versions;
+      const vs = await api.listPackages("", pkg.slug).catch(() => fallback);
+      const merged = rec.slug === pkg.slug && !vs.some((v) => v.id === rec.id)
+        ? [rec, ...vs]
+        : vs;
+      setVersions(merged);
       if (rec.slug === pkg.slug) {
         setSelectedPkgId(rec.id);
         setMsg(
@@ -216,7 +237,7 @@ const saveEnv = async () => {
                 ))}
               </select>
               <PackageUploadButton
-                uploadFn={api.uploadPackage}
+                uploadFn={(file) => api.uploadPackage(file, svc.workspaceId && svc.workspaceId > 0 ? svc.workspaceId : undefined)}
                 label="上传新包"
                 testId="svc-upload-pkg-btn"
                 className="text-xs px-2 py-1 border border-blue-600 text-blue-600 rounded hover:bg-blue-50 disabled:opacity-50"
@@ -233,14 +254,14 @@ const saveEnv = async () => {
               <button
                 type="button"
                 data-testid="upgrade-pkg-btn"
-                disabled={!selectedPkgId || selectedPkgId === svc.packageId}
+                disabled={upgrading || !selectedPkgId || selectedPkgId === svc.packageId}
                 onClick={() => {
                   const v = versions.find((x) => x.id === selectedPkgId);
                   if (v) upgradePackage(v);
                 }}
                 className="text-xs px-2.5 py-1 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-40"
               >
-                切换并重启
+                {upgrading ? "切换中…" : "切换并重启"}
               </button>
             </>
           ) : (

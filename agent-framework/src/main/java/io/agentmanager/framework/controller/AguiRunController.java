@@ -1006,24 +1006,23 @@ public class AguiRunController {
 
     private void endTurnAndCleanup(TurnLeaseGuard lease, String sessionId, String replyId,
                                    AtomicBoolean turnEnded, java.util.Set<String> turnBucketKeys) {
-        if (!TurnFinalizer.endTurn(eventBus, lease, sessionId, turnEnded)) {
-            return;
-        }
-        if (turnStopWatcher != null) {
-            turnStopWatcher.unregister(sessionId, replyId);
-        }
-        clearTurnIntent(sessionId, replyId);
-        if (sandboxLifecycle != null) {
-            sandboxLifecycle.onTurnEnd(sessionId);
-        }
-        if (sandboxOutputAutoPresenter != null && runtimeService.findPendingConfirm(sessionId) == null) {
-            sandboxOutputAutoPresenter.clearTurn(sessionId);
-        }
-        for (String toolCallId : turnBucketKeys) {
-            toolCallNames.remove(toolCallId);
-            presentFileBuffers.remove(toolCallId);
-            writeFileInputBuffers.remove(toolCallId);
-        }
+        TurnFinalizer.endTurn(eventBus, lease, sessionId, turnEnded, () -> {
+            if (turnStopWatcher != null) {
+                turnStopWatcher.unregister(sessionId, replyId);
+            }
+            clearTurnIntent(sessionId, replyId);
+            if (sandboxLifecycle != null) {
+                sandboxLifecycle.onTurnEnd(sessionId);
+            }
+            if (sandboxOutputAutoPresenter != null && runtimeService.findPendingConfirm(sessionId) == null) {
+                sandboxOutputAutoPresenter.clearTurn(sessionId);
+            }
+            for (String toolCallId : turnBucketKeys) {
+                toolCallNames.remove(toolCallId);
+                presentFileBuffers.remove(toolCallId);
+                writeFileInputBuffers.remove(toolCallId);
+            }
+        });
     }
 
     private boolean stopIfLeaseLost(TurnLeaseGuard lease, String sessionId, String runId,

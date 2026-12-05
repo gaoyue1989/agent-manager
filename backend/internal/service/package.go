@@ -144,6 +144,9 @@ func (s *PackageService) registerZipCore(filename string, r io.Reader, workspace
 				}
 			}
 		}
+		if warnings == nil {
+			warnings = []string{}
+		}
 		manifest, _ := json.Marshal(cfg)
 		warnJSON, _ := json.Marshal(warnings)
 		rec := &store.OafPackage{
@@ -173,7 +176,11 @@ func (s *PackageService) registerZipCore(filename string, r io.Reader, workspace
 
 // Upload 校验并落盘一个 OAF zip 包，返回入库记录（公共包语义 workspace_id=0）。
 func (s *PackageService) Upload(filename string, r io.Reader) (*store.OafPackage, error) {
-	return s.registerZipCore(filename, r, 0, 0, "")
+	return s.UploadInWorkspace(filename, r, 0)
+}
+
+func (s *PackageService) UploadInWorkspace(filename string, r io.Reader, workspaceID uint) (*store.OafPackage, error) {
+	return s.registerZipCore(filename, r, workspaceID, 0, "")
 }
 
 // rezipWithAgentsMD 重打包 zip：AGENTS.md 条目替换为新内容，其余条目原样复制，

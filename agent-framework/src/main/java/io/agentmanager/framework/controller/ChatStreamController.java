@@ -1151,23 +1151,20 @@ public class ChatStreamController {
         // 终态只收尾一次（TurnFinalizer 幂等裁决）：只有真正收尾的这次清理意图行。
         // 意图行在租约到手后保留到终态，供 stop 在首个事件前解析 replyId；
         // replyId 栅栏：同会话更新的排队意图不会被误删。
-        if (!TurnFinalizer.endTurn(eventBus, lease, sessionId, turnEnded)) {
-            return;
-        }
-        clearTurnIntent(sessionId, replyId);
-        // 沙箱生命周期 turn 终态注销 + 终刷（§4.4 T2）：只挂 turn 终态（正常收尾/出错/
-        // 被拒三入口经此汇聚），不挂 per-call stop()——一个 turn 可能多 call
-        if (sandboxLifecycle != null) {
-            sandboxLifecycle.onTurnEnd(sessionId);
-        }
-        if (sandboxOutputAutoPresenter != null && runtimeService.findPendingConfirm(sessionId) == null) {
-            sandboxOutputAutoPresenter.clearTurn(sessionId);
-        }
-        for (String toolCallId : turnBucketKeys) {
-            toolCallNames.remove(toolCallId);
-            presentFileBuffers.remove(toolCallId);
-            writeFileInputBuffers.remove(toolCallId);
-        }
+        TurnFinalizer.endTurn(eventBus, lease, sessionId, turnEnded, () -> {
+            clearTurnIntent(sessionId, replyId);
+            if (sandboxLifecycle != null) {
+                sandboxLifecycle.onTurnEnd(sessionId);
+            }
+            if (sandboxOutputAutoPresenter != null && runtimeService.findPendingConfirm(sessionId) == null) {
+                sandboxOutputAutoPresenter.clearTurn(sessionId);
+            }
+            for (String toolCallId : turnBucketKeys) {
+                toolCallNames.remove(toolCallId);
+                presentFileBuffers.remove(toolCallId);
+                writeFileInputBuffers.remove(toolCallId);
+            }
+        });
     }
 
     /** 异常链（含 harness 包装层）中查找沙箱配额满异常（§4.6 结构化 SSE 帧的判定） */

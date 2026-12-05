@@ -132,7 +132,7 @@ export default function AgentDetailPage() {
       )}
       {tab === "threads" && <ThreadsTab shortName={detail.shortName || ""} uid={`u-${me?.user.id ?? 0}`} />}
       {tab === "skills" && <SkillsTab detail={detail} shortName={detail.shortName || ""} />}
-      {tab === "versions" && <VersionsTab ws={ws} sid={sid} detail={detail} writable={writable} onReload={load} />}
+      {tab === "versions" && <VersionsTab ws={ws} sid={sid} detail={detail} writable={writable} isPlatformAdmin={me?.user.role === "admin"} onReload={load} />}
       {tab === "credentials" && <CredentialsTab ws={ws} sid={sid} detail={detail} writable={writable} />}
       {tab === "memory" && <MemoryTab ws={ws} sid={sid} detail={detail} />}
     </div>
@@ -349,20 +349,38 @@ function SkillsTab({ detail, shortName }: { detail: ServiceDetail; shortName: st
   );
 }
 
-function VersionsTab({ ws, sid, detail, writable, onReload }: {
-  ws: number; sid: number; detail: ServiceDetail; writable: boolean; onReload: () => void;
+function VersionsTab({ ws, sid, detail, writable, isPlatformAdmin, onReload }: {
+  ws: number; sid: number; detail: ServiceDetail; writable: boolean; isPlatformAdmin: boolean; onReload: () => void;
 }) {
   const [versions, setVersions] = useState<(PackageRec & { current: boolean })[]>([]);
   const [msg, setMsg] = useState("");
+  const [upgradingId, setUpgradingId] = useState<number | null>(null);
   const load = useCallback(async () => {
-    try { setVersions(await api.console.agentVersions(ws, sid)); } catch (e: any) { setMsg(e.message); }
+    try {
+      const vs = await api.console.agentVersions(ws, sid);
+      setVersions(vs);
+      return vs;
+    } catch (e: any) {
+      setMsg(e.message);
+      return null;
+    }
   }, [ws, sid]);
   useEffect(() => { load(); }, [load]);
 
   const upgrade = async (pkgId: number) => {
+    if (upgradingId !== null) return;
     if (!confirm(`升级到包版本 #${pkgId}（= republish 到该版本，Endpoint 不变）？`)) return;
-    try { await api.console.upgradeVersion(ws, sid, pkgId); setMsg("已发起升级（republish）"); await load(); onReload(); }
-    catch (e: any) { setMsg(`升级失败: ${e.message}`); }
+    setUpgradingId(pkgId);
+    try {
+      await api.console.upgradeVersion(ws, sid, pkgId);
+      setMsg("已发起升级（republish）");
+      await load();
+      onReload();
+    } catch (e: any) {
+      setMsg(`升级失败: ${e.message}`);
+    } finally {
+      setUpgradingId(null);
+    }
   };
 
   return (
@@ -375,11 +393,18 @@ function VersionsTab({ ws, sid, detail, writable, onReload }: {
             testId="versions-upload-pkg-btn"
             className="rounded border border-blue-600 px-3 py-1.5 text-xs text-blue-600 hover:bg-blue-50 disabled:opacity-50"
             onUploaded={async (rec, warning) => {
-              await load();
+              const latest = (await load()) ?? versions;
+              const currentSlug = latest.find((v) => v.current)?.slug || latest[0]?.slug;
+              const matched = latest.some((v) => v.id === rec.id) || (!!currentSlug && rec.slug === currentSlug);
+              const warnSuffix = warning ? `（校验警告：${warning}）` : "";
+              if (!matched) {
+                setMsg(`已上传 ${rec.slug}@${rec.version} 到空间包库${warnSuffix}，但 slug 与当前 Agent（${currentSlug || "未知"}）不一致，不会出现在本页版本表中`);
+                return;
+              }
               setMsg(
-                warning
-                  ? `已上传 ${rec.slug}@${rec.version}（校验警告：${warning}）；可先在包编辑器修改，确认后点「升级到此版本」生效`
-                  : `已上传 ${rec.slug}@${rec.version}；可先在包编辑器修改，确认后点「升级到此版本」生效`
+                isPlatformAdmin
+                  ? `已上传 ${rec.slug}@${rec.version}${warnSuffix}；可先在包编辑器修改，确认后点「升级到此版本」生效`
+                  : `已上传 ${rec.slug}@${rec.version}${warnSuffix}；确认后点「升级到此版本」生效`
               );
             }}
             onError={(e) => setMsg(`上传失败: ${e.message}`)}
@@ -409,8 +434,12 @@ function VersionsTab({ ws, sid, detail, writable, onReload }: {
                     <Link href={`/console/agents/${sid}/edit`}
                       className="rounded border border-blue-600 bg-blue-600 px-2 py-1 text-xs text-white hover:bg-blue-700">编辑</Link>
                   )}
-                  {writable && !v.current && <Btn sm onClick={() => upgrade(v.id)}>升级到此版本</Btn>}
-                  {writable && (
+                  {writable && !v.current && (
+                    <Btn sm disabled={upgradingId !== null} onClick={() => upgrade(v.id)}>
+                      {upgradingId === v.id ? "升级中…" : "升级到此版本"}
+                    </Btn>
+                  )}
+                  {writable && isPlatformAdmin && (
                     <Link href={`/admin/packages/${v.id}`} className="rounded border border-gray-300 px-2 py-1 text-xs text-gray-600 hover:border-blue-200">包编辑器</Link>
                   )}
                 </span>

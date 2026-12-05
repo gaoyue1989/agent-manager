@@ -346,7 +346,7 @@ public final class SkillZipSupport {
         }
         var utf8 = decodeStrict(bytes, StandardCharsets.UTF_8);
         if (utf8 != null) {
-            return utf8;
+            return (!utf8.isEmpty() && utf8.charAt(0) == '\uFEFF') ? utf8.substring(1) : utf8;
         }
         if (!looksLikeText(bytes)) {
             return null;
@@ -468,19 +468,17 @@ public final class SkillZipSupport {
         if (content == null || content.isBlank()) {
             return null;
         }
-        String normalized = content.charAt(0) == '\uFEFF' ? content.substring(1) : content;
         try {
-            var parsed = io.agentscope.core.skill.util.MarkdownSkillParser.parse(normalized);
+            var parsed = io.agentscope.core.skill.util.MarkdownSkillParser.parse(content);
             var meta = parsed != null ? parsed.getMetadata() : null;
             if (meta == null) {
                 return null;
             }
             var raw = meta.get("name");
-            if (raw == null) {
+            if (!(raw instanceof String s)) {
                 return null;
             }
-            var value = String.valueOf(raw).trim();
-            return value.isBlank() ? null : value;
+            return s.isBlank() ? null : s;
         } catch (Exception e) {
             log.debug("extractSkillNameFromContent: YAML frontmatter parse failed: {}", e.getMessage());
             return null;

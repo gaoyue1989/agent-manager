@@ -40,10 +40,29 @@ public final class TurnFinalizer {
      */
     public static boolean endTurn(SessionEventBus eventBus, TurnLeaseGuard lease,
                                   String sessionId, AtomicBoolean turnEnded) {
+        return endTurn(eventBus, lease, sessionId, turnEnded, null);
+    }
+
+    public static boolean endTurn(SessionEventBus eventBus, TurnLeaseGuard lease,
+                                  String sessionId, AtomicBoolean turnEnded,
+                                  Runnable postCloseCleanup) {
         if (!turnEnded.compareAndSet(false, true)) {
             return false;
         }
-        endTurn(eventBus, lease, sessionId);
+        lease.beginRelease();
+        try {
+            boolean lost = lease.isLost();
+            if (lost) {
+                eventBus.abandonSession(sessionId);
+            } else {
+                eventBus.closeSession(sessionId);
+            }
+            if (postCloseCleanup != null) {
+                postCloseCleanup.run();
+            }
+        } finally {
+            lease.release();
+        }
         return true;
     }
 
@@ -59,13 +78,17 @@ public final class TurnFinalizer {
      * {@code released} 参与判断，时间判据会被短路成 false，丢锁的 turn 就误走刷缓冲了。
      */
     public static void endTurn(SessionEventBus eventBus, TurnLeaseGuard lease, String sessionId) {
-        boolean lost = lease.isLost();
-        if (lost) {
-            eventBus.abandonSession(sessionId);
-        } else {
-            eventBus.closeSession(sessionId);
+        lease.beginRelease();
+        try {
+            boolean lost = lease.isLost();
+            if (lost) {
+                eventBus.abandonSession(sessionId);
+            } else {
+                eventBus.closeSession(sessionId);
+            }
+        } finally {
+            lease.release();
         }
-        lease.release();
     }
 
     /**

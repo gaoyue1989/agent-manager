@@ -42,6 +42,7 @@ public final class TurnLeaseGuard implements TurnLease {
     private final String token;
     private enum LifecycleState {
         ACTIVE,
+        RELEASING,
         RELEASED,
         LOST_BY_TAKEOVER,
         FORCE_RELEASING
@@ -145,10 +146,19 @@ public final class TurnLeaseGuard implements TurnLease {
         return false;
     }
 
+    public boolean beginRelease() {
+        if (lifecycleState.compareAndSet(LifecycleState.ACTIVE, LifecycleState.RELEASING)) {
+            renewer.shutdown();
+            return true;
+        }
+        return false;
+    }
+
     public void release() {
         LifecycleState prev = lifecycleState.getAndUpdate(
-            s -> s == LifecycleState.ACTIVE ? LifecycleState.RELEASED : s);
-        if (prev == LifecycleState.ACTIVE) {
+            s -> (s == LifecycleState.ACTIVE || s == LifecycleState.RELEASING)
+                ? LifecycleState.RELEASED : s);
+        if (prev == LifecycleState.ACTIVE || prev == LifecycleState.RELEASING) {
             renewer.shutdownNow();
             store.release(sessionId, token);
             log.info("Turn lease released: sid={}", sessionId);
