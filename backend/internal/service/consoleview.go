@@ -207,7 +207,8 @@ func (c *Core) ConsolePackages(workspaceID uint, keyword string) ([]store.OafPac
 	q := c.DB.Model(&store.OafPackage{}).
 		Where("workspace_id = 0 OR workspace_id = ?", workspaceID)
 	if keyword != "" {
-		q = q.Where("name LIKE ? OR slug LIKE ?", "%"+keyword+"%", "%"+keyword+"%")
+		pat := "%" + escapeLike(keyword) + "%"
+		q = q.Where("name LIKE ? ESCAPE '!' OR slug LIKE ? ESCAPE '!'", pat, pat)
 	}
 	var out []store.OafPackage
 	err := q.Order("id DESC").Find(&out).Error

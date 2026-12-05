@@ -459,7 +459,8 @@ func memorySupplyFromRow(r *store.ServiceEntity) MemorySupplyItem {
 func (c *Core) ConsoleMemorySupply(workspaceID uint, keyword string) ([]MemorySupplyItem, error) {
 	q := c.DB.Model(&store.ServiceEntity{}).Where("workspace_id = ?", workspaceID)
 	if keyword != "" {
-		q = q.Where("display_name LIKE ? OR k8s_name LIKE ?", "%"+keyword+"%", "%"+keyword+"%")
+		pat := "%" + escapeLike(keyword) + "%"
+		q = q.Where("display_name LIKE ? ESCAPE '!' OR k8s_name LIKE ? ESCAPE '!'", pat, pat)
 	}
 	var rows []store.ServiceEntity
 	if err := q.Order("id DESC").Find(&rows).Error; err != nil {
@@ -476,7 +477,8 @@ func (c *Core) ConsoleMemorySupply(workspaceID uint, keyword string) ([]MemorySu
 func (c *Core) AdminMemorySupply(keyword string) ([]MemorySupplyItem, error) {
 	q := c.DB.Model(&store.ServiceEntity{})
 	if keyword != "" {
-		q = q.Where("display_name LIKE ? OR k8s_name LIKE ?", "%"+keyword+"%", "%"+keyword+"%")
+		pat := "%" + escapeLike(keyword) + "%"
+		q = q.Where("display_name LIKE ? ESCAPE '!' OR k8s_name LIKE ? ESCAPE '!'", pat, pat)
 	}
 	var rows []store.ServiceEntity
 	if err := q.Order("id DESC").Find(&rows).Error; err != nil {

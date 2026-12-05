@@ -387,4 +387,19 @@ class TurnLeaseGuardTest {
         }
     }
 
+
+    @Test
+    void beginReleaseReturnsFalseAndMarksLostWhenLeaseExpiredByTime() {
+        when(store.renewInterval()).thenReturn(Duration.ofMillis(10));
+        when(store.ttl()).thenReturn(Duration.ofMillis(25));
+        when(store.renew("sid-exp", "tok-exp")).thenReturn(TurnLeaseStore.RenewOutcome.ERROR);
+
+        var guard = new TurnLeaseGuard(store, "sid-exp", "tok-exp", Duration.ofMinutes(5).toNanos());
+        assertTrue(awaitTrue(guard::isLost, 1_000));
+        assertFalse(guard.beginRelease());
+        assertTrue(guard.isLost());
+        guard.release();
+        verify(store, times(0)).release("sid-exp", "tok-exp");
+    }
+
 }
