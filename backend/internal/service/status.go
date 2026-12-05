@@ -112,7 +112,7 @@ func (c *Core) listServicesQuery(status, keyword string, packageID uint, workspa
 	}
 	if keyword != "" {
 		pat := "%" + escapeLike(keyword) + "%"
-		q = q.Where("display_name LIKE ? ESCAPE '\\' OR k8s_name LIKE ? ESCAPE '\\'", pat, pat)
+		q = q.Where("display_name LIKE ? ESCAPE '!' OR k8s_name LIKE ? ESCAPE '!'", pat, pat)
 	}
 	if packageID > 0 {
 		q = q.Where("package_id = ?", packageID)
@@ -205,5 +205,5 @@ func (c *Core) Events(id uint) ([]store.ServiceEvent, error) {
 }
 
 func escapeLike(s string) string {
-	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s)
 }
