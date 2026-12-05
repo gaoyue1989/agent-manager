@@ -510,6 +510,30 @@ public class HarnessAgentFactory {
                 builder.middleware(new SessionContextInjectionMiddleware(sessionContextStore, sessionKeyResolver));
             }
 
+            boolean readFileDenied = oafConfig.deniedTools() != null
+                && oafConfig.deniedTools().stream()
+                    .anyMatch(t -> t != null && "read_file".equalsIgnoreCase(t.trim()));
+            if (!harness.toolEvictionEnabled() || readFileDenied) {
+                builder.disableToolResultEviction();
+                if (readFileDenied && harness.toolEvictionEnabled()) {
+                    log.warn("ToolResultEviction auto-disabled because 'read_file' is in deniedTools");
+                }
+            } else {
+                int maxChars = harness.toolEvictionMaxChars() > 0
+                    ? harness.toolEvictionMaxChars() : ToolResultEvictionConfig.DEFAULT_MAX_RESULT_CHARS;
+                int previewChars = harness.toolEvictionPreviewChars() > 0
+                    ? Math.min(harness.toolEvictionPreviewChars(), maxChars)
+                    : ToolResultEvictionConfig.DEFAULT_PREVIEW_CHARS;
+                builder.toolResultEviction(ToolResultEvictionConfig.builder()
+                    .maxResultChars(maxChars)
+                    .previewChars(previewChars)
+                    .build());
+            }
+
+            if (harness.skillManageEnabled()) {
+                builder.enableSkillManageTool(true);
+            }
+
             var agent = builder
                 .compaction(CompactionConfig.builder()
                     .triggerMessages(0)
@@ -521,12 +545,7 @@ public class HarnessAgentFactory {
                     .summaryPrompt(effectiveSummaryPrompt)
                     .model(compactionModel)
                     .build())
-                .toolResultEviction(ToolResultEvictionConfig.builder()
-                    .maxResultChars(20_000)
-                    .previewChars(1_500)
-                    .build())
-                .enablePlanMode()
-                .enableSkillManageTool(true)
+                .enablePlanMode(harness.planModeEnabled())
                 .build();
             if (effectiveFlushBeforeCompact || harness.compactionOffloadBeforeCompact()) {
                 var flushModel = (effectiveFlushBeforeCompact && memoryModelForFlush != null)

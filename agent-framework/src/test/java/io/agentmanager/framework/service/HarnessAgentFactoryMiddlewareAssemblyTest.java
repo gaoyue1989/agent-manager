@@ -264,7 +264,8 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
     void compactionShouldBeWiredWithTokenThresholdFromHarnessSettings() throws Exception {
         var harness = new AgentManagerProperties.HarnessConfig(
             20, 30, 180, 30, true, 10, 8000, 60,
-            30, 12345, 4321, 10, true, true, "240000", "", "", 10, 2, 30000L, 600000L, 1800000L);
+            30, 12345, 4321, 10, true, true, "240000", "", "",
+            true, 20000, 1500, true, true, false, 10, 2, 30000L, 600000L, 1800000L);
         var store = mock(DistributedStore.class);
         when(store.baseStore())
             .thenReturn(new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
@@ -652,5 +653,64 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         scopeField.setAccessible(true);
         assertNotNull(scopeField.get(toolFilter),
             "ToolFilterMiddleware 必须接线到 SessionToolScopeService（与 /tools 查询同源）");
+    }
+
+    @Test
+    void toolResultEvictionShouldRespectHarnessConfigAndReadFileDeny() throws Exception {
+        var customHarness = new AgentManagerProperties.HarnessConfig(
+            20, 30, 180, 30, true, 10, 8000, 60,
+            30, 80000, 20000, 10, true, true, "240000", "", "",
+            true, 45000, 2500, false, false, false, 10, 2, 30000L, 600000L, 1800000L);
+        var store = mock(DistributedStore.class);
+        when(store.baseStore())
+            .thenReturn(new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
+        when(store.agentStateStore())
+            .thenReturn(mock(io.agentscope.core.state.AgentStateStore.class));
+
+        var agent = assemblyFactory(null, customHarness)
+            .build(oafWithEndpoint(""), store, new LLMLogger(), null, null,
+                mock(ModelCatalog.class), null);
+
+        var evictionMw = middlewaresOf(agent).stream()
+            .filter(m -> m.getClass().getSimpleName().contains("ToolResultEviction"))
+            .findFirst().orElse(null);
+        assertNotNull(evictionMw);
+        Field cfgField = evictionMw.getClass().getDeclaredField("config");
+        cfgField.setAccessible(true);
+        var evCfg = (io.agentscope.harness.agent.memory.compaction.ToolResultEvictionConfig) cfgField.get(evictionMw);
+        assertEquals(45000, evCfg.getMaxResultChars());
+        assertEquals(2500, evCfg.getPreviewChars());
+
+        var tools = agent.getToolkit().getToolNames();
+        org.junit.jupiter.api.Assertions.assertFalse(tools.contains("plan_enter"));
+        org.junit.jupiter.api.Assertions.assertFalse(tools.contains("plan_write"));
+        org.junit.jupiter.api.Assertions.assertFalse(tools.contains("plan_exit"));
+        org.junit.jupiter.api.Assertions.assertFalse(tools.contains("skill_manage"));
+
+        var readFileDeniedOaf = new OafConfig(
+            "test-agent", "acme", "test-agent", "1.0.0", "acme/test-agent",
+            "Test agent", "@acme", "MIT",
+            List.of("test"), "You are a test agent.",
+            List.of(), List.of(), List.of(), List.of(), List.of("read_file"),
+            new OafConfig.ModelConfig("openai", "gpt-4", ""),
+            new OafConfig.RuntimeConfig(0.7, 4096, false, "default"),
+            new OafConfig.MemoryConfig("editable", java.util.Map.of()),
+            java.util.Map.of()
+        );
+        var agentDenied = assemblyFactory(null, AgentManagerProperties.HarnessConfig.defaults())
+            .build(readFileDeniedOaf, store, new LLMLogger(), null, null,
+                mock(ModelCatalog.class), null);
+        assertTrue(middlewaresOf(agentDenied).stream()
+            .noneMatch(m -> m.getClass().getSimpleName().contains("ToolResultEviction")));
+
+        var disabledHarness = new AgentManagerProperties.HarnessConfig(
+            20, 30, 180, 30, true, 10, 8000, 60,
+            30, 80000, 20000, 10, true, true, "240000", "", "",
+            false, 20000, 1500, true, true, false, 10, 2, 30000L, 600000L, 1800000L);
+        var agentDisabled = assemblyFactory(null, disabledHarness)
+            .build(oafWithEndpoint(""), store, new LLMLogger(), null, null,
+                mock(ModelCatalog.class), null);
+        assertTrue(middlewaresOf(agentDisabled).stream()
+            .noneMatch(m -> m.getClass().getSimpleName().contains("ToolResultEviction")));
     }
 }
