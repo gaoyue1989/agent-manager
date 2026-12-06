@@ -61,12 +61,15 @@
 > V18 删除 kv_sync_key（issue #408）/ V19 session_context（按会话持久化注入上下文）/
 > V20 skill_state（只读 `/config/skills` 挂载下包内技能启停状态跨副本持久化）/
 > V21 skill_state.skill_name 改 utf8mb4_bin（避免大小写不同的技能名冲突）），仍按 §7.1 纪律逐次新增、不回填本表。
+> 2026-12-02 起迁移目录三段式：V1..V21 冻结于 db/migration，V22 起新增迁移统一放 db/migration-common（SQL 用
+> ${table_prefix} 占位），前缀隔离模式另走 db/migration-prefixed 基线（baselineVersion=0），
+> 见 db-table-prefix-isolation-design-261202.md。
 
 ### 3.3 升级路径
 
 `application.yml`：`spring.flyway.baseline-on-migrate=true`、`baseline-version=5`。
 
-- **现网存量库**（有表、无 `flyway_schema_history`）：首启自动基线到 V5（V1..V5 的 DDL 均已就位），仅执行 V6 及其后的增量（当前至 V21）；
+- **现网存量库**（有表、无 `flyway_schema_history`）：首启自动基线到 V5（V1..V5 的 DDL 均已就位），仅执行 V6 及其后的增量（db/migration 至 V21；V22+ 走 db/migration-common）；
 - **全新库**（CI E2E / 新环境）：schema 为空不触发基线，从 V1 完整重建；
 - **多副本同时启动**：Flyway 历史表锁互斥，仅一副本执行迁移，其余等待后校验；
 - **失败语义**：迁移失败即启动失败（fail-fast），替代原先 DDL 失败被 catch 成 warn 静默带病运行。
@@ -124,7 +127,7 @@ OR SUBSTRING_INDEX(a.session_id, ':', -1) = su.session_id   -- 规范形态 {use
 
 ## 7. 后续演进纪律（开发规范）
 
-1. **表结构/数据演进一律新增 V 文件**（`agent-framework/src/main/resources/db/migration/V<N>__<描述>.sql`），命名带来源提交 hash 便于考古；**禁止**回到 Store 构造器手工 DDL、禁止修改已合并的 V 文件（checksum 校验会拒绝启动）。
+1. **表结构/数据演进一律新增 V 文件**（V21 及此前位于 `agent-framework/src/main/resources/db/migration/`；V22 起新增迁移放 `agent-framework/src/main/resources/db/migration-common/`，SQL 用 ${table_prefix} 占位），命名带来源提交 hash 便于考古；**禁止**回到 Store 构造器手工 DDL、禁止修改已合并的 V 文件（checksum 校验会拒绝启动）。
 2. **Expand-Contract**：每个版本只做加法（加表、加列、回填），删列/改列/改名延后一个版本，代码在一个发布周期内兼容新旧两种数据形态。
 3. **"新机制只写新数据"的改动，必须同版本配套回填迁移**——本设计 §1.1 的根因正是 DDL 有自动兜底而数据没有。
 4. **读侧兜底保留**：`/threads` 这类"重建视角"查询对未登记数据做降级合并（本 PR 的双向匹配），作为迁移遗漏时的最后防线。
