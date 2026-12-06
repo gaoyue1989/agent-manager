@@ -100,20 +100,49 @@ func checkSkillDirs(read func(string) ([]byte, error), paths []string) []SkillDi
 
 // parseSkillFrontmatter 解析 SKILL.md 的 frontmatter name/description。
 // ok=false 表示无 frontmatter 段——文件必须以 --- 开头才认，避免正文水平线误判。
-func parseSkillFrontmatter(content string) (name, desc string, ok bool) {
-	s := strings.TrimPrefix(content, "\ufeff") // BOM
-	if !strings.HasPrefix(s, "---") {
+func splitSkillFrontmatter(raw string) (frontmatter string, rest string, ok bool) {
+	firstNL := strings.IndexByte(raw, '\n')
+	if firstNL < 0 {
 		return "", "", false
 	}
-	parts := strings.SplitN(s, "---", 3)
-	if len(parts) < 3 {
+	if strings.TrimSpace(strings.TrimSuffix(raw[:firstNL], "\r")) != "---" {
+		return "", "", false
+	}
+	pos := firstNL + 1
+	for pos < len(raw) {
+		nl := strings.IndexByte(raw[pos:], '\n')
+		var line string
+		var nextPos int
+		if nl < 0 {
+			line = raw[pos:]
+			nextPos = len(raw)
+		} else {
+			line = raw[pos : pos+nl]
+			nextPos = pos + nl + 1
+		}
+		if strings.TrimSpace(strings.TrimSuffix(line, "\r")) == "---" {
+			tail := ""
+			if nl >= 0 {
+				tail = raw[pos+nl:]
+			}
+			return raw[firstNL+1 : pos], tail, true
+		}
+		pos = nextPos
+	}
+	return "", "", false
+}
+
+func parseSkillFrontmatter(content string) (name, desc string, ok bool) {
+	s := strings.TrimPrefix(content, "\ufeff")
+	fmText, _, found := splitSkillFrontmatter(s)
+	if !found {
 		return "", "", false
 	}
 	var fm struct {
 		Name        string `yaml:"name"`
 		Description string `yaml:"description"`
 	}
-	if err := yaml.Unmarshal([]byte(parts[1]), &fm); err != nil {
+	if err := yaml.Unmarshal([]byte(fmText), &fm); err != nil {
 		return "", "", false
 	}
 	return fm.Name, fm.Description, true
@@ -126,15 +155,12 @@ func rewriteSkillFrontmatterName(content []byte, targetName string) []byte {
 		bom = "\ufeff"
 		raw = strings.TrimPrefix(raw, "\ufeff")
 	}
-	if !strings.HasPrefix(raw, "---") {
-		return content
-	}
-	parts := strings.SplitN(raw, "---", 3)
-	if len(parts) < 3 {
+	fmText, rest, found := splitSkillFrontmatter(raw)
+	if !found {
 		return content
 	}
 	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(parts[1]), &doc); err != nil || doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+	if err := yaml.Unmarshal([]byte(fmText), &doc); err != nil || doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
 		return content
 	}
 	root := doc.Content[0]
@@ -161,5 +187,5 @@ func rewriteSkillFrontmatterName(content []byte, targetName string) []byte {
 	if err != nil {
 		return content
 	}
-	return []byte(bom + "---\n" + string(out) + "---" + parts[2])
+	return []byte(bom + "---\n" + string(out) + "---" + rest)
 }

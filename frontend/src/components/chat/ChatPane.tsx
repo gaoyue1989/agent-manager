@@ -459,7 +459,13 @@ export default function ChatPane({
     }
     const processor = createStreamProcessor(onAsk);
     try {
-      await readSseStream(resp.body, { onFrame: processor.handlePayload });
+      const { idleTimedOut } = await readSseStream(resp.body, {
+        onFrame: processor.handlePayload,
+        idleTimeoutMs: SUBSCRIBE_IDLE_TIMEOUT_MS,
+      });
+      if (idleTimedOut) {
+        throw new Error("连接空闲超时，请刷新或重发以恢复");
+      }
     } finally {
       processor.finish();
     }
@@ -504,6 +510,7 @@ export default function ChatPane({
       let cursor = Number(status.latest_event_seq) || 0;
       let terminated = false;
       let stalled = 0;
+      let probeFailures = 0;
       const handleFrame = (line: string) => {
         try {
           if (TERMINAL_EVENT_TYPES.has(JSON.parse(line)?.type)) terminated = true;
@@ -529,7 +536,14 @@ export default function ChatPane({
         // 没有终态帧就收流：只有 /status 仍判活跃才重连，否则视为已结束。
         const probe = await fetch(
           `${agentBase}/threads/${encodeURIComponent(sid)}/status`, { signal: controller.signal });
-        if (!probe.ok) break;
+        if (!probe.ok) {
+          if (++probeFailures <= 3) {
+            await new Promise((r) => setTimeout(r, 1500));
+            continue;
+          }
+          throw new Error(`状态探测失败 (HTTP ${probe.status})`);
+        }
+        probeFailures = 0;
         const next = await probe.json();
         const nextSeq = Number(next?.latest_event_seq) || 0;
         if (nextSeq > cursor) {

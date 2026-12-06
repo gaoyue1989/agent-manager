@@ -115,6 +115,14 @@ spec:
             - name: OPENVIKING_BASE_URL
               value: {{ . | quote }}
             {{- end }}
+            {{- if or .Values.backend.openviking.rootApiKey .Values.backend.existingSecret }}
+            - name: OPENVIKING_ROOT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: openviking-root-api-key
+                  optional: true
+            {{- end }}
             {{- with .Values.backend.prometheusUrl }}
             - name: PROMETHEUS_URL
               value: {{ . | quote }}

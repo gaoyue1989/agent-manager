@@ -88,6 +88,7 @@ backend:
   openviking:
     enabled: false
     baseUrl: ""
+    rootApiKey: ""
   prometheusUrl: ""
   register: { timeoutSeconds: 120, retry: 5 }
   resources:

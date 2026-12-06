@@ -183,9 +183,17 @@ public class SandboxRenewalRegistry implements AutoCloseable {
      * 计数下限 0（重复 stop/超龄剔除后的迟到 stop 幂等无害）。
      */
     public void releaseRef(String sandboxId) {
+        releaseRef(sandboxId, null);
+    }
+
+    public void releaseRef(String sandboxId, String expectedSessionId) {
         Entry entry = entries.get(sandboxId);
         if (entry == null) {
-            return;   // 非生命周期记账沙箱（lifecycle 中途关闭/历史沙箱）：基线行为
+            return;
+        }
+        if (expectedSessionId != null && !expectedSessionId.isBlank()
+                && !java.util.Objects.equals(expectedSessionId, entry.sessionId)) {
+            return;
         }
         int refs = entry.callRefs.updateAndGet(v -> Math.max(0, v - 1));
         // 终刷：续期一拍把 expires_at 顶到当前 TTL（turn 收尾后 LRU 宽限从本次刷新起算）

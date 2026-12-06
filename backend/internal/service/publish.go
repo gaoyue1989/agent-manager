@@ -48,8 +48,25 @@ type Core struct {
 	// （Publish/UpdateEnv/Republish/Delete）进程内串行化（issue #475）。backend 单副本
 	// 设计（AGENTS.md 架构原则一），进程内互斥即完整；扩多副本前须按红线先解决发布
 	// 链路一致性。锁内一律重读服务行（lockForService），防锁等待期间被并发删除。
-	svcMu    sync.Mutex
-	svcLocks map[string]*sync.Mutex
+	svcMu      sync.Mutex
+	svcLocks   map[string]*sync.Mutex
+	skillMu    sync.Mutex
+	skillLocks map[uint]*sync.Mutex
+}
+
+func (c *Core) lockSkillOps(skillID uint) func() {
+	c.skillMu.Lock()
+	if c.skillLocks == nil {
+		c.skillLocks = map[uint]*sync.Mutex{}
+	}
+	mu := c.skillLocks[skillID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		c.skillLocks[skillID] = mu
+	}
+	c.skillMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 // lockServiceOps 取 k8sName 对应互斥锁并加锁，返回解锁函数（defer 调用）。锁粒度 =

@@ -321,7 +321,7 @@ public class OpenSandbox extends AbstractBaseSandbox
         if (filesystemSpec != null && filesystemSpec.getLifecycleManager() != null
                 && state != null && state.getSandboxId() != null) {
             try {
-                filesystemSpec.getLifecycleManager().onCallStop(state.getSandboxId());
+                filesystemSpec.getLifecycleManager().onCallStop(state.getSandboxId(), this.sessionId);
             } catch (Exception e) {
                 log.warn("[sandbox-open] lifecycle stop flush failed (sandbox={}): {}",
                     state.getSandboxId(), e.getMessage());
