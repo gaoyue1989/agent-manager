@@ -784,6 +784,8 @@ func (c *Core) RelineSkillVersion(workspaceID, skillID, versionID uint) (*store.
 }
 
 func (c *Core) transitionSkillVersion(workspaceID, skillID, versionID uint, target, action string) (*store.SkillVersion, error) {
+	unlock := c.lockSkillOps(skillID)
+	defer unlock()
 	s, err := c.GetSkill(skillID)
 	if err != nil || s.WorkspaceID != workspaceID {
 		return nil, ErrNotFound
@@ -792,20 +794,27 @@ func (c *Core) transitionSkillVersion(workspaceID, skillID, versionID uint, targ
 	if err := c.DB.First(&v, versionID).Error; err != nil || v.SkillID != skillID {
 		return nil, ErrNotFound
 	}
+	prevStatus := v.Status
 	switch action {
 	case "publish", "reline":
-		if v.Status != SkillVerDraft && v.Status != SkillVerPending && v.Status != SkillVerOffline {
-			return nil, fmt.Errorf("%w: version %s is %s, cannot publish", ErrSkillVersionImmutable, v.Version, v.Status)
+		if prevStatus != SkillVerDraft && prevStatus != SkillVerPending && prevStatus != SkillVerOffline {
+			return nil, fmt.Errorf("%w: version %s is %s, cannot publish", ErrSkillVersionImmutable, v.Version, prevStatus)
 		}
 	case "offline":
-		if v.Status != SkillVerPublished {
-			return nil, fmt.Errorf("%w: version %s is %s, only published can offline", ErrSkillVersionImmutable, v.Version, v.Status)
+		if prevStatus != SkillVerPublished {
+			return nil, fmt.Errorf("%w: version %s is %s, only published can offline", ErrSkillVersionImmutable, v.Version, prevStatus)
 		}
 	}
-	v.Status = target
-	if err := c.DB.Save(&v).Error; err != nil {
-		return nil, err
+	res := c.DB.Model(&store.SkillVersion{}).
+		Where("id = ? AND skill_id = ? AND status = ?", v.ID, skillID, prevStatus).
+		Update("status", target)
+	if res.Error != nil {
+		return nil, res.Error
 	}
+	if res.RowsAffected == 0 {
+		return nil, fmt.Errorf("%w: version %s status changed concurrently", ErrSkillVersionImmutable, v.Version)
+	}
+	v.Status = target
 	c.DB.Create(&store.SkillRelease{SkillID: skillID, VersionID: versionID, Action: action, CreatedBy: s.CreatedBy})
 	if target == SkillVerPublished {
 		c.DB.Model(s).Update("latest_version_id", v.ID)
@@ -837,6 +846,8 @@ func (c *Core) GetSkillVersionContent(workspaceID, skillID, versionID uint) (str
 }
 
 func (c *Core) UpdateSkillVersionContent(workspaceID, skillID, versionID uint, content string, changelog *string) (*store.SkillVersion, error) {
+	unlock := c.lockSkillOps(skillID)
+	defer unlock()
 	s, err := c.GetSkill(skillID)
 	if err != nil || s.WorkspaceID != workspaceID {
 		return nil, ErrNotFound
@@ -883,13 +894,27 @@ func (c *Core) UpdateSkillVersionContent(workspaceID, skillID, versionID uint, c
 	if changelog != nil {
 		v.Changelog = strings.TrimSpace(*changelog)
 	}
-	if err := c.DB.Save(&v).Error; err != nil {
-		return nil, err
+	updates := map[string]any{
+		"content_json": v.ContentJSON,
+		"checksum":     v.Checksum,
+		"files_json":   v.FilesJSON,
+		"changelog":    v.Changelog,
+	}
+	res := c.DB.Model(&store.SkillVersion{}).
+		Where("id = ? AND skill_id = ? AND status = ?", v.ID, skillID, SkillVerDraft).
+		Updates(updates)
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil, fmt.Errorf("%w: only draft versions can be modified", ErrSkillVersionImmutable)
 	}
 	return &v, nil
 }
 
 func (c *Core) UploadSkillVersionZip(workspaceID, skillID, versionID uint, filename string, r io.Reader, changelog string) (*store.SkillVersion, []string, error) {
+	unlock := c.lockSkillOps(skillID)
+	defer unlock()
 	s, err := c.GetSkill(skillID)
 	if err != nil || s.WorkspaceID != workspaceID {
 		return nil, nil, ErrNotFound
@@ -977,8 +1002,21 @@ func (c *Core) UploadSkillVersionZip(workspaceID, skillID, versionID uint, filen
 	} else if filename != "" {
 		v.Changelog = "zip 技能包上传（" + filename + "）"
 	}
-	if err := c.DB.Save(&v).Error; err != nil {
-		return nil, nil, err
+	updates := map[string]any{
+		"storage_dir":  v.StorageDir,
+		"content_json": v.ContentJSON,
+		"checksum":     v.Checksum,
+		"files_json":   v.FilesJSON,
+		"changelog":    v.Changelog,
+	}
+	res := c.DB.Model(&store.SkillVersion{}).
+		Where("id = ? AND skill_id = ? AND status = ?", v.ID, skillID, SkillVerDraft).
+		Updates(updates)
+	if res.Error != nil {
+		return nil, nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil, nil, fmt.Errorf("%w: only draft versions can be modified", ErrSkillVersionImmutable)
 	}
 	return &v, warnings, nil
 }

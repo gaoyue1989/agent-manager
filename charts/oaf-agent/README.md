@@ -124,11 +124,11 @@ chart 不创建任何 PV/PVC。包内容（`/config`）与技能的可修改性�
 
 ## 与导出 values 的关系
 
-backend 导出链路（`backend/internal/service/exportvalues.go`）渲染的 values.yaml 直接可用：`fullnameOverride`、`image.*`、`imagePullSecrets`、`env` / `secretEnv`、`configInjection`、`ingress.hostSuffix` / `ingress.tls`、`skillsStorage.*`（服务 env 含 `SKILL_STORAGE_TYPE=s3` 时写出）、`replicas`、`podAnnotations` 均被本 chart 消费。其中仍会写出的 `ingress.mode`、`ingress.pathPrefix`、`mysql.createDatabase` 是 chart 0.1.0 时代的键，本 chart（≥0.2.0）忽略：
+backend 导出链路（`backend/internal/service/exportvalues.go`）默认按 `0.2.0` 契约渲染 `values.yaml`，可直接用于本 chart 安装：`fullnameOverride`、`image.*`、`imagePullSecrets`、`env` / `secretEnv`、`configInjection`、`ingress.enabled` / `ingress.hostSuffix` / `ingress.tls`、`skillsStorage.*`（服务 env 含 `SKILL_STORAGE_TYPE=s3` 时写出）、`replicas`、`podAnnotations` 均与本 chart 对齐：
 
-- 导出单为 `ROUTING_MODE=router` 时 values 不含 `ingress.hostSuffix`，直接安装会被渲染期校验拒绝——在生产覆盖文件里设 `ingress.enabled=false`；
+- 导出单默认 `chartVersion` 为 `0.2.0`；仅显式指定 `<0.2.0` 的历史导出单会生成 `ingress.mode`、`ingress.pathPrefix`、`mysql.createDatabase`（本 chart ≥0.2.0 会自动忽略这些旧键）；
+- 导出单为 `ROUTING_MODE=router` 时，`values.yaml` 已直接写出 `ingress.enabled: false`，可直接 `helm install` 而无需在覆盖文件里手动关闭 Ingress；
 - 开启了 S3 技能托管的服务，导出 values 自带 `skillsStorage.type: s3` 与补齐的 `OAF_PACKAGE_VERSION` / `SKILL_STORAGE_S3_PREFIX`——生产覆盖文件**不要**再给这类服务设 `persistence.existingClaim`（互斥，校验报错会指明）；
-- 导出单的 chart 版本标签默认仍是 `0.1.0`，与本 chart 配套时下单手填 `0.2.0`；
 - 建库不再由 chart 承担，部署前须已建好 checkpoint 库（导出预览给出的 `{基库}_{short}`）。
 
 ## 部署示例

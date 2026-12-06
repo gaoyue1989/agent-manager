@@ -635,12 +635,22 @@ public class DebugApiController {
                 params.add(userId.trim());
             }
             if (from != null && !from.isBlank()) {
-                sql.append("AND sm.created_at >= ? ");
-                params.add(TimeDisplay.parseQueryBoundToUtcSql(from, false));
+                var fromUtc = TimeDisplay.parseQueryBoundToUtcSql(from, false);
+                if (fromUtc != null) {
+                    sql.append("AND sm.created_at >= ? ");
+                    params.add(fromUtc);
+                } else {
+                    log.warn("ignoring unparseable monitor messages from={}", from);
+                }
             }
             if (to != null && !to.isBlank()) {
-                sql.append("AND sm.created_at <= ? ");
-                params.add(TimeDisplay.parseQueryBoundToUtcSql(to, true));
+                var toUtc = TimeDisplay.parseQueryBoundToUtcSql(to, true);
+                if (toUtc != null) {
+                    sql.append("AND sm.created_at <= ? ");
+                    params.add(toUtc);
+                } else {
+                    log.warn("ignoring unparseable monitor messages to={}", to);
+                }
             }
             if (kw != null) {
                 // 正文在 JSON 中可能被转义（引号/反斜杠）：原样与 JSON 转义两种形态都粗筛，
@@ -779,8 +789,13 @@ public class DebugApiController {
                 params.add(userId.trim());
             }
             if (from != null && !from.isBlank()) {
-                sql.append("AND sm.created_at >= ? ");
-                params.add(TimeDisplay.parseQueryBoundToUtcSql(from, false));
+                var fromUtc = TimeDisplay.parseQueryBoundToUtcSql(from, false);
+                if (fromUtc != null) {
+                    sql.append("AND sm.created_at >= ? ");
+                    params.add(fromUtc);
+                } else {
+                    log.warn("ignoring unparseable qa-export from={}", from);
+                }
             }
             sql.append("ORDER BY su.session_id, sm.id LIMIT ?");
             try (var ps = conn.prepareStatement(sql.toString())) {
@@ -1187,12 +1202,22 @@ public class DebugApiController {
     private static void appendTimeScope(StringBuilder sql, List<String> params,
             MonitorScope scope, String column) {
         if (scope.hasFrom()) {
-            sql.append("AND ").append(column).append(" >= ? ");
-            params.add(TimeDisplay.parseQueryBoundToUtcSql(scope.from(), false));
+            var fromUtc = TimeDisplay.parseQueryBoundToUtcSql(scope.from(), false);
+            if (fromUtc != null) {
+                sql.append("AND ").append(column).append(" >= ? ");
+                params.add(fromUtc);
+            } else {
+                log.warn("ignoring unparseable monitor from={}", scope.from());
+            }
         }
         if (scope.hasTo()) {
-            sql.append("AND ").append(column).append(" <= ? ");
-            params.add(TimeDisplay.parseQueryBoundToUtcSql(scope.to(), true));
+            var toUtc = TimeDisplay.parseQueryBoundToUtcSql(scope.to(), true);
+            if (toUtc != null) {
+                sql.append("AND ").append(column).append(" <= ? ");
+                params.add(toUtc);
+            } else {
+                log.warn("ignoring unparseable monitor to={}", scope.to());
+            }
         }
     }
 

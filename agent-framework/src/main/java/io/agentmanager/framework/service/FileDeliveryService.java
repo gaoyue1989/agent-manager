@@ -49,13 +49,16 @@ public class FileDeliveryService {
             return Optional.empty();
         }
         var registered = normalized.toString();
-        var id = UUID.randomUUID().toString();
-        var scopedStorageKey = id + "|" + registered;
+        var owner = (userKey == null || userKey.isBlank()) ? "debug-user" : userKey;
+        var scopedStorageKey = owner + "|" + registered;
         if (registered.length() > MAX_STORAGE_KEY_LEN || scopedStorageKey.length() > MAX_STORAGE_KEY_LEN) {
             log.warn("auto external url exceeds {} chars, skipping", MAX_STORAGE_KEY_LEN);
             return Optional.empty();
         }
-        var owner = (userKey == null || userKey.isBlank()) ? "debug-user" : userKey;
+        var existingScoped = fileAssetStore.findByStorage("external", scopedStorageKey);
+        if (existingScoped.isPresent()) {
+            return existingScoped;
+        }
         var existing = fileAssetStore.findByStorage("external", registered);
         if (existing.isPresent()) {
             var found = existing.get();
@@ -63,6 +66,7 @@ public class FileDeliveryService {
                 return existing;
             }
         }
+        var id = UUID.randomUUID().toString();
         var name = ExternalUrlArtifactExtractor.sanitizeDisplayName(fileName);
         if (name == null) {
             name = "download";
@@ -88,6 +92,10 @@ public class FileDeliveryService {
             fileAssetStore.insert(asset);
             return Optional.of(asset);
         } catch (Exception e) {
+            var raced = fileAssetStore.findByStorage("external", scopedStorageKey);
+            if (raced.isPresent()) {
+                return raced;
+            }
             log.warn("auto external url metadata write failed ({}): {}", registered, e.getMessage());
             return Optional.empty();
         }

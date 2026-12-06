@@ -168,9 +168,12 @@ public class RedisSandboxExecutionGuard implements SandboxExecutionGuard {
             }
             String value = key.getValue();
             ResolvedIdentity resolved = resolveUserIdentity(value);
-            if (resolved.degraded()) {
+            if (resolved.poisoned()) {
                 spec.setPendingSessionId("");
                 spec.setPendingUserKey("");
+                return;
+            }
+            if (resolved.transientError()) {
                 return;
             }
             spec.setPendingSessionId(value != null ? value : "");
@@ -180,7 +183,11 @@ public class RedisSandboxExecutionGuard implements SandboxExecutionGuard {
         }
     }
 
-    private record ResolvedIdentity(String userKey, boolean degraded) {}
+    private record ResolvedIdentity(String userKey, boolean poisoned, boolean transientError) {
+        boolean degraded() {
+            return poisoned || transientError;
+        }
+    }
 
     /**
      * 锁键值翻译：USER 范围下 sessionGranularLocks=true 时直接用隔离键原值
@@ -207,14 +214,14 @@ public class RedisSandboxExecutionGuard implements SandboxExecutionGuard {
 
     private ResolvedIdentity resolveUserIdentity(String raw) {
         if (raw == null || raw.isBlank() || SessionKeyNamespace.isUserIdentity(raw)) {
-            return new ResolvedIdentity(raw, false);
+            return new ResolvedIdentity(raw, false, false);
         }
         long now = System.currentTimeMillis();
         Long cachedUidAt = userIdCache.get(raw);
         if (cachedUidAt != null && now - cachedUidAt < LOOKUP_CACHE_TTL_MS) {
-            return new ResolvedIdentity(raw, false);
+            return new ResolvedIdentity(raw, false, false);
         }
-        boolean lookupFailed = false;
+        boolean transientError = false;
         try {
             if (sessionUserStore.existsAsUserIdStrict(raw)) {
                 userIdCache.put(raw, now);
@@ -222,38 +229,40 @@ public class RedisSandboxExecutionGuard implements SandboxExecutionGuard {
                 if (userIdCache.size() > 1024) {
                     userIdCache.entrySet().removeIf(e -> now - e.getValue() > 2 * LOOKUP_CACHE_TTL_MS);
                 }
-                return new ResolvedIdentity(raw, false);
+                return new ResolvedIdentity(raw, false, false);
             }
         } catch (Exception e) {
-            lookupFailed = true;
+            transientError = true;
             log.debug("Guard existsAsUserId lookup errored for {}: {}", raw, e.getMessage());
         }
         var cached = lookupCache.get(raw);
         if (cached != null && now - cached.at() < (cached.realUserId() != null
                 ? LOOKUP_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS)) {
             if (cached.realUserId() != null) {
-                return new ResolvedIdentity(cached.realUserId(), false);
+                return new ResolvedIdentity(cached.realUserId(), false, false);
             }
-            return new ResolvedIdentity(raw, lookupFailed || cached.degraded());
+            return new ResolvedIdentity(raw, cached.degraded(), transientError);
         }
         String real = null;
         try {
             real = sessionUserStore.findUserIdBySessionStrict(raw);
         } catch (Exception e) {
-            lookupFailed = true;
+            transientError = true;
             log.debug("Guard lock-value lookup errored for {}: {}", raw, e.getMessage());
         }
-        if ("unknown".equalsIgnoreCase(real)) {
+        boolean poisoned = "unknown".equalsIgnoreCase(real);
+        if (poisoned) {
             real = null;
-            lookupFailed = true;
         }
-        lookupCache.put(raw, new CachedLookup(real, now, lookupFailed));
-        if (lookupCache.size() > 1024) {
-            lookupCache.entrySet().removeIf(e -> now - e.getValue().at() > 2 * LOOKUP_CACHE_TTL_MS);
+        if (!transientError || poisoned || (real != null && !real.isBlank())) {
+            lookupCache.put(raw, new CachedLookup(real, now, poisoned));
+            if (lookupCache.size() > 1024) {
+                lookupCache.entrySet().removeIf(e -> now - e.getValue().at() > 2 * LOOKUP_CACHE_TTL_MS);
+            }
         }
         return real != null && !real.isBlank()
-            ? new ResolvedIdentity(real, false)
-            : new ResolvedIdentity(raw, lookupFailed);
+            ? new ResolvedIdentity(real, false, false)
+            : new ResolvedIdentity(raw, poisoned, transientError);
     }
 
     /**

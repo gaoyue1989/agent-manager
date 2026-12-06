@@ -167,7 +167,7 @@ public class SessionContextStore {
                 conn.rollback();
                 return new UpsertOutcome.BudgetExceeded(content.length(), totalChars, maxTotalChars);
             }
-            if (nextCount > DEFAULT_MAX_ENTRIES) {
+            if (!locked.keyExists() && nextCount > DEFAULT_MAX_ENTRIES) {
                 conn.rollback();
                 return new UpsertOutcome.EntryLimitExceeded(nextCount, DEFAULT_MAX_ENTRIES);
             }

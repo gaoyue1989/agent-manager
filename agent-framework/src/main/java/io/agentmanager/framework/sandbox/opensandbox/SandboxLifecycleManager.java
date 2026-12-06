@@ -515,8 +515,16 @@ public class SandboxLifecycleManager {
 
     /** per-call 收尾（{@code OpenSandbox.stop()}）：call 引用计数 -1 + 顺手终刷（终审 R2 口径） */
     public void onCallStop(String sandboxId) {
+        onCallStop(sandboxId, null);
+    }
+
+    public void onCallStop(String sandboxId, String sessionId) {
         try {
-            registry.releaseRef(sandboxId);
+            if (sessionId == null || sessionId.isBlank()) {
+                registry.releaseRef(sandboxId);
+            } else {
+                registry.releaseRef(sandboxId, sessionId);
+            }
         } catch (Exception e) {
             log.warn("[sandbox-lifecycle] stop flush failed (sandbox={}): {}", sandboxId, e.getMessage());
         }
