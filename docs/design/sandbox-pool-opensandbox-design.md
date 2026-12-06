@@ -257,7 +257,7 @@ acquire(sid, userKey):
     终审 d1/cold-R1-1 改为 P3 resume 归属校验+占位（条件写），见下「两道防线」第 2 条）
 ```
 
-**busy 判定为什么是双事实源（评审 P0 修订）**：`turn_lease` 是自限 10 分钟的互斥原语（TurnLeaseGuard 硬寿命到期物理删行、执行线程不感知继续跑）——一个 12min 的 turn 从第 10min 起租约消失，仅靠 isHeldStrict 会把执行中的沙箱判成 idle 被抢占互踩；A2A 链路则**从不持有 turn_lease**。第二事实源用 `binding.updated_at` 新鲜度：T3 续期守护线程每拍 UPDATE expires_at/updated_at，「最近被续期过」是**跨副本可观测的观测事实**（非镜像猜测），且与 turn_lease 生命周期解耦，同时补上 >10min 与 A2A 两个盲区。阈值 `grace = max(3×RENEW_INTERVAL, 120s)` 必须 **> 续期周期**（60s 宽限与 60s 续期间隔同值，拍间必有陈旧窗口边界抖动）；时间比较全部下推 SQL（`NOW(3)` 同用 DB 时钟，无副本偏移）。代价：turn 结束终刷后沙箱多「忙」一个 grace（LRU 复用延迟 ~2min），可接受。该判定同样应用于 §4.3 预检与 §4.8 debug 派生列。守护线程自身需健康监控（循环滞后指标，线程死 = 退回误判窗口）。
+**busy 判定为什么是双事实源（评审 P0 修订）**：`turn_lease` 是自限 15 分钟的互斥原语（TurnLeaseGuard 硬寿命到期物理删行、执行线程不感知继续跑；默认硬寿命 2026-12-03 #937 起由 10 分钟调至 15 分钟，本文编制时为 10 分钟）——一个 18min 的 turn 从第 15min 起租约消失，仅靠 isHeldStrict 会把执行中的沙箱判成 idle 被抢占互踩；A2A 链路则**从不持有 turn_lease**。第二事实源用 `binding.updated_at` 新鲜度：T3 续期守护线程每拍 UPDATE expires_at/updated_at，「最近被续期过」是**跨副本可观测的观测事实**（非镜像猜测），且与 turn_lease 生命周期解耦，同时补上 >15min 与 A2A 两个盲区。阈值 `grace = max(3×RENEW_INTERVAL, 120s)` 必须 **> 续期周期**（60s 宽限与 60s 续期间隔同值，拍间必有陈旧窗口边界抖动）；时间比较全部下推 SQL（`NOW(3)` 同用 DB 时钟，无副本偏移）。代价：turn 结束终刷后沙箱多「忙」一个 grace（LRU 复用延迟 ~2min），可接受。该判定同样应用于 §4.3 预检与 §4.8 debug 派生列。守护线程自身需健康监控（循环滞后指标，线程死 = 退回误判窗口）。
 
 **受害会话失效 = 两道防线（终审 d1/d2/cold-R1-1 修订，取代 v4「改绑同事务给受害会话槽位置墓碑」）**：LRU 改绑后必须保证受害会话不会继续使用已易主沙箱，且**任何路径**的 acquire 成功都必须立即占位（封 grace 空窗）。v4 原方案「同事务置槽位墓碑」经实施前终审认定不可实施：`SessionSandboxStateStore` 底层 `SandboxAwareMysqlAgentStateStore` → `MysqlAgentStateStore`（agentscope-extensions-mysql 2.0.3）**自管连接**（构造器收裸 `DataSource`、`save/delete` 方法体内部自调 `DataSource.getConnection()`，反汇编实证见 §13 终审 d1），无法并入 `SandboxBindingStore` 的锚行事务；且 slot 键格式 `sandbox/user/{agentId}/{userId}` 为 harness 私有（`SandboxLocator` 明令不手拼）。照原文实施则墓碑与改绑退化为两个独立事务，改绑提交后、墓碑前，受害会话经 P3 connector（`skipHealthCheck(true)`，`OpenSandboxClient.java:233`）直连易主沙箱——恰是墓碑要防的互踩。改为：
 
@@ -719,7 +719,7 @@ platform e2e 已是必需检查，场景在其内部追加（无需改分支保�
 
 | 级别 | 发现 | 修订落点 |
 |---|---|---|
-| P0 | turn_lease 硬寿命 10min 到期物理删行（执行线程不感知）→ >10min turn 被误判 idle 遭 LRU 抢占互踩；A2A 链路从不持有 turn_lease 同理 | busy 判定改双事实源（isHeldStrict OR updated_at 新鲜度，grace=max(3×RENEW_INTERVAL,120s)），应用于 ⑤/预检/debug（§4.2/§4.3/§4.8） |
+| P0 | turn_lease 硬寿命到期物理删行（执行线程不感知；编制时默认 10min，2026-12-03 #937 起默认 15min，判定机制不变）→ >15min turn 仍存在被误判 idle 遭 LRU 抢占互踩窗口；A2A 链路从不持有 turn_lease 同理 | busy 判定改双事实源（isHeldStrict OR updated_at 新鲜度，grace=max(3×RENEW_INTERVAL,120s)），应用于 ⑤/预检/debug（§4.2/§4.3/§4.8） |
 | P1 | 占额 CAS 与落绑定两事务间的崩溃窗口 → 幽灵占额死循环/误抛配额满（最长 ~24h） | PENDING 占额行不变量「计数==行数」（§4.1/§4.2 ②③⑤a） |
 | P1 | 被改绑沙箱仍可经受害会话 P3 槽位 connector 重连（skipHealthCheck 不前置探活）→ 互踩 | 改绑同事务给受害槽位置墓碑（§4.2 ⑤/§4.9） |
 | P1 | 注册表无泄漏兜底：挂死 turn（SSE 取消无终态）→ 无限续期 → 永不过期+永不可抢占 | bornAt 超龄剔除 max(TTL×2,2h)+ERROR 告警+尺寸/年龄指标（§4.4） |

@@ -139,7 +139,7 @@ curl -s -X POST http://localhost:30080/api/v1/auth/login \
 | 路径 | 页面 |
 |------|------|
 | `/console` | 概览（工作空间摘要） |
-| `/console/agents` | Agent 列表；`/console/agents/create` 创建页；`/console/agents/[id]` 详情（六 Tab）；`/console/agents/[id]/edit` 编辑页 |
+| `/console/agents` | Agent 列表；`/console/agents/create` 创建页；`/console/agents/[id]` 详情（七 Tab：概览/调试/会话/技能/版本/调用凭证/记忆）；`/console/agents/[id]/edit` 编辑页 |
 | `/console/agents/[id]/export` | 导出发布页（预填与锁定/发布标记冻结/确认导出/导出单状态轮询与交付物下载） |
 | `/console/agents/templates` | 模板 |
 | `/console/assets/models` | 模型连接（右侧抽屉新建/编辑） |
@@ -149,7 +149,7 @@ curl -s -X POST http://localhost:30080/api/v1/auth/login \
 | `/console/integrations` | 集成登记 |
 | `/console/settings` | 用户侧设置 |
 | `/console/workspace-config` | 空间配置管理（页签：运行时默认 / MCP 连接器模板 / 模型参数 / 沙箱参数 / 仓库与路由；导出发布页预填来源） |
-| `/console/observability` | 观测大盘（占位；可外链 eval-studio） |
+| `/console/observability` | 工具调用监控（本工作空间范围 ToolCallStatsPanel；可外链 eval-studio） |
 
 ### 运维侧（(admin) 布局，仅 admin 角色可达；user 访问预期 403/重定向）
 
@@ -165,6 +165,8 @@ curl -s -X POST http://localhost:30080/api/v1/auth/login \
 | `/admin/publish` | 发布向导（归属空间下拉） |
 | `/admin/assistant` | 发布助手对话 |
 | `/admin/settings` | 平台默认配置（redis/mysql/llm/sandbox，仅表单默认值） |
+| `/admin/memory` | 记忆管理（全平台 Agent×记忆供给状态 + 代签发访问 Key） |
+| `/admin/observability` | 工具调用（全平台视角监控面板） |
 
 ### 重定向与守卫（M0 断言点）
 
@@ -236,7 +238,7 @@ curl -s -X POST $BASE/console/workspaces/<ws-id>/api-keys -H "Authorization: Bea
 
 ## 7. 现成 e2e 套件（回归优先跑这些）
 
-套件位置 `e2e/console-split/`（按模块 m0–m12 一个脚本 + `run-all.sh` 聚合，静态清点 578 处 `assert_*` 断言调用——2026-12-01 静态清点（HEAD 2a5b87d4；口径 `grep -cE 'assert_[a-z_]+' e2e/console-split/m*.sh` 逐文件求和，不含 `lib.sh`），实跑总数以 `run-all.sh` 全跑输出为准；2026-10-17 初版九模块全 PASS 实跑记录见 `docs/implementation/README.md`，2026-10-20 起扩至 11 模块、2026-11-04 起扩至 12 模块（m11 空间配置/跨集群导出）、2026-11-08 起扩至 13 模块（m12 沙箱管理面））：
+套件位置 `e2e/console-split/`（按模块 m0–m12 一个脚本 + `run-all.sh` 聚合，静态清点 580 处 `assert_*` 断言调用——2026-12-06 静态清点（HEAD 091906a0；口径 `grep -cE 'assert_[a-z_]+' e2e/console-split/m*.sh` 逐文件求和，不含 `lib.sh`），实跑总数以 `run-all.sh` 全跑输出为准；2026-10-17 初版九模块全 PASS 实跑记录见 `docs/implementation/README.md`，2026-10-20 起扩至 11 模块、2026-11-04 起扩至 12 模块（m11 空间配置/跨集群导出）、2026-11-08 起扩至 13 模块（m12 沙箱管理面））：
 
 ```bash
 # 全量（顺序 m0→m12）
@@ -249,7 +251,7 @@ BASE=http://localhost:30080/api/v1 ./e2e/console-split/run-all.sh m0 m1
 BASE=http://localhost:30080/api/v1 ./e2e/console-split/run-all.sh m0
 ```
 
-模块与被测面对照：m0 认证与路由分层、m1 运维治理、m2 console 基础（概览/列表/切换器）、m3 创建/编辑主链路（含包契约与 SSE 热生效）、m4 详情六 Tab 与生命周期、m5 模型连接、m6 MCP 连接器、m7 集成、m8 API Key 与成员、m9 技能中心（技能资产/市场/版本管理；版本内容 e2e 仅覆盖「GET content 200 / PUT frontmatter 不匹配 400 / PUT 合法 200」，409 不可变与 zip 覆盖用例未覆盖、黑盒需手工补测，当前仅单测覆盖）、m10 沙箱配置、m11 空间配置与跨集群导出（runtime-defaults 权限矩阵/掩码/导出单创建与失败闭环/交付物下载头）、m12 沙箱管理面（/settings 沙箱组模板 + admin 代理八端点 + console 只读过滤 + 501/401 故障注入 + 未配置 503 引导 + 池名-服务绑定契约正反断言（{服务k8s名}-pool））。原 M9 enforce 三态需独立网关环境改 `ROUTER_AUTH_MODE`、不在本套件（见 10-gateway-auth.md）。
+模块与被测面对照：m0 认证与路由分层、m1 运维治理、m2 console 基础（概览/列表/切换器）、m3 创建/编辑主链路（含包契约与 SSE 热生效）、m4 详情七 Tab 与生命周期、m5 模型连接、m6 MCP 连接器、m7 集成、m8 API Key 与成员、m9 技能中心（技能资产/市场/版本管理；版本内容 e2e 仅覆盖「GET content 200 / PUT frontmatter 不匹配 400 / PUT 合法 200」，409 不可变与 zip 覆盖用例未覆盖、黑盒需手工补测，当前仅单测覆盖）、m10 沙箱配置、m11 空间配置与跨集群导出（runtime-defaults 权限矩阵/掩码/导出单创建与失败闭环/交付物下载头）、m12 沙箱管理面（/settings 沙箱组模板 + admin 代理八端点 + console 只读过滤 + 501/401 故障注入 + 未配置 503 引导 + 池名-服务绑定契约正反断言（{服务k8s名}-pool））。原 M9 enforce 三态需独立网关环境改 `ROUTER_AUTH_MODE`、不在本套件（见 10-gateway-auth.md）。
 
 依赖：`curl`、`jq`、`python3`；m3/m4 涉及真实对话的断言需 LLM 可用（可选传 `LLM_API_KEY/LLM_BASE_URL/LLM_MODEL`，缺省自动从 release-agent env 读取）。
 
