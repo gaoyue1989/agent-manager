@@ -183,7 +183,11 @@ public class RedisSandboxExecutionGuard implements SandboxExecutionGuard {
         }
     }
 
-    private record ResolvedIdentity(String userKey, boolean poisoned, boolean transientError) {}
+    private record ResolvedIdentity(String userKey, boolean poisoned, boolean transientError) {
+        boolean degraded() {
+            return poisoned || transientError;
+        }
+    }
 
     /**
      * 锁键值翻译：USER 范围下 sessionGranularLocks=true 时直接用隔离键原值
