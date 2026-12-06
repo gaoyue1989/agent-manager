@@ -11,8 +11,8 @@
 ## 一、构建镜像
 
 > tag 必须与 `manifests/*.yaml` 中 `image:` 字段一致，否则 apply 后 Pod 拉不到镜像（ImagePullBackOff）。
-> 当前值：`platform-backend:v4`（platform.yaml:296）、`172.20.0.1:5001/platform-frontend:v7`（frontend.yaml:17）、
-> `172.20.0.1:5001/agent-framework:latest`（platform.yaml:304-305 的 AVAILABLE_IMAGES/DEFAULT_IMAGE）。
+> 当前值：`platform-backend:v4`（platform.yaml:270）、`172.20.0.1:5001/platform-frontend:v7`（frontend.yaml:17）、
+> `172.20.0.1:5001/agent-framework:latest`（platform.yaml:280-281 的 AVAILABLE_IMAGES/DEFAULT_IMAGE）。
 
 ```bash
 # 1) agent-framework（业务运行时，Java）——发布助手/业务 Agent 的业务镜像
@@ -384,6 +384,7 @@ jdbc:mysql://oaf-mysql.agent-platform.svc.cluster.local:3306/oaf_checkpoint?useS
    GRANT ALL ON `oaf_checkpoint\_%`.* TO 'oaf'@'%'; FLUSH PRIVILEGES;
    ```
    未派生的存量默认值（共享 `oaf_checkpoint` 库 + 空 Redis 前缀）多服务沿用仍会互相串数据。
+   2026-12-02 起支持 `CHECKPOINT_DB_ISOLATION_MODE=table_prefix`（backend env，默认 `database`=分库派生）：设为 `table_prefix` 时不下分库、改自动注入 `AGENT_DB_TABLE_PREFIX={k8s 名}` 做同库表前缀隔离，适合 MySQL 账号无 `{原库}_%` 建库授权的集群；详见 docs/design/db-table-prefix-isolation-design-261202.md。
 6. backend 重启/升级不影响已在跑的业务服务（数据面不经 backend）；唯一边界：发布等待期（`deploying` 状态）重启 backend 会丢后台注册推进，该服务会停在 `deploying`，用 Republish 解救，业务 Pod 不受影响。
 7. **共享 PVC 名可配**：`PLATFORM_PVC_NAME`（默认 `platform-data`）决定业务 Pod 与 backend 共用的平台数据卷名——环境已有 PVC 用别的名字时设它（Helm 部署即 `persistence.existingClaim`）；变更后需 republish 才刷到业务 Deployment。
 8. **skills-syncd（沙箱技能同步，可选）**：镜像构建/导入 `./scripts/build-skillsync-image.sh`；部署前提与回滚见「五之二 → 4. 技能同步」，排障 runbook 见设计文档 §10.4（docs/design/sandbox-skills-syncd-design-261112.md）。
