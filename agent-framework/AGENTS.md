@@ -110,15 +110,15 @@ agent-framework/
 │   │   │       └── A2AController.java           # POST / (A2A JSON-RPC, 全量透传 SDK)
 │   │   └── resources/
 │   │       ├── application.yml                  # Spring Boot 配置
-│   │       ├── db/migration/                    # Flyway 版本化迁移（V1 基线 e91d1f0 + V2..；表结构/数据演进一律新增 V 文件，禁止构造器手工 DDL）
+│   │       ├── db/migration/                    # Flyway 版本化迁移（V1 基线 e91d1f0 + V2..V21 冻结；V22 起新增迁移放 db/migration-common/，前缀隔离模式走 db/migration-prefixed/ 基线；表结构/数据演进一律新增 V 文件，禁止构造器手工 DDL）
 │   │       ├── static/debug/                    # 调试页面 (拆分架构)
 │   │       │   ├── index.html                   # 调试页入口
 │   │       │   ├── css/                         # 样式 (base/components/layout)
 │   │       │   ├── js/                          # 脚本 (api/app/router/state/utils), mcp-app-host.js (MCP App 卡片宿主)
 │   │       │   └── modules/                     # 功能模块 (chat/tools/config/database/logs/mcp/memory/models/sandbox/skills/workspace)
 │   │       └── static/monitor/                  # 运营监控独立页 (index.html + app.js 入口 + monitor.js 模块，复用 ../debug 的样式与 vendor)
-│   └── test/                                  # 165 个 *Test/*IT 测试文件（2026-11-03 实跑 162 类 / 1752 用例，0 失败 9 跳过；2026-11-04 四核确认）
-├── docs/                                     # 设计与改进方案文档 (54 份：53 篇 Markdown + schema-full.sql, 索引见 docs/README.md)
+│   └── test/                                  # 254 个 *Test/*IT 测试文件（*Test 240 + *IT 14；2026-11-03 实跑快照 162 类 / 1752 用例已过期，待重跑）
+├── docs/                                     # 设计与改进方案文档 (57 份：56 篇 Markdown + schema-full.sql, 索引见 docs/README.md)
 ├── Dockerfile                                # 镜像构建 (多阶段: Maven 构建 → JRE 21 运行)
 ├── Dockerfile.dev                            # 离线开发镜像 (JDK 21 + Maven + 全量依赖缓存)
 ├── Makefile                                  # Maven 封装 (build/test/docker-build/offline 等)
@@ -137,13 +137,14 @@ agent-framework/
 - **MysqlDistributedStore**: AgentState + 工作区文件统一持久化（AgentStateStore 装饰链自内向外：MysqlAgentStateStore → VikingSessionCommitStateStore【OpenViking 会话归档异步 append，OVK_SESSION_COMMIT + AGENT_MEMORY_ENABLED 双开关门控；delegate 落库先行 + 有界队列 500 异步提交，OV session 键 = slot 复合键 `userId:sessionId`，createSession 失败负缓存 30s——issue #418】→ SessionMessageArchiveStateStore【会话消息轨 write-through 归档 session_message，压缩后历史可查】→ AskingContentBackfillStateStore【最外层，ASKING content 回填】；归档开关 `AGENT_HISTORY_ARCHIVE_ENABLED`）
 - **RemoteFilesystemSpec(IsolationScope.USER)**: 按 userId 多租户隔离
 - **MemoryConfig**: 记忆管理（MEMORY.md + memory/，flush 节流）
-- **CompactionConfig**: 上下文压缩（30 条或 80k token 任一命中触发——MCP 大结果场景靠 token 阈值兜底，保留 10 条；`AGENT_COMPACTION_TRIGGER_TOKENS`/`AGENT_COMPACTION_RESERVED_TOKENS` 可调）
+- **CompactionConfig**: 上下文压缩（2026-12-04 起由 AdaptiveCompactionMiddleware 接管：SDK 内置触发显式关闭——`triggerMessages(0)`/`triggerTokens(Integer.MAX_VALUE)` 仅余 emergency 兜底；实际压缩按会话模型窗口动态推导 L2/L3 阈值，`AGENT_COMPACTION_SOFT_CAP_TOKENS` 默认 240000，保留 10 条；详见 [../docs/implementation/adaptive-compaction-optimization.md](../docs/implementation/adaptive-compaction-optimization.md)）
 - **ToolResultEvictionConfig**: 大工具结果卸载
 - **Plan Mode / Skill 自学习**: 启用
 - **Toolkit**: 自定义工具 (BusinessTools) + MCP 工具 (McpToolRegistrar)
 - **WorkspaceInitializer**: OAF → Workspace 转换
 - **Skill L2 市场仓库**: `/config/skills` 注册为 `FileSystemSkillRepository(writeable=false, source="oaf-package")`——HarnessSkillMiddleware 每轮推理重扫，PVC 上技能目录运行中原位变化（新增/修改/删除）无需重启即在下轮生效；目录缺失时跳过（包未携带 skills）
 - **SDK MarketplaceStager 遮蔽（受控分叉，skills-syncd PR-4b 终态）**：`src/main/java/io/agentscope/harness/agent/skill/runtime/MarketplaceStager.java` 同 FQCN 遮蔽 SDK 原类（Spring Boot classes 优先于 lib）——`stage` 零宿主写盘、纯数据合成 StageResult，farm manifest 来自端点 version 响应 skills 名单；**分叉面冻结为仅此类（含嵌套类型），SDK 版本升级必须重 derive（常量/签名断言 + SDK 版本 pin 见 `MarketplaceStagerShadowTest`，遮蔽失效由 `AgentScopeConfig.verifyShadowActive` 启动自检 fail-fast：反射读运行期加载类的 `SHADOW_MARKER` + CodeSource 非 agentscope-harness jar——`SHADOW_MARKER` 必须保持 `String.valueOf(...)` 非常量形态，字面量常量会被 javac 内联致自检失效，issue #426）；设计/维护协议/回滚见 [../docs/design/sdk-stager-shadow-design-261114.md](../docs/design/sdk-stager-shadow-design-261114.md)**
+- **模型可靠性守卫（guard/ 包，config/GuardConfig.java 装配）**：三个守卫中间件经 HarnessAgentFactory 接线（循环输出熔断 + 工具循环熔断 + 漏调工具裁判，默认 loop=`enforce` / missing-tool=`off`（enabled=false），与 `GuardConfig.resolvedMode()` 一致），键与默认值见环境变量表 `AGENT_GUARD_LOOP_*`/`AGENT_GUARD_MISSING_TOOL_*`；详见 [docs/model-reliability-guard-design.md](docs/model-reliability-guard-design.md)
 
 ### 2. AgentRuntimeService — 运行时封装
 
@@ -314,8 +315,9 @@ OAF `deniedTools` 字段控制排除列表。
 
 ## DB Schema 迁移（Flyway，2026-09-28 接入）
 
-表结构/数据演进由 Flyway 管理（`src/main/resources/db/migration/V<N>__<描述>.sql`，命名带来源提交 hash），配置见 `application.yml` 的 `spring.flyway.*`（`baseline-on-migrate=true`，`baseline-version=5`）：
+表结构/数据演进由 Flyway 管理（命名带来源提交 hash），配置见 `application.yml` 的 `spring.flyway.*`（`baseline-on-migrate=true`，`baseline-version=5`）：
 
+- **迁移位置（2026-12-02 起三段式目录）**：默认模式 `classpath:db/migration`（V1–V21 冻结）+ `classpath:db/migration-common`（V22 新增 global_skill_sync 表 / V23 补 session_message/session_user 时间索引，SQL 用 `${table_prefix}` 占位）；设 `AGENT_DB_TABLE_PREFIX` 时改用 `classpath:db/migration-prefixed`（`V1__baseline_v21.sql` 基线，baselineVersion=0）+ db/migration-common（`AgentScopeConfig.java` Flyway 装配处）。
 - **存量库**（有表、无历史表）首启自动基线到 V5，仅执行之后的增量；**全新库**（CI E2E/新环境）从 V1 完整重建；多副本同时启动由历史表锁互斥；迁移失败即启动失败（fail-fast）。
 - **纪律**：演进一律新增 V 文件；禁止修改已合并的 V 文件（checksum 校验拒绝启动）；禁止在 Store 构造器/请求路径手工 DDL（`initSchema/ensureColumn` 模式已移除）；"新机制只写新数据"的改动必须同版本配套存量回填迁移（V6 `session_user` 回填即范例：自洽规范槽位 + unknown/共享 gw-hash 桶守卫 + INSERT IGNORE 幂等）。
 - **迁移必须幂等（FW3 门禁）**：`api-core` 的 FW3 会清空 `flyway_schema_history` 后在**已升级库**上按 baseline(5) 重放 V6→最新。新增迁移的 DDL 一律用 `INFORMATION_SCHEMA` 探测守卫（V7/V11/V12 先例，MySQL 8 无 `ADD COLUMN IF NOT EXISTS`），新表用 `CREATE TABLE IF NOT EXISTS`，数据迁移用 `INSERT IGNORE`/可重复 UPDATE；否则 FW3 及后续复用同库的侧实例会启动失败。
@@ -389,11 +391,16 @@ Store/Bridge 层把 DB/Redis 异常吞成默认值（catch → `false`/`null`）
 | `SANDBOX_ENABLED` | `false` | | 沙箱模式开关（true 时文件操作/Shell 在 OpenSandbox 隔离沙箱执行） |
 | `SANDBOX_IMAGE` | `opensandbox/code-interpreter:v1.1.0` | | 沙箱镜像 |
 | `SANDBOX_TIMEOUT_MINUTES` | `30` | | 沙箱 TTL（分钟；sandbox-pool-opensandbox-design §4.7 语义升级：60→30，从「创建时一次性超时」变为「生命周期 TTL，随 turn 刷新」——T1 create 起点/T2 turn 收尾终刷/T3 在途续期；显式固化 60 的存量服务语义突变见该设计 §10 公告项） |
+| `SANDBOX_REQUEST_TIMEOUT_SECONDS` | `30` | | 建箱/管理面 HTTP 请求超时（秒，oa-1110-repro-fixes-design §2.3b；语义 ≠ `SANDBOX_TIMEOUT_MINUTES` 生命周期 TTL；并发建箱高峰上游排队放大与 `SANDBOX_CREATE_MAX_ATTEMPTS` 重试叠加消化） |
 | `SANDBOX_PROJECTION_ENABLED` | `true` | | 工作区投影开关（issue #27）：关闭后每次 sandbox start 不再 hydrate 投影目录（AGENTS.md/skills 等），降低每轮对话沙箱同步开销；skills 依赖强的包不要关 |
 | `SANDBOX_GUARD_ENABLED` | `true` | | 沙箱并发执行守卫（issue #27，官方 §9 对 USER 范围的建议）：Redis SET NX 串行化同 slot 的沙箱获取，消解并发 hydrate 互踩/端口竞态触发面；锁粒度跟随 slot（2026-10-21，`sessionGranularLocks` 与 `SANDBOX_SESSION_AGENT_ISOLATION` 同源联动）：隔离开启（默认）时锁键=隔离键原值（Channel=每会话一个 slot，同会话互斥由 turn_lease 裁决），关闭时经 session_user 反查真实 userId 组键；Redis 不可用时 fail-open |
 | `SANDBOX_GUARD_LEASE_SECONDS` | `900` | | 守卫租约 TTL（崩溃自愈） |
 | `SANDBOX_SYNC_SKIP_PACKAGE_BASELINE` | `true` | | 沙箱同步跳过包基线文件回写，避免只读技能/包文件重复落库 |
 | `SKILLSYNC_BUNDLE_CACHE_DIR` | 空 | | 本地技能包打包缓存目录（空则走默认临时目录） |
+| `SKILL_STORAGE_TYPE` | `local` | | 全局技能存储后端（#931 技能 S3 托管）：`local` \| `s3`（配套 `SKILL_STORAGE_S3_ENDPOINT`/`_ACCESS_KEY`/`_SECRET_KEY`/`_BUCKET`/`_PREFIX`，S3 项缺省回落 `FILE_STORAGE_S3_*`；bucket 默认 `agent-files`） |
+| `SKILL_STAGING_DIR` | `/oaf-skills-staging` | | 技能暂存目录 |
+| `SKILL_SYNC_INTERVAL_MS` | `5000` | | 全局技能同步轮询间隔（毫秒） |
+| `SKILL_UPGRADE_POLICY` | `merge` | | 全局技能升级策略 |
 | `SANDBOX_SKILLS_SHARED_STORE` | `/skills-store` | | 沙箱内共享只读技能挂载根路径；设为 `off` 可主动关闸以触发降级通道 |
 | `SANDBOX_SKILLS_FALLBACK_MODE` | `push` | | 共享存储缺失/不可用时的技能同步降级模式：`push`（经 OpenSandbox 二进制流式推送至沙箱 store）\| `off`（禁用降级） |
 | `SANDBOX_SKILLS_FALLBACK_STORE_DIR` | `/tmp/.skills-store` | | `push` 降级模式写入沙箱内的目标根目录 |
@@ -423,6 +430,9 @@ Store/Bridge 层把 DB/Redis 异常吞成默认值（catch → `false`/`null`）
 | （JVM 属性）`agent.sandbox.lifecycle.grace-floor-seconds` | `120` | | busy 判定 grace 下限（grace = max(3×RENEW_INTERVAL, 下限)）；e2e 压至 6s 加速 idle 判定（§9.3 环境参数） |
 | （JVM 属性）`agent.sandbox.lifecycle.registry-overage-minutes` | `120` | | 续期注册表 bornAt 超龄剔除下限（剔除阈值 = max(TTL×2, 下限)）；e2e 压至 2min 使 L16 分钟级可测 |
 | `AGENT_CLEANUP_SANDBOX_BINDING_RETENTION_DAYS` | `7` | | 绑定行保留天数（SessionCleanupService 定时清理 §4.1.2）：过期超窗行删 + 计数锚行锁内重算 + 空锚行删 |
+| `AGENT_CLEANUP_SKILL_CACHE_GC_ENABLED` | `true` | | 宿主 `.skills-cache` GC 总开关（工作区为 Pod 本地缓存，可安全回收、下轮重新 stage） |
+| `AGENT_CLEANUP_SKILL_CACHE_RETENTION_DAYS` | `2` | | `.skills-cache` 按龄保留天数 |
+| `AGENT_CLEANUP_SKILL_CACHE_MAX_TOTAL_MB` | `5120` | | `.skills-cache` 容量护栏（MB，超限按最新 mtime 最旧优先逐目录回收；≤0 关闭） |
 | `FILE_UPLOAD_ENABLED` | `true` | | 文件上传开关（其余 FILE_* 见 application.yml / file-upload-download-plan.md：上限 20MB、pending 20、MIME 白名单、存储后端 FILE_STORAGE_TYPE=local/s3） |
 | `FILE_EXTERNAL_URL_PREFIXES` | 空(禁用) | | present_url 外部交付物与 /files/{id} 代理下载共用的 URL 白名单（逗号分隔；裁决规则见工具表 present_url 行与 oaf-tools-extraction-design.md §4.3——代理重定向 `Redirect.NEVER`，每跳 Location 重过白名单，越界 403/循环 502）；发布助手集群内必配 `http://oaf-platform-backend.agent-platform.svc.cluster.local:8080`（Helm 部署的后端 Service 名） |
 | `AGENT_CLEANUP_*` | 见 api.md | | confirm TTL / turn 租约 TTL / 审计与会话保留期 |
@@ -459,6 +469,14 @@ Store/Bridge 层把 DB/Redis 异常吞成默认值（catch → `false`/`null`）
 | `AGENT_BROWSER_ALLOWED_ORIGIN_PATTERNS` | 空 | | VNC WS 握手 Origin 白名单（逗号分隔，Spring `OriginPattern` 语法）；空 = 同源放行。禁止无主机约束通配符（如 `*`、`https://*`、`https://*.*`）；TLS 入口终止或演示前端经代理跨源时必须显式配置 |
 | `AGENT_BROWSER_TRUSTED_PROXY_CIDRS` | 空 | | VNC WS 同源判定的可信代理网段（逗号分隔 CIDR）；仅 TCP 对端命中时才采信 `X-Forwarded-Proto/Host/Port` 改写比对基准（#879 防伪造加固），为空一律按原始请求比对；不替代白名单（注册层 `OriginHandshakeInterceptor` 只看原始请求） |
 | `AGENT_AGUI_*` | 见左 | | AG-UI 协议面（`/agui/runs` + 续传端点，`@ConditionalOnProperty` 装配）：`AGENT_AGUI_ENABLED`=`false` 总开关 / `AGENT_AGUI_EMIT_TOKEN_USAGE`=`true` / `AGENT_AGUI_EMIT_TOOL_CALL_ARGS`=`true` / `AGENT_AGUI_ENABLE_REASONING`=`true` / `AGENT_AGUI_EMIT_SUBAGENT_EVENTS_AS_NATIVE`=`false`（application.yml `agent.agui` 段） |
+| `AGENT_GUARD_LOOP_*` | 见左（15 键） | | 循环输出熔断守卫（ModelOutputLoopGuardMiddleware + ToolCallLoopGuardMiddleware，guard/ 包，docs/model-reliability-guard-design.md）：`AGENT_GUARD_LOOP_ENABLED`=`true` / `MODE`=`enforce`（shadow\|enforce）/ `WINDOW_CHARS`=`2048` / `CHECK_INTERVAL_CHARS`=`24` / `MIN_WINDOW_CHARS`=`128` / `MIN_SUBSTRING_LEN`=`16` / `MAX_SUBSTRING_LEN`=`128` / `SUBSTRING_REPEAT_THRESHOLD`=`3` / `SENTENCE_REPEAT_THRESHOLD`=`5` / `MAX_REPETITION_RETRIES`=`1` / `TOOL_SAME_ARGS_CONSECUTIVE_LIMIT`=`3` / `TOOL_SAME_ARGS_TOTAL_LIMIT`=`4` / `TOOL_CONSECUTIVE_ERROR_LIMIT`=`3` / `MAX_TOOL_LOOP_INTERVENTIONS`=`2` / `EXEMPT_TOOLS`=`browser_snapshot,*_status,get_*_status`（application.yml `agent.guard.loop` 段 / GuardConfig @DefaultValue） |
+| `AGENT_GUARD_MISSING_TOOL_*` | 见左（10 键） | | 漏调工具裁判守卫（MissingToolCallGuardMiddleware，LLM judge 判定回复未调声明工具时 nudge）：`AGENT_GUARD_MISSING_TOOL_ENABLED`=`false`（默认关）/ `MODE`=`shadow`（shadow\|enforce）/ `MODEL_ID`=`mimo-v2.6-flash` / `TIMEOUT_MS`=`5000` / `MAX_TOKENS`=`128` / `MIN_CONFIDENCE`=`0.75` / `MAX_NUDGES`=`2` / `JUDGE_ALL`=`false` / `SHORT_REPLY_MAX_CHARS`=`400` / `MAX_CONCURRENT_JUDGES`=`16`（application.yml `agent.guard.missing-tool` 段） |
+| `AGENT_COMPACTION_SOFT_CAP_TOKENS` | `240000` | | 自适应压缩 L3 软上限（L3 = min(0.72×可用预算, 本值)；AdaptiveCompactionMiddleware 按会话模型窗口动态推导 L2/L3 阈值，详见 [../docs/implementation/adaptive-compaction-optimization.md](../docs/implementation/adaptive-compaction-optimization.md)） |
+| `AGENT_COMPACTION_MODEL_ID` | 空 | | 压缩摘要模型 id（空 = 回落主模型）；配合 `AGENT_COMPACTION_SUMMARY_PROMPT`（空 = SDK 默认摘要 prompt） |
+| `AGENT_TOOL_EVICTION_ENABLED` / `_MAX_CHARS` / `_PREVIEW_CHARS` | `true` / `20000` / `1500` | | 大工具结果卸载开关/卸载阈值（字符）/卸载后保留预览长度（application.yml `agent.tool-eviction-*`） |
+| `AGENT_PLAN_MODE_ENABLED` | `true` | | Plan Mode 开关（HarnessAgentFactory `enablePlanMode`） |
+| `AGENT_SKILL_MANAGE_ENABLED` | `true` | | skill_manage 工具启用开关（`harness.skillManageEnabled()` → `enableSkillManageTool`） |
+| `AGENT_WORKSPACE_REFRESH_AGENTS_MD` | `false` | | 工作区 AGENTS.md 哈希可选刷新开关 |
 | `AGENT_MCP_HEALTH_INTERVAL_SECONDS` | `30` | | MCP 连接看门狗探测周期秒（McpConnectionWatchdog）：listTools 短超时探活共享缓存句柄，失联对句柄原地换芯（build+握手成功才 swap，存量会话免重注册自愈，issue #348）；缓存无句柄 compensate 补建；≤0 关闭；OAF reload 进行中让位 |
 | `AGENT_MCP_HEALTH_TIMEOUT_SECONDS` | `5` | | 单次 listTools 探活超时秒 |
 | `AGENT_MEMORY_PROVIDER` | `local` | | 记忆后端提供方：`local`（本地/MySQL）\| `openviking`（OpenViking 语义记忆） |
@@ -540,7 +558,7 @@ Store/Bridge 层把 DB/Redis 异常吞成默认值（catch → `false`/`null`）
 | PUT | `/skills/users/{name}` | 新建/覆盖当前用户 SKILL.md（个人覆盖；单文件 ≤1MB）。**生效范围分档（务必看）**：非沙箱档（SANDBOX_ENABLED=false）下轮会话生效；沙箱档写 agent_fs KV 并由「会话开始物化 L4」在该用户下一个 turn 投影进容器 `/workspace/skills` 生效。写入同时置写侧栅栏 `/{name}/.admin-override`：同代容器内旧副本在下次 call 结束时**不会**把该 KV 写入改回容器版本；代价是该技能在容器内用 skill_manage 的后续修改也不再回写落库（删除该技能可清除栅栏）。重新写入/下发自动清除禁用标记（恢复启用） |
 | PUT | `/skills/users/{name}/toggle` | **启停个人技能**（仅对有 L4 个人覆盖的技能可用，无覆盖 → 404）：禁用写 `/{name}/.disabled` 元数据标记，启用清除之；返回 `{userId, name, enabled, message}`。禁用后该技能对外不可用：`/skills/available`、`/Skill` 合并视图排除（连同包内同名基线）、沙箱物化与回写跳过；**模型侧 SDK 自动技能清单**（`<available_skills>`）与 `load_skill_through_path` 亦排除——`SkillDisabledFilterMiddleware` 把 L2 包内 + L4 个人禁用名以 per-call `SkillFilter` overlay 注入 RuntimeContext（SDK `effectiveFilter = builderFilter.overlay(ctx.filter)`） |
 | POST | `/skills/users/upload` | **zip 上传个人技能**（multipart `file`，≤10MB；文本单文件 ≤1MB、单技能总大小 ≤20MB（含资源文件）、文件数 ≤200；图片等资源文件不参与单文件上限）：解压→定位 SKILL.md（支持扁平或**多层包裹目录**，用户常对整个文件夹压缩；条目名 UTF-8 失败自动回退 GBK，兼容 Windows 中文文件名）→技能名取 frontmatter `name`（回落包裹目录名/文件名）→同名**覆盖**（全量替换 + 失败回滚）；文本编码 **UTF-8 优先、GBK 自动转码**（SKILL.md/脚本 ANSI 保存可直接上传）；真正的二进制（图片等）**跳过并列入响应 `skipped`**（KV 只存字符串；UTF-8/GBK 都解不出才 400 拒绝）；**与包内公共技能重名的新建上传 409 `name_conflicts_with_package`**（改名后重传；已有同名 L4 覆盖时按更新放行）；响应 `{name, action, files, skipped, version}`；同样置写侧栅栏 |
-| POST | `/skills/users/validate` | **Skill 安装包预校验**（multipart `file`，≤10MB；只读）：与 upload 共用同一解析/扫描实现（解压、定位 SKILL.md、命名、包内重名、逐文件规则），不写 agent_fs；**始终 HTTP 200** + `valid`，`errors[{code,path,message,fix}]` 给出失败原因与改法，`warnings[]` 为可安装提示，`files[]` 标注 `ok/skipped/ignored/invalid`；`action=updated` 表示将覆盖已有个人技能 |
+| POST | `/skills/users/validate` | **Skill 安装包预校验**（multipart `file`，≤10MB；只读）：与 upload 共用同一解析/扫描实现（解压、定位 SKILL.md、命名、包内重名、逐文件规则），不写 agent_fs；**校验结论路径恒 200** + `valid/errors`（`errors[{code,path,message,fix}]` 给出失败原因与改法），空文件、身份非法仍 400，内部异常 500；`warnings[]` 为可安装提示，`files[]` 标注 `ok/skipped/ignored/invalid`；`action=updated` 表示将覆盖已有个人技能 |
 | DELETE | `/skills/users/{name}` | 删除当前用户个人覆盖（全部文件，写 KV 删除标记 `/{name}/.deleted` 防回写复活，并清除写侧栅栏；响应带 `tombstone`=标记名+清除方式）→ 有包内同名技能则回落基线，否则该技能消失。**标记无 TTL**：该用户此后在同代（及后续）容器内用 skill_manage 重建同名技能不会被回写落库，需管理面重新写入或从包内下发才清除标记。沙箱档下删除作用于 KV + tombstone：会话开始物化时不再写回容器，但容器内旧副本在容器换代前仍可能对该用户可见 |
 | POST | `/skills/users/{name}/sync-from-package` | 把包内同名技能以包内清单为准**全量替换**为当前用户个人版本（含 scripts/ 等资源；差集清理多余旧文件、失败回滚）；文本 UTF-8/GBK 自动转码，非文本文件显式跳过并列入响应 `skipped`；同样置写侧栅栏 `/{name}/.admin-override` |
 | GET | `/debug/user-skills` | **全量用户索引**（运维/调试用途，仅此入口；与 `UserSkillService.listUsers` 同源；触顶截断带 `truncated=true`；索引查询失败 500） |
@@ -669,12 +687,13 @@ Nexus 私有源接入、离线开发完整说明见 [docs/offline-dev-image.md](
 
 ```bash
 mvn test     # 2026-11-03 实跑：1752 用例、0 失败、0 错误、9 跳过、BUILD SUCCESS（~2min，JDK 21）
-             # （2026-11-03 快照；按当前注解数静态推算 surefire 可跑约 1795−28=1767，未实跑）
-             # 实跑 162 个测试类。静态注解清点为 166 文件 / 1795 个 @Test（2026-11-06 静态清点，HEAD
-             # 8461ea4；较 2026-11-04 对齐时点 785cc64 的 1780 净增 15），差额 28 全部来自
-             # 9 支按命名不参与 surefire 的 *IT（RedisEventLogIT 10 / SessionEventStoreCrossReplicaIT 6 /
+             # ——该实跑数为 2026-11-03 旧快照，窗口内新增大量测试类，待重跑刷新
+             # （静态注解清点 2026-12-06，HEAD 091906a0：3063 个 @Test / 255 个含 @Test 文件，差额来自
+             # 14 支按命名不参与 surefire 的 *IT 共 51 注解，需 -Dtest= 显式跑：RedisEventLogIT 10 /
+             # SessionContextStoreMySqlIT 11 / SandboxBindingStoreMySqlIT 8 / SessionEventStoreCrossReplicaIT 6 /
              # S3FileStorageIT 3 / ModelConfigStoreMySqlIT 2 / A2aJobRedisStoreIT 2 / ProtocolRedisEventBusIT 2 /
-             # ThreadHistoryConfirmIT 1 / SessionUserStoreMySqlIT 1 / TurnStopStoreMySqlIT 1），需 -Dtest= 显式跑
+             # MonitorToolsJoinIT 2 / BrowserControlStoreRedisIT 1 / BrowserViewTicketStoreRedisIT 1 /
+             # ThreadHistoryConfirmIT 1 / SessionUserStoreMySqlIT 1 / TurnStopStoreMySqlIT 1）
              # 跳过的 9 例 = OpenSandboxApiIntegrationTest 4（需真实 OpenSandbox Server 可达）+
              #   RedisSandboxExecutionGuardConcurrencyVerifyTest 4（e2e-redis :16379 不可达时跳过）+
              #   SkillManageServiceTest 1（root 绕过 POSIX 权限，无法模拟不可删除目录）
@@ -683,20 +702,21 @@ mvn -o test  # 离线模式 (离线开发镜像内；2026-11-03 实跑同为 175
 
 ### E2E（GitHub Actions 实测 + 本地可复现）
 
-`e2e/` 目录承载 CI 级黑盒 E2E（Playwright，设计文档 [docs/e2e-ci-plan.md](docs/e2e-ci-plan.md)），随 agent-framework-ci 触发，八个 E2E job 并行（API/UI 组经 `./scripts/run.sh <组>` 分派）：
+`e2e/` 目录承载 CI 级黑盒 E2E（Playwright，设计文档 [docs/e2e-ci-plan.md](docs/e2e-ci-plan.md)），随 agent-framework-ci 触发，九个 E2E job 并行（其中 e2e-sandbox-lifecycle 按 matrix 拆「借出/续期」+「复用/HITL」两分支并行，agent-framework-ci.yml:350-357，fail-fast: false；API/UI 组经 `./scripts/run.sh <组>` 分派）：
 
 | job | 内容 |
 |-----|------|
 | e2e-core | api-core + api-models + api-reload + ui：S 基础 / SEC 会话隔离 / F 文件上传下载 / H HITL / M MCP Apps / DR 结果直返 / A A2A / SKL 会话技能白名单 / SK 用户技能 / FW 槽位 + MOD 模型管理 + RL OAF reload + U Debug 页 UI + CX 会话上下文注入 + PA 预置一问一答轮次（必需检查） |
 | e2e-multi | R 组多副本（api-multi + ui-multi + api-multi-kill：双实例 + nginx 轮询，断连续传/kill 接管/并发 confirm 互斥/事件对账/跨副本会话上下文 R7/跨副本预置轮 R8）+ U9（必需检查） |
 | e2e-sandbox | X 组沙箱（api-sandbox，mock OpenSandbox Server：Shell/文件/USER 隔离/GC 降级/pending 限流）（必需检查） |
+| e2e-sandbox-lifecycle | L 组沙箱生命周期 L1~L21（matrix 两分支分别跑 playwright project api-sandbox-lifecycle / api-sandbox-lifecycle-reuse，见 e2e/scripts/run.sh:23-24：借出/续期=配额认领、LRU 复用、TTL 在途续期、停止/抢占、死绑定 GC、lifecycle-off 基线对照 L8；复用/HITL=保留窗 HITL、换代 sandbox_rebuilt 帧等；非必需，观察期后由管理员转必需，见 sandbox-pool-opensandbox-design §9.5 与根 AGENTS.md「九项必需检查」） |
 | e2e-protocol-multi | P 组协议多副本（api-protocol-multi：lead×2 + member×2 共享 MySQL/Redis，委派链路跨副本正确性 + EventBus 跨副本对账 + A2A Job 同键收敛）（必需检查） |
 | e2e-agui | AG 组 AG-UI 协议面（api-agui，单实例 `AGENT_AGUI_ENABLED=true`：帧序/跨面可见/HITL interrupt+resume/断联续传；非必需） |
 | e2e-router | RT 组路由模式（api-router，nginx 子路径 router 全链路：前缀剥除 + X-Forwarded-Prefix 端到端/SSE 续传/上传/Debug Console 302 与负向语义，纯 HTTP 断言；非必需） |
 | e2e-protocol | T 组先行（api-protocol，双实例=存量+协议开启：`/tasks` 强制 token/存量零影响/卡片 agent_protocol 透出 + J 组 A2A Job，纯 HTTP 断言；非必需） |
 | e2e-plugin | 工具插件部署冒烟（`scripts/plugin-smoke.sh`，非 Playwright：现场编译插件 jar + 自起进程，断言 SPI 注册链路 / `/tools?includeInternal` 运行时注册集 / OAF reload 存活 / deniedTools 剔除 / 自定义工具三态权限；非必需） |
 
-另有 `eval-selftest`（`bench/eval/flywheel.py selftest`，零网络零 LLM）与 `eval-offline-replay`（`bench/eval/tests/e2e_offline_loop.py --offline`）两个评测 job——联机 `run/verify` 需真实 LLM 与共享实例，仍不进门禁。
+另有 `eval-selftest`（`bench/eval/flywheel.py selftest`，零网络零 LLM）与 `eval-replay-offline`（`bench/eval/tests/e2e_offline_loop.py --offline`）两个评测 job——联机 `run/verify` 需真实 LLM 与共享实例，仍不进门禁。
 
 - **mock 架构 = 真实服务录制回放**：LLM 响应来自真实 LLM 录制件（`e2e/mock/fixtures/llm/`），沙箱协议来自本机真实 OpenSandbox Server 录制件（`e2e/mock/fixtures/sandbox/`）；场景标记 `[E2E:*]` 只做路由。录制脚本 `scripts/record-*.mjs` 仅开发机使用（密钥走 .env.secrets），CI 纯回放零密钥
 - 环境编排 `scripts/env-up.sh / env-down.sh / run.sh`，CI 与本地同路径；`npm run check:fixtures` 校验录制件覆盖与脱敏。`plugin-smoke.sh` 自带编排，基础设施端口由 `MYSQL_URL`/`REDIS_URL` 推导（CI 3306/6379、本地 3307/16379 同路径）

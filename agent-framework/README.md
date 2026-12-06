@@ -5,7 +5,7 @@
 
 - 版本：v2.1.0（Spring Boot 3.3.5 / JDK 21 / Maven 3.9+）
 - 默认端口：`8100`
-- 测试：1752 个用例 / 0 失败 / 9 跳过（2026-11-03 `mvn test` 实跑；跳过 = 4 个 `SANDBOX_IT` 门控沙箱 API 集成用例 + 4 个真实 Redis 并发实测用例（e2e-redis :16379 不可达时跳过）+ 1 个 root 环境文件权限用例）；截至 HEAD（8461ea4）静态清点 1795 个 @Test / 166 个含 @Test 文件，其中 28 个属 9 支 *IT（不参与 surefire），较实跑快照净增 15 个 @Test，实跑需重测
+- 测试：1752 个用例 / 0 失败 / 9 跳过（2026-11-03 `mvn test` 实跑旧快照，待重测；跳过 = 4 个 `SANDBOX_IT` 门控沙箱 API 集成用例 + 4 个真实 Redis 并发实测用例（e2e-redis :16379 不可达时跳过）+ 1 个 root 环境文件权限用例）；截至 HEAD（091906a0，2026-12-06）静态清点 3063 个 @Test / 255 个含 @Test 文件，其中 51 个注解属 14 支 *IT（不参与 surefire），实跑需重测
 - 部署形态：单 Agent 多副本无状态水平扩展
 
 ---
@@ -33,9 +33,9 @@ agent-framework/
 │   │   └── resources/
 │   │       ├── application.yml                  # Spring Boot 配置
 │   │       └── static/debug/                    # 调试页面（拆分架构：index.html + css/js/modules）
-│   └── test/                                    # 165 个测试文件（*Test 156 + *IT 9；2026-11-03 实跑 162 类 / 1752 用例 / 9 跳过）
+│   └── test/                                    # 254 个测试文件（*Test 240 + *IT 14；2026-11-03 实跑快照 162 类 / 1752 用例已过期，待重跑）
 ├── example/                                     # 示例包（审批 Demo：HITL + MCP App 卡片）
-├── docs/                                        # 设计与改进方案（54 份：53 篇 Markdown + schema-full.sql，索引见 docs/README.md）
+├── docs/                                        # 设计与改进方案（57 份：56 篇 Markdown + schema-full.sql，索引见 docs/README.md）
 └── README.md                                    # 本文件
 ```
 
@@ -138,7 +138,7 @@ config/                                  # AGENT_CONFIG_DIR（默认 /config）
 | GET | `/health` | 健康检查 |
 | GET | `/.well-known/agent-card.json` | Agent Card |
 | GET | `/skills` | 技能列表（frontmatter 声明 ∪ `/config/skills` 目录事实合并） |
-| GET/POST/PUT/DELETE | `/skills/users/*` | 个人技能（L4）管理面：列表 / 内容（`{name}`、`?file=`）/ 下载 zip / 新建覆盖（PUT）/ 启停（`/toggle`）/ zip 上传（`/upload`）/ 包内同步（`/sync-from-package`）/ 删除；身份取 `X-User-Id` 头（缺失/非法 400），详见 AGENTS.md §服务端点 |
+| GET/POST/PUT/DELETE | `/skills/users/*` | 个人技能（L4）管理面：列表 / 内容（`{name}`、`?file=`）/ 下载 zip / 新建覆盖（PUT）/ 启停（`/toggle`）/ zip 上传（`/upload`）/ 预校验（`POST /skills/users/validate`，只读，校验结论恒 200 + valid/errors）/ 包内同步（`/sync-from-package`）/ 删除；身份取 `X-User-Id` 头（缺失/非法 400），详见 AGENTS.md §服务端点 |
 | GET | `/mcp` | MCP 服务器列表 |
 | GET | `/tools` | 工具列表 |
 | GET | `/debug` | 调试页面（302 → `/debug/`） |
@@ -263,9 +263,9 @@ TurnLeaseStore.acquire()  ── 抢租约（wait 15s 发 waiting 帧，120s 超
 ## 测试
 
 ```bash
-mvn test                                  # 2026-11-03 实跑：162 类 / 1752 用例 / 0 失败 / 9 跳过
+mvn test                                  # 2026-11-03 实跑：162 类 / 1752 用例 / 0 失败 / 9 跳过（旧快照，待重测）
                                           # （跳过 4 SANDBOX_IT 沙箱集成 + 4 真实 Redis 并发实测 + 1 root 环境权限用例）
-                                          # （截至 HEAD 8461ea4 静态清点 1795 个 @Test / 166 个含 @Test 文件，其中 28 个属 9 支 *IT 不参与 surefire，实跑需重测）
+                                          # （截至 HEAD 091906a0 静态清点 3063 个 @Test / 255 个含 @Test 文件，其中 51 个注解属 14 支 *IT 不参与 surefire，实跑需重测）
 mvn -o test                               # 离线模式（离线开发镜像内）
 ```
 

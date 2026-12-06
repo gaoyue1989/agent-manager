@@ -145,7 +145,7 @@ Agent 支持 **两层动态技能仓库** + **请求级灵活调度**：
 |------|--------------|------------------|
 | **记忆总开关** | `AGENT_MEMORY_ENABLED` | 默认 `true`；设为 `false` 完全关闭记忆工具与整合任务，沙箱不再注入/回写记忆文件 |
 | **记忆后端** | `AGENT_MEMORY_PROVIDER` | `local`（默认，基于 `agent_fs` 的 `MEMORY.md` + `memory/`，10 分钟 flush 节流）或 `openviking`（OpenViking 语义记忆接管，配套 `OPENVIKING_URL`/`OPENVIKING_ACCOUNT`/`OVK_ADMIN_KEY`/`OVK_SESSION_COMMIT`/`OVK_MCP_SHARED_CONTEXT`） |
-| **上下文自动压缩** | `AGENT_COMPACTION_TRIGGER_TOKENS` / `AGENT_COMPACTION_RESERVED_TOKENS` | 消息数达 30 条或 Token 估算达 80k 任一命中时自动压缩旧历史并保留最近 10 条 |
+| **上下文自动压缩** | `AGENT_COMPACTION_SOFT_CAP_TOKENS`（默认 240000）/ `AGENT_COMPACTION_MODEL_ID` / `AGENT_COMPACTION_SUMMARY_PROMPT` | 由 AdaptiveCompactionMiddleware 按会话模型窗口（contextLength/maxTokens/enableThinking）动态推导 L2/L3 阈值并剥离历史思考块；`AGENT_COMPACTION_TRIGGER_MESSAGES`/`TOKENS` 仅余 SDK emergency 兜底、不再驱动压缩；保留 keep-messages=10。详见 docs/implementation/adaptive-compaction-optimization.md |
 | **历史双源归档** | `AGENT_HISTORY_ARCHIVE_ENABLED` | 默认 `true`；每次状态落库同步归档至 `session_message` 表，保证上下文压缩后用户仍可在前端分页回溯完整历史（带 `role=compaction` 分隔条） |
 | **工具输出历史截断** | `AGENT_HISTORY_TOOL_OUTPUT_MAX_CHARS` | 默认 `8000` 字符（`<=0` 不截断），防止超大工具结果拖慢历史加载 |
 

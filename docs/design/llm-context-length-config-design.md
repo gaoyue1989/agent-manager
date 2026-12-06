@@ -90,6 +90,18 @@ env 本就是自由 KV，无需改 backend/frontend：
 的固定兜底触发；配置后压缩触发点按 `配置值 - 20000` 自适应（`keepTokens` 亦随之变化）。
 即原先「只打通入口」的判断已被框架升级兑现，token 触发压缩落地。
 
+> **2026-12-04 起压缩触发已被自适应压缩取代**：HarnessAgentFactory 现显式设
+> `CompactionConfig.builder().triggerMessages(0).triggerTokens(Integer.MAX_VALUE)`
+> （HarnessAgentFactory.java:538-547），SDK CompactionMiddleware 的两条触发路径均不再生效
+> （shouldCompact 要求 triggerMessages>0 或 token 达阈值，分别被 0 关闭/恒为 MAX_VALUE 不满足；
+> resolveEffectiveConfig 在 triggerTokens≠0 时跳过窗口派生触发）。本节『默认 token 模式恒成立、
+> 压缩触发点=配置值−20000、LLM_CONTEXT_LENGTH 经 SDK 触发路径兑现』的结论不再成立。
+> 压缩触发改由 AdaptiveCompactionMiddleware（HarnessAgentFactory.java:336-341 注册）每轮经
+> ModelCatalog.resolveBudget 取窗动态推导（AdaptiveCompactionMiddleware.java:196,219-249），
+> LLM_CONTEXT_LENGTH 仍为其兜底窗口来源（ModelCatalog.java:102）。另注：SDK 动态模式判定实为
+> `(triggerTokens == 0) || (keepTokens == -1)`（2.0.3/2.0.4 jar 字节码核实，上文『且』表述不准）；
+> 运行版本已升级 2.0.4（pom.xml:25）。见 docs/implementation/adaptive-compaction-optimization.md。
+
 ## 6. 测试与文档同步
 
 ### 6.1 测试
