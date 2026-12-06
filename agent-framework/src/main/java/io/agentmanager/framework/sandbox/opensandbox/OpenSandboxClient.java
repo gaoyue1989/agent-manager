@@ -232,6 +232,7 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
             options.isSkillRevisionGateEnabled(), options.isSyncSnapshotDiffEnabled());
         bindUserKey(sandbox);
         sandbox.setSessionId(sid);
+        sandbox.setLifecycleSessionId(sid);
         // 被动兜底（§6.2.4 双保险）：新容器启动时，本会话 injected 上传文件回滚 pending
         // → 本 turn 注入。防 delete 崩溃导致状态 stuck 在新容器漏注入。
         // session 单条件（issue #345）：sid 缺失则跳过——user 维度回滚会波及他 session 行
@@ -277,6 +278,7 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
             options.isSkillRevisionGateEnabled(), options.isSyncSnapshotDiffEnabled());
         bindUserKey(sandbox);
         sandbox.setSessionId(sessionId);
+        sandbox.setLifecycleSessionId(sessionId);
         sandbox.injectPendingUploads();
         return sandbox;
     }
@@ -440,6 +442,7 @@ public class OpenSandboxClient implements SandboxClient<OpenSandboxClientOptions
             options.isSkillRevisionGateEnabled(), options.isSyncSnapshotDiffEnabled());
         bindUserKey(sandbox);
         sandbox.setSessionId(sid);
+        sandbox.setLifecycleSessionId(sid);
         // 上传文件注入：恢复会话后立即执行（同 create）
         sandbox.injectPendingUploads();
         return sandbox;
