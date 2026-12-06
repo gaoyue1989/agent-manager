@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -84,5 +85,42 @@ func TestParseSkillFrontmatter(t *testing.T) {
 	name, desc, ok := parseSkillFrontmatter("---\nname: a\ndescription: b\n---\nbody\n---\nmore")
 	if !ok || name != "a" || desc != "b" {
 		t.Fatalf("got %q %q ok=%v", name, desc, ok)
+	}
+}
+
+// TestRewriteSkillFrontmatterName 落盘 SKILL.md frontmatter name 重写（调用方
+// skillcenter.go:295/:938）：变异保留 BOM/body/其余 frontmatter 键；name 已相等时
+// 原样返回（no-op）；frontmatter 无 name 键原样返回（不产生 re-marshal 副作用）。
+func TestRewriteSkillFrontmatterName(t *testing.T) {
+	// BOM 保留 + 仅 name 变异 + body 原样（输出确定性，整文比对）
+	in := []byte("\ufeff---\nname: old\ndescription: d\n---\nbody")
+	want := "\ufeff---\nname: new\ndescription: d\n---\nbody"
+	if got := rewriteSkillFrontmatterName(in, "new"); string(got) != want {
+		t.Fatalf("rewrite mismatch:\n got %q\nwant %q", string(got), want)
+	}
+
+	// description 与额外 frontmatter 键（homepage）保留、body 后缀原样
+	in2 := []byte("---\nname: old\ndescription: Get current weather and forecasts\nhomepage: https://wttr.in/:help\n---\n# Weather\ncurl wttr.in\n")
+	got2 := rewriteSkillFrontmatterName(in2, "new-name")
+	s := string(got2)
+	for _, frag := range []string{"name: new-name", "description: Get current weather and forecasts", "homepage: https://wttr.in/:help", "---\n# Weather\ncurl wttr.in\n"} {
+		if !strings.Contains(s, frag) {
+			t.Fatalf("rewrite dropped %q:\n%s", frag, s)
+		}
+	}
+	if name, desc, ok := parseSkillFrontmatter(s); !ok || name != "new-name" || desc != "Get current weather and forecasts" {
+		t.Fatalf("rewritten frontmatter parse wrong: %q %q %v", name, desc, ok)
+	}
+
+	// name 已相等 → 原样返回
+	same := []byte("---\nname: old\ndescription: d\n---\nbody")
+	if got := rewriteSkillFrontmatterName(same, "old"); !bytes.Equal(got, same) {
+		t.Fatalf("equal name must return input unchanged: %q", string(got))
+	}
+
+	// frontmatter 无 name 键 → 原样返回
+	noName := []byte("---\ndescription: d\n---\nbody")
+	if got := rewriteSkillFrontmatterName(noName, "new"); !bytes.Equal(got, noName) {
+		t.Fatalf("no name key must return input unchanged: %q", string(got))
 	}
 }

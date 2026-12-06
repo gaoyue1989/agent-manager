@@ -28,6 +28,41 @@ func TestListKeywordFilter(t *testing.T) {
 	}
 }
 
+// 关键字含 LIKE 通配符必须按字面量匹配（escapeLike + ESCAPE '!' 查询路径）：
+// 造 a_b/axb 两行——_ 转义失效时 pattern %a_b% 以单字符通配额外命中 axb（其 display_name
+// 与 k8s_name oaf-axb 均含 a?b，命中数 1 vs 2 可判别）；% 转义失效时 pattern %%% 命中全部行。
+func TestListKeywordLikeEscape(t *testing.T) {
+	core, _, done := newTestCore(t)
+	defer done()
+	pkg := uploadTestPkg(t, core, "")
+	if _, err := core.Publish(PublishRequest{PackageID: pkg.ID, Name: "a_b"}); err != nil {
+		t.Fatal(err)
+	}
+	pkg2 := uploadTestPkg(t, core, "2")
+	if _, err := core.Publish(PublishRequest{PackageID: pkg2.ID, Name: "axb"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// _ 按字面量：恰命中 a_b 一行
+	byUnderscore, err := core.List("", "a_b", 0, 0)
+	if err != nil || len(byUnderscore) != 1 {
+		t.Fatalf("keyword a_b: err=%v n=%d", err, len(byUnderscore))
+	}
+	if byUnderscore[0].DisplayName != "a_b" {
+		t.Fatalf("keyword a_b matched %q", byUnderscore[0].DisplayName)
+	}
+	// 正向对照：普通关键字过滤本身可用（排除假阴性）
+	byExact, err := core.List("", "axb", 0, 0)
+	if err != nil || len(byExact) != 1 {
+		t.Fatalf("keyword axb: err=%v n=%d", err, len(byExact))
+	}
+	// % 按字面量：不允许通配全部行
+	byPercent, err := core.List("", "%", 0, 0)
+	if err != nil || len(byPercent) != 0 {
+		t.Fatalf("keyword %%: err=%v n=%d", err, len(byPercent))
+	}
+}
+
 func TestListBulkPodsSingleK8sCall(t *testing.T) {
 	core, fk, done := newTestCore(t)
 	defer done()
