@@ -32,6 +32,11 @@ const TABLES = ['agent_state', 'agent_fs', 'confirm_context', 'turn_lease', 'ses
   'sandbox_user',
   'sandbox_binding',
   'global_skill_sync',
+  // V19 的 session_context 同理（会话级上下文 KV）
+  'session_context',
+  // V20 的 skill_state 同理（技能禁用态，主键 agent_slug+skill_name 非会话维度，
+  // 残留会让上一轮的禁用配置跨轮影响下一轮）
+  'skill_state',
   // Flyway 历史表：不清掉的话，实例重启后 Flyway 认为迁移已应用、不会重建上面被 DROP 的表
   'flyway_schema_history'];
 

@@ -402,4 +402,38 @@ class TurnLeaseGuardTest {
         verify(store, times(0)).release("sid-exp", "tok-exp");
     }
 
+    @Test
+    void renewLossAfterBeginReleaseTransitionsReleasingToLostByTakeover() {
+        // beginRelease 已把状态推进到 RELEASING（续租闸门已关）之后，阻塞在 store.renew
+        // 里的那一拍仍可能带回 LOST（接管发生在这个极短窗口内）：必须照常迁移到丢锁态，
+        // 否则收尾路径会把属于接管者的窗口当健康租约去 flush、与新 owner 重叠写 seq。
+        // lostAfter 取 ≈30s 排除时间判据干扰：isLost 只能来自 RELEASING→LOST_BY_TAKEOVER 迁移。
+        var stuck = new CountDownLatch(1);
+        stubIntervals(Duration.ofMillis(20), Duration.ofSeconds(30));
+        when(store.renew("sid", "tok")).thenAnswer(inv -> {
+            try {
+                stuck.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return TurnLeaseStore.RenewOutcome.LOST;
+        });
+
+        guard = new TurnLeaseGuard(store, "sid", "tok");
+
+        assertTrue(renewCalledAtLeast(1, 1000),
+            "renewOnce 已通过 ACTIVE 检查并阻塞在 store.renew 中");
+        assertFalse(guard.isLost(), "阻塞期间尚未返回 LOST，不得提前判定丢锁");
+        assertTrue(guard.beginRelease(), "ACTIVE→RELEASING 抢到收尾权");
+
+        stuck.countDown();
+
+        assertTrue(awaitTrue(guard::isLost, 2000),
+            "RELEASING 途中收到 LOST 必须迁移到丢锁态");
+        assertEquals("lease_lost", guard.lostReason(),
+            "接管丢锁的终态帧原因与 FORCE_RELEASING 的 max_lifetime_exceeded 区分");
+        guard.release();
+        verify(store, never()).release("sid", "tok");
+    }
+
 }
