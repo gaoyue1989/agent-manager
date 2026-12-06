@@ -103,6 +103,7 @@ public class OpenSandbox extends AbstractBaseSandbox
     private volatile String userKey;
     /** 本沙箱代绑定的会话键（chat=前端 sid；上传注入按它过滤 pending，见 setSessionId） */
     private volatile String sessionId;
+    private volatile String lifecycleSessionId;
     /**
      * 本 call 生效的技能缓存 scope 目录名（.skills-cache/&lt;scope&gt;，对齐 SDK
      * HarnessSkillMiddleware.scopeKeyFor + MarketplaceStager.scopeSegment）。由
@@ -226,6 +227,10 @@ public class OpenSandbox extends AbstractBaseSandbox
         return sessionId;
     }
 
+    public void setLifecycleSessionId(String lifecycleSessionId) {
+        this.lifecycleSessionId = lifecycleSessionId;
+    }
+
     /** 绑定技能缓存 scope（SandboxUserKeyMiddleware 经 OpenSandboxClient 注入；见 {@link SkillCacheScope}） */
     public void setSkillCacheScope(String skillCacheScope) {
         this.skillCacheScope = skillCacheScope;
@@ -321,7 +326,7 @@ public class OpenSandbox extends AbstractBaseSandbox
         if (filesystemSpec != null && filesystemSpec.getLifecycleManager() != null
                 && state != null && state.getSandboxId() != null) {
             try {
-                filesystemSpec.getLifecycleManager().onCallStop(state.getSandboxId(), this.sessionId);
+                filesystemSpec.getLifecycleManager().onCallStop(state.getSandboxId(), this.lifecycleSessionId);
             } catch (Exception e) {
                 log.warn("[sandbox-open] lifecycle stop flush failed (sandbox={}): {}",
                     state.getSandboxId(), e.getMessage());
