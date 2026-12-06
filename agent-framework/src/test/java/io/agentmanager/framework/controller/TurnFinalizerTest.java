@@ -68,6 +68,45 @@ class TurnFinalizerTest {
         verify(lease, times(1)).release();
     }
 
+    // ===== 5 参 endTurn：beginRelease 抢占/回滚（cc5e5f4e 竞态分支）=====
+
+    @Test
+    void endTurnSkipsFlushWhenLeaseForceReleasingByOtherThread() {
+        // 他线程已进入 FORCE_RELEASING（硬寿命兜底）：收尾权让位给对方，
+        // 本调用不得 closeSession（刷缓冲）也不得 release（放掉对方的抢占态）
+        when(lease.beginRelease()).thenReturn(false);
+        when(lease.isForceReleasingByOtherThread()).thenReturn(true);
+        var turnEnded = new AtomicBoolean(false);
+
+        assertFalse(TurnFinalizer.endTurn(eventBus, lease, "sid", turnEnded),
+            "抢锁失败且他线程在强制释放：本次收尾直接让位");
+
+        verify(eventBus, never()).closeSession("sid");
+        verify(eventBus, never()).abandonSession("sid");
+        verify(lease, never()).release();
+        assertFalse(turnEnded.get(), "CAS 闸门未被消费，正常收尾路径之后仍可执行");
+
+        // 3 参重载走同一闸门：同一租约语义下同样让位，无任何事件总线副作用
+        TurnFinalizer.endTurn(eventBus, lease, "sid");
+        verifyNoInteractions(eventBus);
+    }
+
+    @Test
+    void endTurnReleasesClaimWhenTurnAlreadyEnded() {
+        // 收尾权抢到（beginRelease=true）但 CAS 发现 turn 已收尾：必须回滚释放抢到的租约，
+        // 否则正常路径的 release 永远不来，租约一直挂到 TTL 过期
+        when(lease.beginRelease()).thenReturn(true);
+        var turnEnded = new AtomicBoolean(true);
+
+        assertFalse(TurnFinalizer.endTurn(eventBus, lease, "sid", turnEnded),
+            "收尾权已被先到的调用拿走：本次返回 false");
+
+        verify(lease, times(1)).release();
+        verify(eventBus, never()).closeSession("sid");
+        verify(eventBus, never()).abandonSession("sid");
+        assertTrue(turnEnded.get());
+    }
+
     // ===== 2 参 endTurn：丢锁 abandon / 正常 closeSession，均先收尾再放锁 =====
 
     @Test
