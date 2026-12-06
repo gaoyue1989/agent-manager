@@ -174,6 +174,82 @@ func TestServicePublishEndpointValidationErrors(t *testing.T) {
 	}
 }
 
+// POST /packages workspaceId 表单参数（PR #994 包上传与发布解耦）：非数字 400、
+// 合法空间归属落库且 console 空间包列表可见；不存在空间 ID 锁定现落库语义
+// （registerZipCore 无 workspace 存在性校验——404 fail-closed 化属生产代码改动，另行 issue）。
+func TestPackageUploadWithWorkspaceId(t *testing.T) {
+	r, core, _, done := newTestServer(t)
+	defer done()
+	u := store.User{Username: "ws-ops", PasswordHash: mustHash("pw-123456"), Role: "admin", Status: "active"}
+	if err := core.DB.Create(&u).Error; err != nil {
+		t.Fatal(err)
+	}
+	ws := store.Workspace{Slug: "ws-up", Name: "Upload WS", Status: "active", OwnerUserID: u.ID}
+	if err := core.DB.Create(&ws).Error; err != nil {
+		t.Fatal(err)
+	}
+	token := issueToken("test-secret", u.ID, u.Username, u.Role)
+
+	upload := func(t *testing.T, slug string, fields map[string]string) (*httptest.ResponseRecorder, map[string]interface{}) {
+		t.Helper()
+		md := agentsMD
+		if slug != "" {
+			md = strings.Replace(agentsMD, "slug: acme/demo", "slug: acme/"+slug, 1)
+		}
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		for k, v := range fields {
+			_ = mw.WriteField(k, v)
+		}
+		fw, _ := mw.CreateFormFile("file", "demo.zip")
+		fw.Write(buildTestZip(map[string]string{"AGENTS.md": md}))
+		mw.Close()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/packages", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var out map[string]interface{}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w, out
+	}
+
+	// ① 非数字 workspaceId → 400
+	w, _ := upload(t, "", map[string]string{"workspaceId": "abc"})
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid workspaceId parameter") {
+		t.Fatalf("bad workspaceId: %d %s", w.Code, w.Body.String())
+	}
+
+	// ② 合法空间 → 归属落库且 console 空间包列表可见
+	w, out := upload(t, "", map[string]string{"workspaceId": fmt.Sprintf("%d", ws.ID)})
+	if w.Code != http.StatusOK {
+		t.Fatalf("upload with workspaceId: %d %s", w.Code, w.Body.String())
+	}
+	rec := out["data"].(map[string]interface{})
+	if rec["workspaceId"].(float64) != float64(ws.ID) {
+		t.Fatalf("workspaceId not persisted: %+v", rec)
+	}
+	cw := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/console/workspaces/%d/packages", ws.ID), nil)
+	cw.Header.Set("Authorization", "Bearer "+token)
+	cwRec := httptest.NewRecorder()
+	r.ServeHTTP(cwRec, cw)
+	var cList map[string]interface{}
+	_ = json.Unmarshal(cwRec.Body.Bytes(), &cList)
+	items, _ := cList["data"].([]interface{})
+	if cwRec.Code != http.StatusOK || len(items) != 1 ||
+		items[0].(map[string]interface{})["id"].(float64) != rec["id"].(float64) {
+		t.Fatalf("console workspace packages: %d %v", cwRec.Code, cList)
+	}
+
+	// ③ 不存在空间 ID：锁定现落库语义（静默归属 999999，控制台按空间过滤后不可见也无报错）
+	w, out = upload(t, "demo-ws2", map[string]string{"workspaceId": "999999"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("upload with unknown workspaceId: %d %s", w.Code, w.Body.String())
+	}
+	if out["data"].(map[string]interface{})["workspaceId"].(float64) != 999999 {
+		t.Fatalf("unknown workspaceId semantics changed: %v", out["data"])
+	}
+}
+
 func TestImagesEndpoint(t *testing.T) {
 	_, _, _, done := newTestServer(t)
 	defer done()

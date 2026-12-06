@@ -415,6 +415,71 @@ func TestRenderExportManifestShape(t *testing.T) {
 	}
 }
 
+// TestRenderExportValuesS3DerivedDefaults S3 模式派生默认值（exportvalues.go:288-295）：
+// SKILL_STORAGE_TYPE=s3 且 OAF_PACKAGE_VERSION/SKILL_STORAGE_S3_PREFIX 为空时派生
+// sha256:{mark.Checksum} 与 oaf-skills/{ws.Slug}/{short} 两段前缀（charts-ci 对两键做
+// 缺省即 fail 的镜像校验，后端拼接回归双侧 CI 均不红，导出包到客户集群才炸）；
+// 显式值不被覆盖；两个 if 各自独立；" S3 " 大小写+空白同样触发派生语义。
+func TestRenderExportValuesS3DerivedDefaults(t *testing.T) {
+	newIn := func(storageType string) *exportRenderInput {
+		return &exportRenderInput{
+			OrderNo:   "EXP-20261207-0001",
+			Svc:       &store.ServiceEntity{K8sName: "oaf-demo", DisplayName: "demo"},
+			Workspace: &store.Workspace{Slug: "ws1"},
+			Pkg:       &store.OafPackage{Slug: "acme/demo", Version: "1.0.0"},
+			Mark:      &store.ExportPackageMarkEntity{Marker: "1.0.0-e1", Checksum: "abc123", PackageVersion: "1.0.0"},
+			Merged:    map[string]string{"SKILL_STORAGE_TYPE": storageType},
+			Req:       &ExportOrderRequest{Replicas: 1, BaseImage: "img:1"},
+			ChartVersion: defaultExportChartVersion,
+		}
+	}
+	renderDoc := func(t *testing.T, in *exportRenderInput) map[string]interface{} {
+		t.Helper()
+		raw, err := renderExportValues(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]interface{}
+		if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatalf("values not valid yaml: %v\n%s", err, raw)
+		}
+		return doc
+	}
+
+	// 空值派生主案：" S3 " 验证 EqualFold+TrimSpace 触发语义
+	for _, storageType := range []string{"s3", " S3 "} {
+		doc := renderDoc(t, newIn(storageType))
+		env := doc["env"].(map[string]interface{})
+		if env["OAF_PACKAGE_VERSION"] != "sha256:abc123" {
+			t.Fatalf("storageType=%q OAF_PACKAGE_VERSION = %v", storageType, env["OAF_PACKAGE_VERSION"])
+		}
+		if env["SKILL_STORAGE_S3_PREFIX"] != "oaf-skills/ws1/demo" {
+			t.Fatalf("storageType=%q SKILL_STORAGE_S3_PREFIX = %v", storageType, env["SKILL_STORAGE_S3_PREFIX"])
+		}
+		ss := doc["skillsStorage"].(map[string]interface{})
+		if ss["type"] != "s3" {
+			t.Fatalf("storageType=%q skillsStorage = %v", storageType, ss)
+		}
+	}
+
+	// 显式值不被覆盖（两键不在 l3DerivedKeys/exportMetaKeys，预置即透传）
+	in := newIn("s3")
+	in.Merged["OAF_PACKAGE_VERSION"] = "v-exp"
+	in.Merged["SKILL_STORAGE_S3_PREFIX"] = "skills/custom"
+	env := renderDoc(t, in)["env"].(map[string]interface{})
+	if env["OAF_PACKAGE_VERSION"] != "v-exp" || env["SKILL_STORAGE_S3_PREFIX"] != "skills/custom" {
+		t.Fatalf("explicit values overwritten: %v", env)
+	}
+
+	// 两个 if 各自独立：version 空走派生、prefix 显式保留
+	in2 := newIn("s3")
+	in2.Merged["SKILL_STORAGE_S3_PREFIX"] = "skills/custom"
+	env2 := renderDoc(t, in2)["env"].(map[string]interface{})
+	if env2["OAF_PACKAGE_VERSION"] != "sha256:abc123" || env2["SKILL_STORAGE_S3_PREFIX"] != "skills/custom" {
+		t.Fatalf("independent derivation broken: %v", env2)
+	}
+}
+
 func TestResolveExportLayersIgnoresRetiredRuntimeDefaultKey(t *testing.T) {
 	core, _, ws, _, _, cleanup := newExportFixture(t)
 	defer cleanup()

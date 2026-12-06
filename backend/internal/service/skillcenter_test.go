@@ -434,6 +434,18 @@ func TestCreateSkillFromZipLayouts(t *testing.T) {
 	if s4.Name != "weather-copy" {
 		t.Fatalf("explicit name not applied: %q", s4.Name)
 	}
+	// 重写落盘回读（rewriteSkillFrontmatterName）：frontmatter name 变异为表单名，
+	// description/homepage/body 不得丢失（重写丢 body 的静默数据损坏回归）
+	s4md, err := c.FS.ReadFile(fmt.Sprintf("skills/%d/1.0.0", s4.ID), "skills/weather-copy/SKILL.md")
+	if err != nil {
+		t.Fatalf("s4 SKILL.md missing: %v", err)
+	}
+	for _, frag := range []string{"name: weather-copy", "description: Get current weather and forecasts",
+		"homepage: https://wttr.in/:help", "---\n# Weather\ncurl wttr.in\n"} {
+		if !strings.Contains(string(s4md), frag) {
+			t.Fatalf("s4 SKILL.md missing %q:\n%s", frag, string(s4md))
+		}
+	}
 
 	// 完全无 SKILL.md → 400（错误文案列出三种布局）
 	bad, _ := buildZipBytes(map[string][]byte{"README.md": []byte("no skill")})
