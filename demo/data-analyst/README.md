@@ -45,6 +45,26 @@ mysql -h oaf-mysql.agent-platform.svc.cluster.local -uroot -p < demo/data-analys
 
 发布后访问 `http://127.0.0.1:8911/agent/data-analyst/`。
 
+## 本地验证（无集群）
+
+不需要 kind / kubectl，只依赖 docker 与 python3：
+
+```bash
+./demo/data-analyst/scripts/local-demo.sh up      # 起 MySQL + 网关并跑完整链路
+./demo/data-analyst/scripts/local-demo.sh status  # 看容器/网关/报告
+./demo/data-analyst/scripts/local-demo.sh down    # 停网关 + 删演示容器（报告保留）
+```
+
+脚本做的事：Docker MySQL 8.0（`dg-mysql`，:13306）灌 `seed-demo.sql` 并建只读账号 →
+`data-gateway/.venv` 起网关（:18090，Bearer `devtoken`）→ 用 MCP 客户端跑一遍
+取数、越权拒绝、导出下载、报表/看板上传 → 打印可点开的签名 URL。
+
+覆盖的断言（21 项）：10 个工具在位、schema 自省、写操作拒绝、越界 schema 拒绝、
+`sample_rows` 越界拒绝、执行计划、按天/渠道聚合、全量导出 + 签名下载、`list_exports`、
+静态报告与交互看板生成并可下载（看板含 `<script>`，报告 0 个脚本）。
+
+产物与日志：`demo/data-analyst/.runtime/`（`gateway.log` 为 JSON 审计行，`report/` 为交付文件）。
+
 环境变量（deploy.sh 自动派生）：
 
 | 变量 | 说明 |
@@ -80,8 +100,11 @@ demo/data-analyst/
 │   ├── data-visualization/         # 图表选型与可运行代码
 │   └── report-builder/             # HTML/PDF 报告模板
 ├── sandbox-image/Dockerfile        # 分析沙箱镜像
-├── scripts/seed-demo.sql           # 演示数据（MySQL）
-└── deploy.sh                       # 一键部署
+├── scripts/
+│   ├── local-demo.sh               # 本地无集群验证（起库/网关/跑链路）
+│   ├── demo_flow.py                # MCP 全链路 + 报告/看板生成与上传
+│   └── seed-demo.sql               # 演示数据（MySQL）
+└── deploy.sh                       # 集群一键部署
 ```
 
 设计与取舍见 [docs/design/data-analysis-agent-design-261207.md](../../docs/design/data-analysis-agent-design-261207.md)。
