@@ -57,10 +57,12 @@ class MySQLDatasource(Datasource):
         text = validate_identifier(object_name)
         if "." in text:
             schema, table = text.split(".", 1)
-            return schema, table
-        if not self.config.database:
+        elif self.config.database:
+            schema, table = self.config.database, text
+        else:
             raise SQLPolicyError("object must be schema-qualified when no default database is configured")
-        return self.config.database, text
+        self.check_schema_scope(schema)
+        return schema, table
 
     def query(self, guarded: GuardedSQL, max_rows: int) -> QueryResult:
         started = time.monotonic()
@@ -124,8 +126,6 @@ class MySQLDatasource(Datasource):
                     return {"datasource": self.config.id, "type": "mysql", "objects": []}
                 if object_name:
                     schema, table = self._split_object(object_name)
-                    if schemas and schema not in schemas:
-                        raise SQLPolicyError(f"schema {schema!r} is outside the allowed schemas")
                     return self._describe_table(cursor, schema, table)
                 placeholders = ",".join(["%s"] * len(schemas))
                 cursor.execute(

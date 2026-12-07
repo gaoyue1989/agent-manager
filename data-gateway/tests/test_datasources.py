@@ -9,7 +9,7 @@ from data_gateway.datasources.elasticsearch import ElasticsearchDatasource
 from data_gateway.datasources.hive import HiveDatasource
 from data_gateway.datasources.mysql import MySQLDatasource
 from data_gateway.models import DatasourceConfig
-from data_gateway.security import guard_sql
+from data_gateway.security import SQLPolicyError, guard_sql
 
 
 class FakeCursor:
@@ -93,6 +93,12 @@ def test_mysql_sample_uses_raw_query(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cursor.executed[-1].startswith("SELECT * FROM `sales`.`orders` LIMIT 5")
 
 
+def test_mysql_sample_rejects_schema_outside_scope() -> None:
+    datasource = MySQLDatasource(mysql_config())
+    with pytest.raises(SQLPolicyError, match="outside the allowed schemas"):
+        datasource.sample("hr.orders", 5)
+
+
 class FakeSql:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -135,6 +141,16 @@ def test_elasticsearch_export_pages(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     assert count == 3
     assert path.read_text().splitlines()[1:] == ["1", "2", "3"]
     assert preview[0] == {"id": 1}
+
+
+def test_elasticsearch_sample_rejects_index_outside_whitelist(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(self: Any) -> Any:
+        raise AssertionError("client must not be created for out-of-scope index")
+
+    monkeypatch.setattr(ElasticsearchDatasource, "_client", fail)
+    datasource = ElasticsearchDatasource(es_config())
+    with pytest.raises(SQLPolicyError, match="outside the allowed index patterns"):
+        datasource.sample("secret-2026", 5)
 
 
 class FakeStatus:
@@ -189,6 +205,12 @@ def test_hive_query(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.columns == ["id"]
     assert result.rows == [[1], [2]]
     assert "LIMIT 2" in cursor.executed[0]
+
+
+def test_hive_sample_rejects_schema_outside_scope() -> None:
+    datasource = HiveDatasource(hive_config())
+    with pytest.raises(SQLPolicyError, match="outside the allowed schemas"):
+        datasource.sample("secret.orders", 5)
 
 
 def test_hive_describe_parses_partitions(monkeypatch: pytest.MonkeyPatch) -> None:

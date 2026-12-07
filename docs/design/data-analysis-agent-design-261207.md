@@ -60,7 +60,7 @@
 | `list_datasources` | 列出数据源与 scope | 入口工具，模型必须先调 |
 | `describe_schema` | 无参列表；带 `object` 返回列/类型/注释/索引/分区 | 作用域内 |
 | `search_schema` | 按关键字搜表名/列名/注释 | 关键字拒绝引号、反斜杠、分号 |
-| `sample_rows` | 抽样 ≤50 行看真实值 | 标识符校验 |
+| `sample_rows` | 抽样 ≤50 行看真实值 | 标识符 + schema/索引作用域校验 |
 | `validate_sql` | 方言解析 + 作用域校验 + 归一化 SQL | 只读、单语句 |
 | `run_sql` | 执行并返回行（≤1000） | 超限 `truncated=true` |
 | `explain_sql` | MySQL `EXPLAIN FORMAT=JSON` / Hive `EXPLAIN` / ES `_sql/translate` | 不跑数据 |

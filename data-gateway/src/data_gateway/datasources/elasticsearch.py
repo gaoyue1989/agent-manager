@@ -106,6 +106,9 @@ class ElasticsearchDatasource(Datasource):
     def sample(self, object_name: str, limit: int) -> dict[str, Any]:
         if not INDEX_PATTERN.match(object_name):
             raise SQLPolicyError(f"invalid index name: {object_name!r}")
+        allowed = [item.lower() for item in self.config.allowed_indexes]
+        if allowed and not any(fnmatch(object_name.lower(), pattern) for pattern in allowed):
+            raise SQLPolicyError(f"index {object_name!r} is outside the allowed index patterns")
         client = self._client()
         try:
             response = client.search(index=object_name, size=min(limit, 50), query={"match_all": {}})

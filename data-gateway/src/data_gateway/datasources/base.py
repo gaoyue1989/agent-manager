@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from ..models import DatasourceConfig, QueryResult
-from ..security import GuardedSQL
+from ..security import GuardedSQL, SQLPolicyError
 
 
 class DatasourceError(RuntimeError):
@@ -49,6 +49,11 @@ class Datasource(ABC):
     @abstractmethod
     def explain(self, guarded: GuardedSQL) -> dict[str, Any]:
         raise NotImplementedError
+
+    def check_schema_scope(self, schema: str) -> None:
+        allowed = [item.lower() for item in self.config.effective_schemas()]
+        if schema and allowed and schema.lower() not in allowed:
+            raise SQLPolicyError(f"schema {schema!r} is outside the allowed schemas")
 
     def close(self) -> None:
         return None
