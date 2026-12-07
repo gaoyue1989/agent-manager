@@ -65,12 +65,12 @@ location ~ ^/agent/travel-agent(/|$) {
 
 ## 持久化
 
-chart 不创建任何 PV/PVC。包内容（`/config`）与技能的可修改性有两种形态，**二选一**——同时开启会被渲染期校验拒绝（S3 模式下 `/config/skills` 只是 S3 的本地缓存，包目录再挂 PVC 会形成第二个技能事实源）：
+chart 不创建任何 PV/PVC。仅启用 S3 技能托管（`skillsStorage.type=s3`）时系统技能可变；未启用 S3 技能模式（含 `persistence.existingClaim` PVC 模式）时主容器 `/config` 均以只读挂载、系统技能严格不可变。两种持久化形态**二选一**，同时开启会被渲染期校验拒绝：
 
 | 形态 | 开关 | `/config` | 技能可改 | 多副本一致 |
 |------|------|-----------|----------|------------|
-| S3 技能托管 | `skillsStorage.type=s3` | 只读 emptyDir，Pod 重建即重拷 | `/config/skills` 挂可写 emptyDir，S3 为事实源 | MySQL `skill_revision` 轮询 + S3；业务 Pod 零 PVC |
-| 已存在 PVC | `persistence.existingClaim` | PVC 子路径，可写，播种一次 | 原位修改 | 共享卷（RWX，或同节点 RWO） |
+| S3 技能托管 | `skillsStorage.type=s3` | Pod 本地 emptyDir（放开只读以支持 `/config/skills` 子挂载），重建即重拷 | 可变：`/config/skills` 挂可写 emptyDir，S3 为事实源，统一 `merge` 策略 | MySQL `skill_revision` 轮询 + S3；业务 Pod 零 PVC |
+| 已存在 PVC | `persistence.existingClaim` | PVC 子路径，initContainer 播种一次，**主容器只读** | 不可变（运行时禁止上传/编辑/删除系统技能） | 共享卷（RWX，或同节点 RWO） |
 
 两者都未开启时：`/config` 为只读 emptyDir（技能只读），`/data/files` 为 Pod 本地 emptyDir。
 
@@ -80,7 +80,7 @@ chart 不创建任何 PV/PVC。包内容（`/config`）与技能的可修改性�
 
 | 挂载点 | 卷 | 说明 |
 |--------|----|------|
-| `/config` | 只读 emptyDir | initContainer 从 `image.oaf` 拷入（OAF 配置随镜像分发） |
+| `/config` | Pod 本地 emptyDir | initContainer 从 `image.oaf` 拷入并预建 `/config/skills`（非 S3 模式保持只读） |
 | `/config/skills` | 可写 emptyDir `skills-cache` | S3 的本地缓存：启动时从 S3 拉取，之后按 MySQL `skill_revision` 轮询同步 |
 | `skillsStorage.stagingDir` | 只读 emptyDir `skills-staging` | initContainer 拷入包内技能；运行时据此按策略 B 把**新增**技能合并上传 S3（不覆盖运行期修改、不复活已删技能） |
 
@@ -94,13 +94,13 @@ chart 不创建任何 PV/PVC。包内容（`/config`）与技能的可修改性�
 
 | 挂载点 | PVC 内子路径 | 说明 |
 |--------|--------------|------|
-| `/config` | `persistence.config.subPath` | OAF 包目录，可写 |
+| `/config` | `persistence.config.subPath` | OAF 包目录，initContainer 播种可写、主容器**只读** |
 | `/data/files` | `persistence.files.subPath` | 用户上传目录，可写 |
 
 - **两个 subPath 均必填**，且互不相同、互不嵌套（渲染期校验）——留空即挂 PVC 根，必然把另一目录套进来。
 - **播种一次**：initContainer 仅在包目录为空时把 `image.oaf` 的内容拷入；之后 PVC 为准，再次部署 / 升级不覆盖，清空目录即恢复包内基线。包内技能、配置的后续变更需运维手动合并。
-- **原位修改生效方式**：`skills/` 运行时每轮推理重扫，下一轮对话生效；`AGENTS.md`、`mcp-configs/` 改后需在集群内执行 `POST /admin/reload?scope=auto`；`plugins/` 需重启 Pod。
-- **属主**：基础镜像以非 root `appuser` 运行（当前为 1000:1000），而播种由 initContainer 写盘（`image.oaf` 为 busybox 基底，默认 root）。把 `podSecurityContext` 设为与基础镜像运行用户一致（`runAsUser` / `runAsGroup` / `fsGroup`），运行时管理 API（上传 / 删除 / 启停技能）与写 `/data/files` 才可用。
+- **系统技能不可变**：主容器 `/config` 以只读挂载，运行时管理 API（上传 / 编辑 / 删除系统技能）返回 `403 read_only`，Debug 页对应按钮自动禁用；如需运行时修改系统技能，请改用 S3 技能托管模式。
+- **属主**：基础镜像以非 root `appuser` 运行（当前为 1000:1000），而播种由 initContainer 写盘（`image.oaf` 为 busybox 基底，默认 root）。把 `podSecurityContext` 设为与基础镜像运行用户一致（`runAsUser` / `runAsGroup` / `fsGroup`），运行时写 `/data/files` 才可用。
 - **子路径目录必须由运维预建，并对运行用户可写**：目录缺失时 kubelet 以 root 属主创建（`fsGroup` 不生效），initContainer 播种失败、新 Pod 停在 `Init:Error`，滚动升级不前滚、旧 Pod 继续服务。
 - **多副本**：默认 `replicas: 2`，各副本挂同一 PVC——PVC 须为 RWX，或用 `nodeSelector` 把副本约束到同一节点后使用 RWO。
 
@@ -120,7 +120,7 @@ chart 不创建任何 PV/PVC。包内容（`/config`）与技能的可修改性�
 | `nodeSelector` / `podSecurityContext` | 缺省空 map | K8s Pod spec 同名字段原样透传 |
 | `imagePullSecrets` / `resources` / `replicas`（缺省 2）/ `podAnnotations` | 可选 | — |
 
-渲染期 `oaf-agent.validate` 守卫（缺值 / 非法值 `helm install` 直接失败）：fullname 格式与长度、镜像两必填、configInjection.mode、env.AGENT_CONFIG_DIR 与 configInjection.dir 一致、AGENT_WORKSPACE_DIR 必填且不在包目录下、skillsStorage.type 合法且与 env.SKILL_STORAGE_TYPE 双向一致（s3 时 OAF_PACKAGE_VERSION 与 SKILL_STORAGE_S3_PREFIX 必填、SKILL_STAGING_DIR 与 stagingDir 一致）、S3 技能托管与 PVC 互斥、replicas ≥1、ingress hostSuffix 与 tls secretName、persistence 两个 subPath 必填 / 不同 / 不嵌套。
+渲染期 `oaf-agent.validate` 守卫（缺值 / 非法值 `helm install` 直接失败）：fullname 格式与长度、镜像两必填、configInjection.mode、env.AGENT_CONFIG_DIR 与 configInjection.dir 一致、AGENT_WORKSPACE_DIR 必填且不在包目录下、skillsStorage.type 合法且与 env.SKILL_STORAGE_TYPE 双向一致（s3 时 OAF_PACKAGE_VERSION 与 SKILL_STORAGE_S3_PREFIX 必填、SKILL_STAGING_DIR 与 stagingDir 一致）、env.FILE_STORAGE_TYPE=s3 时 env.FILE_STORAGE_S3_PREFIX 必填且同桶不得与 SKILL_STORAGE_S3_PREFIX 重叠或嵌套、S3 技能托管与 PVC 互斥、replicas ≥1、ingress hostSuffix 与 tls secretName、persistence 两个 subPath 必填 / 不同 / 不嵌套。
 
 ## 与导出 values 的关系
 

@@ -44,10 +44,10 @@ configInjection:
   mode: initContainer   # v1 仅支持 initContainer（validate 校验）
   dir: /config          # 包内容挂载目录；须与 env.AGENT_CONFIG_DIR 一致（validate 校验）
 
-# ---------- 技能存储（技能可改的两种形态二选一，见 README「持久化」） ----------
+# ---------- 技能存储（仅 s3 模式系统技能可变；非 s3 含 PVC 模式 /config 主容器只读） ----------
 skillsStorage:
-  # local（默认）：技能落包目录 /config/skills，配 persistence.existingClaim 时可原位修改；
-  # s3：/config/skills 挂可写 emptyDir、以 S3 为技能事实源（业务 Pod 零 PVC，与 PVC 模式互斥）。
+  # local（默认）：技能随 OAF 包只读挂载，运行时不可变；
+  # s3：/config/skills 挂可写 emptyDir、以 S3 为技能事实源（统一 merge 策略，业务 Pod 零 PVC，与 PVC 模式互斥）。
   # 须与 env.SKILL_STORAGE_TYPE 同值（validate 双向校验）
   type: local
   # s3 模式下 initContainer 拷入包内技能的暂存目录（运行时据此按策略 B 合并上传 S3）；
