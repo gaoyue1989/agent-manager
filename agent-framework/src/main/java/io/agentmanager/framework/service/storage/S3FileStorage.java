@@ -45,10 +45,14 @@ public class S3FileStorage implements FileStorage {
         this.bucket = c.storageS3Bucket();
         this.prefix = c.normalizedStorageS3Prefix();
         this.spoolDir = Path.of(props.resolvedSpoolDir());
-        this.client = MinioClient.builder()
+        var clientBuilder = MinioClient.builder()
             .endpoint(c.storageS3Endpoint())
-            .credentials(c.storageS3AccessKey(), c.storageS3SecretKey())
-            .build();
+            .credentials(c.storageS3AccessKey(), c.storageS3SecretKey());
+        String region = c.normalizedStorageS3Region();
+        if (!region.isEmpty()) {
+            clientBuilder.region(region);
+        }
+        this.client = clientBuilder.build();
         try {
             if (!client.bucketExists(BucketExistsArgs.builder().bucket(bucket).build())) {
                 throw new IllegalStateException("S3 bucket does not exist: " + bucket);

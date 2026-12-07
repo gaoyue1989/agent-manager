@@ -259,7 +259,8 @@ public record AgentManagerProperties(
         @DefaultValue("true") boolean autoPresentOutputs,
         @DefaultValue("outputs") String autoPresentOutputsDir,
         @DefaultValue("10") int autoPresentMaxFilesPerTurn,
-        @DefaultValue("") String storageS3Prefix
+        @DefaultValue("") String storageS3Prefix,
+        @DefaultValue("") String storageS3Region
     ) {
 
         /**
@@ -287,7 +288,7 @@ public record AgentManagerProperties(
                 imageMaxMb, imageInlineTotalMb, presentMaxMb, downloadEnabled,
                 retentionDays, storageType, storageLocalDir,
                 storageS3Endpoint, storageS3AccessKey, storageS3SecretKey,
-                storageS3Bucket, externalUrlPrefixes, "", true, "outputs", 10, "");
+                storageS3Bucket, externalUrlPrefixes, "", true, "outputs", 10, "", "");
         }
 
         public FileConfig(
@@ -301,7 +302,7 @@ public record AgentManagerProperties(
                 imageMaxMb, imageInlineTotalMb, presentMaxMb, downloadEnabled,
                 retentionDays, storageType, storageLocalDir,
                 storageS3Endpoint, storageS3AccessKey, storageS3SecretKey,
-                storageS3Bucket, externalUrlPrefixes, spoolDir, true, "outputs", 10, "");
+                storageS3Bucket, externalUrlPrefixes, spoolDir, true, "outputs", 10, "", "");
         }
 
         public FileConfig(
@@ -317,11 +318,15 @@ public record AgentManagerProperties(
                 retentionDays, storageType, storageLocalDir,
                 storageS3Endpoint, storageS3AccessKey, storageS3SecretKey,
                 storageS3Bucket, externalUrlPrefixes, spoolDir,
-                autoPresentOutputs, autoPresentOutputsDir, autoPresentMaxFilesPerTurn, "");
+                autoPresentOutputs, autoPresentOutputsDir, autoPresentMaxFilesPerTurn, "", "");
         }
 
         public String normalizedStorageS3Prefix() {
             return SkillStorageProperties.normalizePrefix(storageS3Prefix);
+        }
+
+        public String normalizedStorageS3Region() {
+            return storageS3Region == null ? "" : storageS3Region.trim();
         }
 
         /** 解析外部交付 URL 白名单为列表（去空白、去尾斜杠、忽略空项） */

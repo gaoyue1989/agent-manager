@@ -58,7 +58,7 @@ class S3FileStorageTest {
             new AgentManagerProperties.CleanupConfig(30, 60, 20, 30, 7),
             new AgentManagerProperties.FileConfig(true, 20, 20, "image/*,text/plain", 5, 15, 50, true, 7,
                 "s3", "/data/files", "http://localhost:9000", "ak-test", "sk-test", "agent-files", "",
-                spoolDir.toString(), true, "outputs", 10, prefix),
+                spoolDir.toString(), true, "outputs", 10, prefix, ""),
             new AgentManagerProperties.SseConfig(20, 5, 256, 300),
             AgentManagerProperties.HarnessConfig.defaults()
         );
@@ -186,5 +186,30 @@ class S3FileStorageTest {
         var rootCollide = new SkillStorageProperties("s3", "/staging", "v1", "http://localhost:9000", "ak", "sk", "agent-files", "upload/demo", 5000, "merge");
         assertThrows(IllegalStateException.class, () -> S3StoragePrefixGuard.validate(rootFile, rootCollide));
         assertDoesNotThrow(() -> S3StoragePrefixGuard.validate(rootFile, disjoint));
+    }
+
+    @Test
+    void regionConfigIsPassedThroughWithoutError() throws Exception {
+        var propsWithRegion = new AgentManagerProperties(
+            new AgentManagerProperties.LLMConfig("sk-test", "gpt-4", "https://api.openai.com/v1", "openai", 0.7, 4096, 120, true, 0, "", null),
+            new AgentManagerProperties.ServerConfig("0.0.0.0", 8100),
+            new AgentManagerProperties.CheckpointConfig("jdbc:mysql://localhost:3306/test", "user", "pass", "test"),
+            "/config",
+            "",
+            new AgentManagerProperties.CleanupConfig(30, 60, 20, 30, 7),
+            new AgentManagerProperties.FileConfig(true, 20, 20, "image/*,text/plain", 5, 15, 50, true, 7,
+                "s3", "/data/files", "http://localhost:9000", "ak-test", "sk-test", "agent-files", "",
+                spoolDir.toString(), true, "outputs", 10, "oaf-files/demo", "us-east-1"),
+            new AgentManagerProperties.SseConfig(20, 5, 256, 300),
+            AgentManagerProperties.HarnessConfig.defaults()
+        );
+        try (var mocked = mockConstruction(MinioClient.class,
+                (mock, ctx) -> when(mock.bucketExists(any(BucketExistsArgs.class))).thenReturn(true))) {
+            var storage = new S3FileStorage(propsWithRegion);
+            assertEquals("oaf-files/demo/upload/a.txt", storage.objectKey("upload/a.txt"));
+        }
+        var skillProps = new SkillStorageProperties("s3", "/staging", "v1",
+            "http://localhost:9000", "ak", "sk", "agent-files", "oaf-skills/demo", 5000, "merge", " us-east-1 ");
+        assertEquals("us-east-1", skillProps.normalizedRegion());
     }
 }

@@ -135,6 +135,7 @@ jobs:
               --show-only templates/deployment.yaml > /tmp/oaf-agent-s3.yaml
           # 卷布局：/config/skills 可写 emptyDir（S3 本地缓存）+ 暂存目录挂载 + SKILL_STAGING_DIR 注入；业务 Pod 零 PVC
           grep -q 'mountPath: /config/skills' /tmp/oaf-agent-s3.yaml
+          grep -q 'mkdir -p /config/skills' /tmp/oaf-agent-s3.yaml
           [ "$(grep -c 'name: skills-cache' /tmp/oaf-agent-s3.yaml)" -eq 2 ]     # 主容器 volumeMount + volumes
           [ "$(grep -c 'name: skills-staging' /tmp/oaf-agent-s3.yaml)" -eq 3 ]   # initContainer + 主容器 + volumes
           grep -q 'name: SKILL_STAGING_DIR' /tmp/oaf-agent-s3.yaml
