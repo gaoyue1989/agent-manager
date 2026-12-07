@@ -50,9 +50,10 @@ mysql -h oaf-mysql.agent-platform.svc.cluster.local -uroot -p < demo/data-analys
 不需要 kind / kubectl，只依赖 docker 与 python3：
 
 ```bash
-./demo/data-analyst/scripts/local-demo.sh up      # 起 MySQL + 网关并跑完整链路
-./demo/data-analyst/scripts/local-demo.sh status  # 看容器/网关/报告
-./demo/data-analyst/scripts/local-demo.sh down    # 停网关 + 删演示容器（报告保留）
+./demo/data-analyst/scripts/local-demo.sh up       # 起 MySQL + 网关并跑完整链路
+./demo/data-analyst/scripts/local-demo.sh restart  # 只重启网关（改代码/换数据源后）
+./demo/data-analyst/scripts/local-demo.sh status   # 看容器/网关/报告
+./demo/data-analyst/scripts/local-demo.sh down     # 停网关 + 删演示容器（报告保留）
 ```
 
 脚本做的事：Docker MySQL 8.0（`dg-mysql`，:13306）灌 `seed-demo.sql` 并建只读账号 →
@@ -64,6 +65,23 @@ mysql -h oaf-mysql.agent-platform.svc.cluster.local -uroot -p < demo/data-analys
 静态报告与交互看板生成并可下载（看板含 `<script>`，报告 0 个脚本）。
 
 产物与日志：`demo/data-analyst/.runtime/`（`gateway.log` 为 JSON 审计行，`report/` 为交付文件）。
+
+手工调用单个工具（与模型同一条 MCP 链路）：
+
+```bash
+GW=data-gateway/.venv/bin/python; CLI=demo/data-analyst/scripts/gw_cli.py
+$GW $CLI                                                              # 列出工具
+$GW $CLI describe_schema '{"datasource":"sales"}'
+$GW $CLI run_sql '{"datasource":"sales","sql":"select status, count(*) as n from sales.orders group by status"}'
+$GW $CLI validate_sql '{"datasource":"sales","sql":"drop table sales.orders"}'   # 期望被拒
+```
+
+接入自己的库（不改脚本、不重启演示库）：
+
+```bash
+export MY_DB_PASSWORD=...        # config 里 password_env 引用的变量
+GATEWAY_CONFIG=/path/to/datasources.yaml ./demo/data-analyst/scripts/local-demo.sh restart
+```
 
 环境变量（deploy.sh 自动派生）：
 
@@ -102,6 +120,7 @@ demo/data-analyst/
 ├── sandbox-image/Dockerfile        # 分析沙箱镜像
 ├── scripts/
 │   ├── local-demo.sh               # 本地无集群验证（起库/网关/跑链路）
+│   ├── gw_cli.py                   # 手工调用单个网关工具（MCP）
 │   ├── demo_flow.py                # MCP 全链路 + 报告/看板生成与上传
 │   └── seed-demo.sql               # 演示数据（MySQL）
 └── deploy.sh                       # 集群一键部署

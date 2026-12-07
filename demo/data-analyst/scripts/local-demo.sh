@@ -3,6 +3,7 @@
 #
 # 用法：
 #   ./scripts/local-demo.sh up       # 启动并跑一遍验证（幂等，可重复执行）
+#   ./scripts/local-demo.sh restart  # 只重启网关（改代码/改数据源配置后）
 #   ./scripts/local-demo.sh status   # 查看容器/网关/最近报告
 #   ./scripts/local-demo.sh down     # 停止网关并删除演示容器（保留 .runtime 报告）
 #
@@ -21,6 +22,7 @@ GATEWAY_PORT="${GATEWAY_PORT:-18090}"
 GATEWAY_AUTH_TOKEN="${GATEWAY_AUTH_TOKEN:-devtoken}"
 VENV="${VENV:-$REPO/data-gateway/.venv}"
 GATEWAY_URL="http://127.0.0.1:$GATEWAY_PORT"
+CONFIG_PATH="$RUNTIME/datasources.yaml"
 
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -87,7 +89,7 @@ ensure_venv() {
 
 write_config() {
   mkdir -p "$RUNTIME/files" "$RUNTIME/report"
-  cat >"$RUNTIME/datasources.yaml" <<YAML
+  cat >"$CONFIG_PATH" <<YAML
 datasources:
   - id: sales
     type: mysql
@@ -126,7 +128,7 @@ start_gateway() {
     die "端口 $GATEWAY_PORT 已被其它进程占用（health 有响应但不是本次启动），换 GATEWAY_PORT= 再试"
   fi
   log "启动 data-gateway（端口 ${GATEWAY_PORT}，Bearer 鉴权）"
-  GATEWAY_CONFIG="$RUNTIME/datasources.yaml" \
+  GATEWAY_CONFIG="$CONFIG_PATH" \
   GATEWAY_AUTH_TOKEN="$GATEWAY_AUTH_TOKEN" \
   GATEWAY_EXPORT_DIR="$RUNTIME/files" \
   GATEWAY_PUBLIC_BASE_URL="$GATEWAY_URL" \
@@ -144,6 +146,18 @@ start_gateway() {
   done
   tail -20 "$RUNTIME/gateway.log" >&2 || true
   die "网关启动失败"
+}
+
+restart() {
+  require curl python3
+  [ -x "$VENV/bin/python" ] || die "${VENV} 不存在，先跑 ./scripts/local-demo.sh up"
+  mkdir -p "$RUNTIME/files" "$RUNTIME/report"
+  if [ -n "${GATEWAY_CONFIG:-}" ]; then
+    [ -f "$GATEWAY_CONFIG" ] || die "GATEWAY_CONFIG 指向的文件不存在：${GATEWAY_CONFIG}"
+    CONFIG_PATH="$GATEWAY_CONFIG"
+    log "换用外部数据源配置：${CONFIG_PATH}"
+  fi
+  start_gateway
 }
 
 run_flow() {
@@ -212,5 +226,6 @@ case "${1:-up}" in
   up) up ;;
   down) down ;;
   status) status ;;
-  *) die "未知命令: $1（可用：up|status|down）" ;;
+  restart) restart ;;
+  *) die "未知命令: $1（可用：up|restart|status|down）" ;;
 esac
