@@ -413,6 +413,7 @@ public class ThreadController {
 
         // 5. turn_lease（活跃租约）
         totalDeleted += deleteBySessionId("turn_lease", sessionId);
+        totalDeleted += deleteBySessionId("ui_context", sessionId);
 
         // 6. file_asset（产出文件：按 session_id 精确过滤）
         totalDeleted += deleteGeneratedFiles(sessionId);
@@ -615,7 +616,7 @@ public class ThreadController {
         // session_event 已不在白名单：它迁到 Redis 后由 sessionEventStore.deleteSession 处理，
         // 留着会让人以为还能从这张表删数据（表还在，但已不再写入）
         var allowed = java.util.Set.of("agent_state", "agent_fs",
-            "session_user", "turn_lease");
+            "session_user", "turn_lease", "ui_context");
         if (!allowed.contains(table)) {
             throw new IllegalArgumentException("Table not in delete whitelist: " + table);
         }

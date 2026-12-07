@@ -783,7 +783,7 @@ public class AgentScopeConfig {
             AgentManagerProperties props) {
         var cleanup = props.cleanup();
         // 同一份 7 天：这里算 TTL，不再有第二个来源（旧的 deleteBefore 已随 TTL 一并下线）
-        var retention = cleanup != null ? cleanup.sessionRetentionDays() : 7;
+        var retention = cleanup != null && cleanup.sessionRetentionDays() > 0 ? cleanup.sessionRetentionDays() : 30;
         return new io.agentmanager.framework.service.SessionEventStore(redisEventLog, retention);
     }
 
