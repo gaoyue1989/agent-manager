@@ -118,7 +118,7 @@
 
 ## 6. 沙箱镜像
 
-`demo/data-analyst/sandbox-image/Dockerfile` 基于 `opensandbox/code-interpreter:v1.1.0`，补齐 `pandas / pyarrow / duckdb / matplotlib / plotly / jinja2 / weasyprint / openpyxl / tabulate` 与 `fonts-noto-cjk`、Pango/Cairo 运行库。
+`demo/data-analyst/sandbox-image/Dockerfile` 基于 `opensandbox/code-interpreter:v1.1.0`，补齐 `pandas / pyarrow / duckdb / matplotlib / plotly / jinja2 / weasyprint / openpyxl / tabulate` 与文泉驿中文字体（`fonts-wqy-zenhei` / `fonts-wqy-microhei`）、Pango/Cairo 运行库。镜像源经 `APT_MIRROR` / `PIP_INDEX_URL` 构建参数注入，离线/内网可切换。
 
 - 保留基础镜像 ENTRYPOINT（execd 语义不变）。
 - 依赖装独立 venv 并前置 PATH，不污染系统 Python。
@@ -165,4 +165,5 @@
 
 - 单测：`pytest` 56 例通过，`ruff check` 零告警；CI job「data-gateway 单测 (ruff + pytest)」。
 - 真实冒烟（docker MySQL + 本地网关）：`list_datasources` / `describe_schema` / `search_schema` / `sample_rows` / `validate_sql`（含写操作拒绝、越界 schema 拒绝）/ `run_sql` / `explain_sql` / `export_sql` + 签名下载 / `list_exports` / `create_upload_url` + PUT + 下载 + 重放 409，全部通过，审计日志含 `ok/rejected`。
+- 本地无集群验证（`demo/data-analyst/scripts/local-demo.sh`）：Docker MySQL + 真实网关跑通 21 项断言，静态报告与可交互看板经签名 URL 在浏览器打开验证（看板 JS 生效、报告 0 脚本）。
 - 集群验收（待补）：`deploy.sh` → 服务 `running` → 对话完成一次 MySQL 取数并交付 HTML 报告与交互看板。

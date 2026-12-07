@@ -8,7 +8,7 @@
 |------|------|------|
 | OAF 包 | 本目录（`AGENTS.md` + `skills/` + `mcp-configs/`） | 分析师人设、方法论、方言/可视化/报告技能、MCP 连接器 |
 | 数据网关 | [data-gateway](../../data-gateway) + [manifests/data-gateway.yaml](../../manifests/data-gateway.yaml) | MySQL/ES/Hive 只读查询、schema 自省、SQL 校验、导出与报表托管 |
-| 沙箱镜像 | [sandbox-image/Dockerfile](sandbox-image/Dockerfile) | pandas/duckdb/matplotlib/plotly/jinja2/weasyprint + 中文字体 |
+| 沙箱镜像 | [sandbox-image/Dockerfile](sandbox-image/Dockerfile) | pandas/duckdb/matplotlib/plotly/jinja2/weasyprint + 文泉驿中文字体（`APT_MIRROR`/`PIP_INDEX_URL` 可切源） |
 
 ## 为什么拆成网关而不是连库工具塞进包里
 
