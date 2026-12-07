@@ -1,0 +1,35 @@
+server: data-gateway
+vendor: agentmanager
+version: "1.0.0"
+
+# 数据面服务（manifests/data-gateway.yaml），与 backend / agent-framework 解耦；
+# 地址为集群内 Service，浏览器侧下载走 GATEWAY_PUBLIC_BASE_URL。
+connection:
+  type: streamableHttp
+  url: http://data-gateway.agent-platform.svc.cluster.local:8080/mcp
+  timeout: 120
+
+# GATEWAY_AUTH_TOKEN 由服务环境变量提供（发布时标记为 secretKey，路由进 Service Secret）
+auth:
+  type: bearer
+  token: "${GATEWAY_AUTH_TOKEN}"
+
+# 用户级身份透传给网关审计日志；userId 缺失时跳过，不阻断查询
+userHeaders:
+  headers:
+    X-User-Id: userId
+  on-missing: passthrough
+
+# 全部工具均为只读或受签名 URL 约束的导出/上传，直接放行，不再叠加人工确认
+permissions:
+  tools:
+    list_datasources: allow
+    describe_schema: allow
+    search_schema: allow
+    sample_rows: allow
+    validate_sql: allow
+    run_sql: allow
+    explain_sql: allow
+    export_sql: allow
+    list_exports: allow
+    create_upload_url: allow
