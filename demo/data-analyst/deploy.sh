@@ -120,8 +120,8 @@ sec = {k: base64.b64decode(v).decode() for k, v in get("secret", "oaf-release-ag
 merged = dict(cm)
 merged.update(sec)
 
-keep = ["LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL_ID", "CHECKPOINT_JDBC_URL",
-        "CHECKPOINT_USERNAME", "CHECKPOINT_PASSWORD", "AGENT_REDIS_URL"]
+keep = ["LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "LLM_MODEL_ID",
+        "CHECKPOINT_JDBC_URL", "CHECKPOINT_USERNAME", "CHECKPOINT_PASSWORD", "AGENT_REDIS_URL"]
 env = {k: merged[k] for k in keep if merged.get(k)}
 env.update({
     "SANDBOX_ENABLED": "true",
