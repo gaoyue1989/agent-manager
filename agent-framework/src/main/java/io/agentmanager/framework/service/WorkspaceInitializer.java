@@ -25,13 +25,7 @@ import io.agentmanager.framework.model.OafConfig;
 public class WorkspaceInitializer {
     private static final Logger log = LoggerFactory.getLogger(WorkspaceInitializer.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private final boolean refreshAgentsMdOnChange;
-
-    /** 将 OAF 配置转换为 AgentScope Workspace 目录结构。 */
-    public WorkspaceInitializer(io.agentmanager.framework.config.AgentManagerProperties props) {
-        this.refreshAgentsMdOnChange = props != null
-            && props.harness() != null
-            && props.harness().workspaceRefreshAgentsMd();
+    public WorkspaceInitializer() {
     }
 
     /**
@@ -96,9 +90,8 @@ public class WorkspaceInitializer {
         var renderedHash = sha256Hex(rendered);
 
         if (!force && Files.exists(agentsMd)) {
-            if (!refreshAgentsMdOnChange || !Files.exists(hashMarker)
-                    || renderedHash.equals(Files.readString(hashMarker).trim())) {
-                log.info("AGENTS.md already exists, skipping generation");
+            if (Files.exists(hashMarker) && renderedHash.equals(Files.readString(hashMarker).trim())) {
+                log.info("AGENTS.md already up to date, skipping generation");
                 return;
             }
             log.info("AGENTS.md source config changed, refreshing workspace projection");

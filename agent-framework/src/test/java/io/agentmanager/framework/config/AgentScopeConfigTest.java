@@ -93,7 +93,7 @@ class AgentScopeConfigTest {
             new AgentManagerProperties.HarnessConfig(
                 20, 30, 180, 30, true, 10, 8000, 60,
                 30, 80000, 20000, 10, true, true, "240000", "", "",
-                true, 20000, 1500, true, true, false, 7, 1, 5000L, 60000L, 900000L));
+                true, 80000, 2000, true, true, 7, 1, 5000L, 60000L, 900000L));
 
         var ds = config.dataSource(props);
         assertEquals(7, ((HikariDataSource) ds).getMaximumPoolSize());
@@ -460,7 +460,7 @@ class AgentScopeConfigTest {
         var harness = new AgentManagerProperties.HarnessConfig(
             20, 30, 180, 30, false, 10, 8000, 60,
             30, 80000, 20000, 10, true, true, "240000", "", "",
-            true, 20000, 1500, true, true, false, 10, 2, 30000L, 600000L, 1800000L);
+            true, 80000, 2000, true, true, 10, 2, 30000L, 600000L, 1800000L);
         var names = buildAgentToolNames(harness);
 
         assertFalse(names.contains("memory_search"), "memory 关闭时不应注册 memory_search");
@@ -495,7 +495,7 @@ class AgentScopeConfigTest {
         var harnessOff = new AgentManagerProperties.HarnessConfig(
             20, 30, 180, 30, false, 10, 8000, 60,
             30, 80000, 20000, 10, true, true, "240000", "", "",
-            true, 20000, 1500, true, true, false, 10, 2, 30000L, 600000L, 1800000L);
+            true, 80000, 2000, true, true, 10, 2, 30000L, 600000L, 1800000L);
 
         assertFalse(AgentScopeConfig.vikingSessionCommitEnabled(null, cfgOn, harnessOn),
             "无 VikingMemoryClient 不得装配");
@@ -537,7 +537,7 @@ class AgentScopeConfigTest {
         var harnessOff = new AgentManagerProperties.HarnessConfig(
             20, 30, 180, 30, false, 10, 8000, 60,
             30, 80000, 20000, 10, true, true, "240000", "", "",
-            true, 20000, 1500, true, true, false, 10, 2, 30000L, 600000L, 1800000L);
+            true, 80000, 2000, true, true, 10, 2, 30000L, 600000L, 1800000L);
         var propsOff = new AgentManagerProperties(
             new AgentManagerProperties.LLMConfig(
                 "k", "m", "http://localhost", "openai", 0.7, 4096, 120, true, 0, "", null),

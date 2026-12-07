@@ -332,11 +332,10 @@ agent:
     compaction-model-id: ${AGENT_COMPACTION_MODEL_ID:}
     compaction-summary-prompt: ${AGENT_COMPACTION_SUMMARY_PROMPT:}
     tool-eviction-enabled: ${AGENT_TOOL_EVICTION_ENABLED:true}
-    tool-eviction-max-chars: ${AGENT_TOOL_EVICTION_MAX_CHARS:20000}
-    tool-eviction-preview-chars: ${AGENT_TOOL_EVICTION_PREVIEW_CHARS:1500}
+    tool-eviction-max-chars: ${AGENT_TOOL_EVICTION_MAX_CHARS:80000}
+    tool-eviction-preview-chars: ${AGENT_TOOL_EVICTION_PREVIEW_CHARS:2000}
     plan-mode-enabled: ${AGENT_PLAN_MODE_ENABLED:true}
     skill-manage-enabled: ${AGENT_SKILL_MANAGE_ENABLED:true}
-    workspace-refresh-agents-md: ${AGENT_WORKSPACE_REFRESH_AGENTS_MD:false}
     # HikariCP（毫秒）
     db-pool-max-size: ${AGENT_DB_POOL_MAX_SIZE:10}
     db-pool-min-idle: ${AGENT_DB_POOL_MIN_IDLE:2}

@@ -37,7 +37,7 @@ class WorkspaceInitializerReinitTest {
             new AgentManagerProperties.SseConfig(20, 5, 256, 300),
             AgentManagerProperties.HarnessConfig.defaults()
         );
-        initializer = new WorkspaceInitializer(props);
+        initializer = new WorkspaceInitializer();
     }
 
     private OafConfig config(String prompt, List<OafConfig.SubAgentConfig> subAgents) {
@@ -66,18 +66,18 @@ class WorkspaceInitializerReinitTest {
     }
 
     @Test
-    void initializeShouldSkipExistingButReinitializeShouldNot() throws Exception {
+    void initializeShouldRefreshAgentsMdOnSourceChangeAndReinitializeShouldOverwrite() throws Exception {
         var v1 = config("You are v1.", List.of());
         initializer.initialize(tempDir, v1);
-
-        // 启动语义不变：存在即跳过
-        var v2 = config("You are v2.", List.of());
-        initializer.initialize(tempDir, v2);
         assertTrue(Files.readString(tempDir.resolve(".agentscope/workspace/AGENTS.md")).contains("You are v1."));
 
-        // reload 语义：强制覆盖
-        initializer.reinitialize(tempDir, v2);
+        var v2 = config("You are v2.", List.of());
+        initializer.initialize(tempDir, v2);
         assertTrue(Files.readString(tempDir.resolve(".agentscope/workspace/AGENTS.md")).contains("You are v2."));
+
+        var v3 = config("You are v3.", List.of());
+        initializer.reinitialize(tempDir, v3);
+        assertTrue(Files.readString(tempDir.resolve(".agentscope/workspace/AGENTS.md")).contains("You are v3."));
     }
 
     @Test
