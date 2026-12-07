@@ -122,6 +122,8 @@ public class SessionCleanupService {
         int stateCleaned = 0;
         int fsCleaned = 0;
         int messageCleaned = 0;
+        int uiContextCleaned = 0;
+        int sessionFilesCleaned = 0;
         int userMappingCleaned = 0;
         if (retentionDays > 0) {
             Instant cutoff = Instant.now().minus(retentionDays, ChronoUnit.DAYS);
@@ -129,6 +131,8 @@ public class SessionCleanupService {
             stateCleaned = deleteBefore("agent_state", cutoff);
             fsCleaned = deleteExpiredAgentFs(cutoff);
             messageCleaned = deleteBefore("session_message", cutoff);
+            uiContextCleaned = deleteBefore("ui_context", cutoff);
+            sessionFilesCleaned = cleanupExpiredSessionFiles(cutoff);
             userMappingCleaned = sessionUserStore.deleteBefore(cutoff);
         } else {
             log.info("Session retention cleanup disabled (retentionDays={})", retentionDays);
@@ -148,8 +152,8 @@ public class SessionCleanupService {
         //    binding_count 锚行锁内重算 + 空锚行删除。重跑幂等（第二次删 0 行）。
         cleanupSandboxBindings();
 
-        log.info("Session cleanup done: memory={}, agent_state={}, agent_fs={}, session_message={}, session_user={}",
-            memCleaned, stateCleaned, fsCleaned, messageCleaned, userMappingCleaned);
+        log.info("Session cleanup done: memory={}, agent_state={}, agent_fs={}, session_message={}, ui_context={}, session_files={}, session_user={}",
+            memCleaned, stateCleaned, fsCleaned, messageCleaned, uiContextCleaned, sessionFilesCleaned, userMappingCleaned);
     }
 
     private void cleanupOrphanSessionContext() {
@@ -292,13 +296,18 @@ public class SessionCleanupService {
         return record.getLastUpdatedAt() != null ? record.getLastUpdatedAt() : record.getCreatedAt();
     }
 
-    private static final java.util.Set<String> CLEANUP_TABLES = java.util.Set.of("agent_state", "session_message");
+    private static final java.util.Map<String, String> CLEANUP_TABLE_TIME_COLUMNS = java.util.Map.of(
+        "agent_state", "updated_at",
+        "session_message", "created_at",
+        "ui_context", "updated_at"
+    );
 
     private int deleteBefore(String table, Instant cutoff) {
-        if (!CLEANUP_TABLES.contains(table)) {
+        String timeColumn = CLEANUP_TABLE_TIME_COLUMNS.get(table);
+        if (timeColumn == null) {
             throw new IllegalArgumentException("Table not in cleanup whitelist: " + table);
         }
-        String sql = "DELETE FROM " + tableNames().resolve(table) + " WHERE updated_at < ? LIMIT " + DELETE_BATCH_SIZE;
+        String sql = "DELETE FROM " + tableNames().resolve(table) + " WHERE " + timeColumn + " < ? LIMIT " + DELETE_BATCH_SIZE;
         java.sql.Timestamp ts = java.sql.Timestamp.from(cutoff);
         int total = 0;
         try (Connection conn = dataSource.getConnection();
@@ -335,6 +344,54 @@ public class SessionCleanupService {
             }
         } catch (Exception e) {
             log.warn("Failed to cleanup table agent_fs: {}", e.getMessage());
+        }
+        return total;
+    }
+
+    private int cleanupExpiredSessionFiles(Instant cutoff) {
+        String selectSql = "SELECT id, storage_key FROM " + tableNames().fileAsset()
+            + " WHERE origin IN ('generated', 'external') AND created_at < ? LIMIT " + DELETE_BATCH_SIZE;
+        String deleteSql = "DELETE FROM " + tableNames().fileAsset() + " WHERE id = ?";
+        java.sql.Timestamp ts = java.sql.Timestamp.from(cutoff);
+        int total = 0;
+        try {
+            for (int batch = 0; batch < MAX_BATCHES_PER_RUN; batch++) {
+                List<String[]> rows = new java.util.ArrayList<>();
+                try (var conn = dataSource.getConnection();
+                     var ps = conn.prepareStatement(selectSql)) {
+                    ps.setTimestamp(1, ts);
+                    try (var rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            rows.add(new String[] { rs.getString("id"), rs.getString("storage_key") });
+                        }
+                    }
+                }
+                if (rows.isEmpty()) {
+                    break;
+                }
+                for (var row : rows) {
+                    try (var conn = dataSource.getConnection();
+                         var ps = conn.prepareStatement(deleteSql)) {
+                        ps.setString(1, row[0]);
+                        total += ps.executeUpdate();
+                    }
+                    if (row[1] != null && !row[1].isBlank()) {
+                        try {
+                            fileStorage.delete(row[1]);
+                        } catch (Exception e) {
+                            log.warn("cleanup: session file storage object delete failed ({}): {}", row[1], e.getMessage());
+                        }
+                    }
+                }
+                if (rows.size() < DELETE_BATCH_SIZE) {
+                    break;
+                }
+            }
+            if (total > 0) {
+                log.info("cleanup: removed {} expired generated/external file(s)", total);
+            }
+        } catch (Exception e) {
+            log.warn("cleanup: expired session file cleanup failed: {}", e.getMessage());
         }
         return total;
     }
