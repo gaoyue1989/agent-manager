@@ -170,8 +170,8 @@ public record AgentManagerProperties(
         @DefaultValue("20") int turnLeaseRenewSeconds,
         /** 工具审计日志保留天数，默认 30 */
         @DefaultValue("30") int auditRetentionDays,
-        /** agent_state/agent_fs 会话记录保留天数，默认 7 */
-        @DefaultValue("7") int sessionRetentionDays,
+        /** agent_state/agent_fs 会话记录保留天数，默认 30 */
+        @DefaultValue("30") int sessionRetentionDays,
         /**
          * 宿主 {@code .skills-cache} 过期 scope 目录 GC 开关（默认 true）。
          * SDK MarketplaceStager 只回收当前 scope 内的孤儿，跨 scope 目录永不清理——本项按龄清扫，
