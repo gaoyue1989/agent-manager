@@ -265,7 +265,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         var harness = new AgentManagerProperties.HarnessConfig(
             20, 30, 180, 30, true, 10, 8000, 60,
             30, 12345, 4321, 10, true, true, "240000", "", "",
-            true, 20000, 1500, true, true, false, 10, 2, 30000L, 600000L, 1800000L);
+            true, 80000, 2000, true, true, 10, 2, 30000L, 600000L, 1800000L);
         var store = mock(DistributedStore.class);
         when(store.baseStore())
             .thenReturn(new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
@@ -660,7 +660,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         var customHarness = new AgentManagerProperties.HarnessConfig(
             20, 30, 180, 30, true, 10, 8000, 60,
             30, 80000, 20000, 10, true, true, "240000", "", "",
-            true, 45000, 2500, false, false, false, 10, 2, 30000L, 600000L, 1800000L);
+            true, 45000, 2500, false, false, 10, 2, 30000L, 600000L, 1800000L);
         var store = mock(DistributedStore.class);
         when(store.baseStore())
             .thenReturn(new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
@@ -706,7 +706,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         var disabledHarness = new AgentManagerProperties.HarnessConfig(
             20, 30, 180, 30, true, 10, 8000, 60,
             30, 80000, 20000, 10, true, true, "240000", "", "",
-            false, 20000, 1500, true, true, false, 10, 2, 30000L, 600000L, 1800000L);
+            false, 80000, 2000, true, true, 10, 2, 30000L, 600000L, 1800000L);
         var agentDisabled = assemblyFactory(null, disabledHarness)
             .build(oafWithEndpoint(""), store, new LLMLogger(), null, null,
                 mock(ModelCatalog.class), null);

@@ -473,10 +473,9 @@ Store/Bridge 层把 DB/Redis 异常吞成默认值（catch → `false`/`null`）
 | `AGENT_GUARD_MISSING_TOOL_*` | 见左（10 键） | | 漏调工具裁判守卫（MissingToolCallGuardMiddleware，LLM judge 判定回复未调声明工具时 nudge）：`AGENT_GUARD_MISSING_TOOL_ENABLED`=`false`（默认关）/ `MODE`=`shadow`（shadow\|enforce）/ `MODEL_ID`=`mimo-v2.6-flash` / `TIMEOUT_MS`=`5000` / `MAX_TOKENS`=`128` / `MIN_CONFIDENCE`=`0.75` / `MAX_NUDGES`=`2` / `JUDGE_ALL`=`false` / `SHORT_REPLY_MAX_CHARS`=`400` / `MAX_CONCURRENT_JUDGES`=`16`（application.yml `agent.guard.missing-tool` 段） |
 | `AGENT_COMPACTION_SOFT_CAP_TOKENS` | `240000` | | 自适应压缩 L3 软上限（L3 = min(0.72×可用预算, 本值)；AdaptiveCompactionMiddleware 按会话模型窗口动态推导 L2/L3 阈值，详见 [../docs/implementation/adaptive-compaction-optimization.md](../docs/implementation/adaptive-compaction-optimization.md)） |
 | `AGENT_COMPACTION_MODEL_ID` | 空 | | 压缩摘要模型 id（空 = 回落主模型）；配合 `AGENT_COMPACTION_SUMMARY_PROMPT`（空 = SDK 默认摘要 prompt） |
-| `AGENT_TOOL_EVICTION_ENABLED` / `_MAX_CHARS` / `_PREVIEW_CHARS` | `true` / `20000` / `1500` | | 大工具结果卸载开关/卸载阈值（字符）/卸载后保留预览长度（application.yml `agent.tool-eviction-*`） |
+| `AGENT_TOOL_EVICTION_ENABLED` / `_MAX_CHARS` / `_PREVIEW_CHARS` | `true` / `80000` / `2000` | | 大工具结果卸载开关/卸载阈值（字符）/卸载后保留预览长度（application.yml `agent.tool-eviction-*`） |
 | `AGENT_PLAN_MODE_ENABLED` | `true` | | Plan Mode 开关（HarnessAgentFactory `enablePlanMode`） |
 | `AGENT_SKILL_MANAGE_ENABLED` | `true` | | skill_manage 工具启用开关（`harness.skillManageEnabled()` → `enableSkillManageTool`） |
-| `AGENT_WORKSPACE_REFRESH_AGENTS_MD` | `false` | | 工作区 AGENTS.md 哈希可选刷新开关 |
 | `AGENT_MCP_HEALTH_INTERVAL_SECONDS` | `30` | | MCP 连接看门狗探测周期秒（McpConnectionWatchdog）：listTools 短超时探活共享缓存句柄，失联对句柄原地换芯（build+握手成功才 swap，存量会话免重注册自愈，issue #348）；缓存无句柄 compensate 补建；≤0 关闭；OAF reload 进行中让位 |
 | `AGENT_MCP_HEALTH_TIMEOUT_SECONDS` | `5` | | 单次 listTools 探活超时秒 |
 | `AGENT_MEMORY_PROVIDER` | `local` | | 记忆后端提供方：`local`（本地/MySQL）\| `openviking`（OpenViking 语义记忆） |

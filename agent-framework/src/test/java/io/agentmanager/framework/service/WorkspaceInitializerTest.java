@@ -37,7 +37,7 @@ class WorkspaceInitializerTest {
             AgentManagerProperties.HarnessConfig.defaults()
 
         );
-        initializer = new WorkspaceInitializer(props);
+        initializer = new WorkspaceInitializer();
     }
 
     private OafConfig config(List<String> tools, List<String> deniedTools,
@@ -142,38 +142,14 @@ class WorkspaceInitializerTest {
     }
 
     @Test
-    void shouldNotOverwriteExistingWorkspaceFiles() throws Exception {
+    void shouldSkipRewriteWhenSourceConfigUnchangedAndRefreshWhenChanged() throws Exception {
         var ws = initializer.initialize(tempDir, config(List.of(), List.of(), List.of(), List.of(), List.of()));
+        var agentsMd = ws.resolve("AGENTS.md");
+        assertTrue(Files.readString(agentsMd).contains("You are a test agent."));
+        var mtimeBefore = Files.getLastModifiedTime(agentsMd);
 
-        // 修改已生成的 AGENTS.md
-        Files.writeString(ws.resolve("AGENTS.md"), "custom content");
-
-        // 再次初始化不应覆盖
-        var ws2 = initializer.initialize(tempDir, config(List.of(), List.of(), List.of(), List.of(), List.of()));
-        assertEquals("custom content", Files.readString(ws2.resolve("AGENTS.md")));
-    }
-
-    @Test
-    void shouldRefreshAgentsMdWhenSourceConfigChanges() throws Exception {
-        var refreshHarness = new AgentManagerProperties.HarnessConfig(
-            20, 30, 180, 30, true, 10, 8000, 60,
-            30, 80000, 20000, 10, true, true, "240000", "", "",
-            true, 20000, 1500, true, true, true,
-            10, 2, 30000L, 600000L, 1800000L);
-        var refreshProps = new AgentManagerProperties(
-            new AgentManagerProperties.LLMConfig("sk-test", "gpt-4", "https://api.openai.com/v1", "openai", 0.7, 4096, 120, true, 0, "", null),
-            new AgentManagerProperties.ServerConfig("0.0.0.0", 8100),
-            new AgentManagerProperties.CheckpointConfig("jdbc:mysql://localhost:3306/test", "user", "pass", "test"),
-            tempDir.toString(),
-            "",
-            new AgentManagerProperties.CleanupConfig(30, 60, 20, 30, 7),
-            new AgentManagerProperties.FileConfig(true, 20, 20, "image/*,text/plain,text/markdown,text/csv,application/pdf", 5, 15, 50, true, 7, "local", "/data/files", "", "", "", "agent-files", ""),
-            new AgentManagerProperties.SseConfig(20, 5, 256, 300),
-            refreshHarness
-        );
-        var refreshInit = new WorkspaceInitializer(refreshProps);
-        var ws = refreshInit.initialize(tempDir, config(List.of(), List.of(), List.of(), List.of(), List.of()));
-        assertTrue(Files.readString(ws.resolve("AGENTS.md")).contains("You are a test agent."));
+        initializer.initialize(tempDir, config(List.of(), List.of(), List.of(), List.of(), List.of()));
+        assertEquals(mtimeBefore, Files.getLastModifiedTime(agentsMd));
 
         var updated = new OafConfig(
             "test-agent", "acme", "test-agent", "1.0.1", "acme/test-agent",
@@ -185,7 +161,7 @@ class WorkspaceInitializerTest {
             new OafConfig.MemoryConfig("editable", Map.of()),
             Map.of()
         );
-        var ws2 = refreshInit.initialize(tempDir, updated);
+        var ws2 = initializer.initialize(tempDir, updated);
         assertTrue(Files.readString(ws2.resolve("AGENTS.md")).contains("Updated policy prompt."));
     }
 }
