@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "oaf-data-gateway"
+version = "0.1.0"
+description = "Read-only multi-datasource MCP gateway for OAF data analysis agents"
+requires-python = ">=3.11"
+dependencies = [
+  "mcp>=2.3,<3",
+  "sqlglot>=30,<31",
+  "pymysql>=1.1,<2",
+  "elasticsearch>=8.19,<9",
+  "pyyaml>=6,<7",
+  "uvicorn>=0.30,<1",
+]
+
+[project.optional-dependencies]
+hive = ["pyhive>=0.7", "thrift>=0.20", "thrift-sasl>=0.4"]
+parquet = ["pyarrow>=17"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "httpx>=0.27"]
+
+[project.scripts]
+oaf-data-gateway = "data_gateway.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "RUF"]
+ignore = ["B008", "RUF012"]

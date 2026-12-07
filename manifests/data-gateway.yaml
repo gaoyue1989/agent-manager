@@ -1,0 +1,202 @@
+# data-gateway：只读多数据源 MCP 网关（数据面服务，独立于 backend/agent-framework）
+#
+# 部署前置：
+# 1. 在目标库建只读账号（示例见 data-gateway/README.md「安全模型」）：
+#    CREATE USER 'readonly'@'%' IDENTIFIED BY '<password>';
+#    GRANT SELECT ON <db>.* TO 'readonly'@'%';
+# 2. 改 data-gateway-config 的 datasources.yaml（按需保留/删除 mysql/elasticsearch/hive 条目）
+#    与 data-gateway-secret 的密码占位符；GATEWAY_AUTH_TOKEN 必须换成强随机值，并同步到
+#    OAF 包 data-analyst 的 MCP 连接器环境变量。
+# 3. 构建镜像并导入 kind：
+#    cd data-gateway && docker build -t 172.20.0.1:5001/oaf-data-gateway:latest .
+#    docker save 172.20.0.1:5001/oaf-data-gateway:latest | \
+#      docker exec -i agent-manager-control-plane ctr --namespace=k8s.io images import -
+# 4. kubectl apply -f manifests/data-gateway.yaml
+#
+# GATEWAY_PUBLIC_BASE_URL 必须是「用户浏览器可访问」的地址（导出文件/报表下载链接用），
+# kind 下 ingress-nginx 的 NodePort 是 30080，配合本文件末尾 Ingress 的 /data-gateway 前缀。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: data-gateway-config
+  namespace: agent-platform
+data:
+  datasources.yaml: |
+    datasources:
+      - id: platform-db
+        type: mysql
+        description: 平台元数据库（只读账号，可按需替换为业务库）
+        host: oaf-mysql.agent-platform.svc.cluster.local
+        port: 3306
+        database: oaf_platform
+        username: readonly
+        password_env: ORDERS_MYSQL_PASSWORD
+        allowed_schemas:
+          - oaf_platform
+        max_rows: 500
+        max_export_rows: 100000
+        statement_timeout_seconds: 30
+
+      # 离线数仓：按需启用并填入真实 HiveServer2 地址
+      # - id: warehouse
+      #   type: hive
+      #   description: 离线数仓
+      #   host: hive-server.hive.svc.cluster.local
+      #   port: 10000
+      #   database: dw
+      #   username: readonly
+      #   password_env: WAREHOUSE_HIVE_PASSWORD
+      #   auth: NOSASL
+      #   allowed_schemas:
+      #     - dw
+      #   max_rows: 500
+      #   max_export_rows: 200000
+      #   statement_timeout_seconds: 120
+
+      # 日志检索：按需启用并填入真实 ES 地址
+      # - id: logs
+      #   type: elasticsearch
+      #   description: 应用日志索引
+      #   url: http://elasticsearch.logging.svc.cluster.local:9200
+      #   username: readonly
+      #   password_env: LOGS_ES_PASSWORD
+      #   allowed_indexes:
+      #     - "app-logs-*"
+      #   verify_certs: false
+      #   max_rows: 300
+      #   max_export_rows: 50000
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: data-gateway-secret
+  namespace: agent-platform
+type: Opaque
+stringData:
+  # 必须替换：MCP Bearer Token 兼下载/上传 URL 的 HMAC 密钥
+  GATEWAY_AUTH_TOKEN: "replace-with-strong-token"
+  ORDERS_MYSQL_PASSWORD: "replace-me"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-gateway
+  namespace: agent-platform
+  labels: { app: data-gateway }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: data-gateway }
+  template:
+    metadata:
+      labels: { app: data-gateway }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: data-gateway
+          image: 172.20.0.1:5001/oaf-data-gateway:latest
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 8080, name: http }]
+          envFrom:
+            - configMapRef: { name: data-gateway-config }
+            - secretRef: { name: data-gateway-secret }
+          env:
+            - { name: GATEWAY_CONFIG, value: /config/datasources.yaml }
+            - { name: GATEWAY_EXPORT_DIR, value: /data/exports }
+            - { name: GATEWAY_INTERNAL_BASE_URL, value: "http://data-gateway.agent-platform.svc.cluster.local:8080" }
+            # 浏览器可达地址：kind 用 <节点IP>:30080；换域名后同步修改
+            - { name: GATEWAY_PUBLIC_BASE_URL, value: "http://127.0.0.1:30080/data-gateway" }
+            - { name: GATEWAY_ARTIFACT_TTL_SECONDS, value: "604800" }
+            - { name: GATEWAY_MAX_ARTIFACT_BYTES, value: "33554432" }
+          readinessProbe:
+            httpGet: { path: /health, port: 8080 }
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 8080 }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: { memory: 256Mi, cpu: 100m }
+            limits: { memory: 1Gi, cpu: "1" }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: exports, mountPath: /data, subPath: data-gateway }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: config
+          configMap: { name: data-gateway-config }
+        - name: exports
+          persistentVolumeClaim: { claimName: platform-data }
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: data-gateway
+  namespace: agent-platform
+spec:
+  selector: { app: data-gateway }
+  ports: [{ name: http, port: 8080, targetPort: 8080 }]
+---
+# 浏览器下载/交互式报表入口（present_url 打开的新标签页走这里）
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: data-gateway-public
+  namespace: agent-platform
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "false"
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    nginx.ingress.kubernetes.io/proxy-body-size: "64m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - path: /data-gateway(/|$)(.*)
+            pathType: ImplementationSpecific
+            backend: { service: { name: data-gateway, port: { number: 8080 } } }
+---
+# 导出文件保留 7 天（README 已知边界：网关不自动清理）
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: data-gateway-export-cleanup
+  namespace: agent-platform
+spec:
+  schedule: "17 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            fsGroup: 10001
+          containers:
+            - name: cleanup
+              image: busybox:1.36
+              command: ["find", "/data/exports", "-type", "f", "-mtime", "+7", "-delete"]
+              resources:
+                requests: { memory: 16Mi, cpu: 10m }
+                limits: { memory: 64Mi, cpu: 100m }
+              volumeMounts:
+                - { name: exports, mountPath: /data, subPath: data-gateway }
+          volumes:
+            - name: exports
+              persistentVolumeClaim: { claimName: platform-data }

@@ -1,0 +1,42 @@
+datasources:
+  - id: orders
+    type: mysql
+    description: 交易库：订单、支付、退款
+    host: oaf-mysql.agent-platform.svc.cluster.local
+    port: 3306
+    database: oaf_platform
+    username: readonly
+    password_env: ORDERS_MYSQL_PASSWORD
+    allowed_schemas:
+      - oaf_platform
+    max_rows: 500
+    max_export_rows: 100000
+    statement_timeout_seconds: 30
+
+  - id: logs
+    type: elasticsearch
+    description: 应用日志索引
+    url: http://elasticsearch.logging.svc.cluster.local:9200
+    username: readonly
+    password_env: LOGS_ES_PASSWORD
+    allowed_indexes:
+      - "app-logs-*"
+    verify_certs: false
+    max_rows: 300
+    max_export_rows: 50000
+    statement_timeout_seconds: 30
+
+  - id: warehouse
+    type: hive
+    description: 离线数仓：订单事实表与维度表
+    host: hive-server.hive.svc.cluster.local
+    port: 10000
+    database: dw
+    username: readonly
+    password_env: WAREHOUSE_HIVE_PASSWORD
+    auth: NOSASL
+    allowed_schemas:
+      - dw
+    max_rows: 500
+    max_export_rows: 200000
+    statement_timeout_seconds: 120
