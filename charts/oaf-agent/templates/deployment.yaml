@@ -102,11 +102,10 @@ spec:
             {{- end }}
           volumeMounts:
             {{- if $pvc }}
-            # 已存在 PVC 可写挂载：/config 可原位修改（skills 下一轮生效，AGENTS.md/mcp-configs
-            # 改后需 POST /admin/reload）；/data/files 跨副本共享、Pod 重建保留
             - name: agent-data
               mountPath: {{ .Values.configInjection.dir }}
               subPath: {{ $configSub }}
+              readOnly: true
             - name: agent-data
               mountPath: /data/files
               subPath: {{ $filesSub }}

@@ -112,6 +112,7 @@ jobs:
           grep -q 'claimName: ci-pvc' /tmp/oaf-agent-pvc.yaml
           grep -q 'nodeSelector:' /tmp/oaf-agent-pvc.yaml
           [ "$(grep -c 'subPath: agents/ci/' /tmp/oaf-agent-pvc.yaml)" -eq 3 ]   # initContainer + /config + /data/files
+          grep -A2 'subPath: agents/ci/config' /tmp/oaf-agent-pvc.yaml | grep -q 'readOnly: true'
           # 任一 subPath 为空（= 挂 PVC 根）/ 相同 / 嵌套 → validate 必须 fail
           for pair in '=' '=a/files' 'a/config=' 'a/config=a/config' 'a=a/config'; do
             if helm template bad-subpath charts/oaf-agent -f charts/oaf-agent/ci-values.yaml \
