@@ -256,6 +256,8 @@ K8s Pod 内连接容器外 MySQL 需使用 Docker 网关 IP `172.20.0.1` 代替 
 | `FILE_STORAGE_S3_ACCESS_KEY` | string | — | ✓(s3) | S3 AccessKey（绑 `agent.file.storage-s3-access-key`） |
 | `FILE_STORAGE_S3_SECRET_KEY` | string | — | ✓(s3) | S3 SecretKey（绑 `agent.file.storage-s3-secret-key`） |
 | `FILE_STORAGE_S3_BUCKET` | string | `agent-files` | | S3 Bucket（绑 `agent.file.storage-s3-bucket`） |
+| `FILE_STORAGE_S3_PREFIX` | string | 空 | | S3 文件对象路径前缀（绑 `agent.file.storage-s3-prefix`，平台默认注入 `oaf-files/{k8sName}`；与 `SKILL_STORAGE_S3_PREFIX` 同桶时启动期校验不得重叠或嵌套） |
+| `FILE_STORAGE_S3_REGION` | string | 空 | | S3 Region（绑 `agent.file.storage-s3-region`；AK 无 `s3:GetBucketLocation` 权限时显式配置如 `us-east-1` 跳过探测，技能侧 `SKILL_STORAGE_S3_REGION` 缺省复用本项） |
 | `FILE_SPOOL_DIR` | path | 空 | | 文件传输临时中转目录（空则回落 `{workspaceBase}/tmp/file-transfer`；绑 `agent.file.spool-dir`） |
 | `FILE_EXTERNAL_URL_PREFIXES` | string (csv) | 空（**禁用**） | | `present_url` 外部交付的 URL 前缀白名单，**防 SSRF**。留空即禁用外部交付；发布助手在集群内需设 `http://oaf-platform-backend.agent-platform.svc.cluster.local:8080`（Helm 部署的后端 Service 名）。非白名单 URL 返回 403 |
 
