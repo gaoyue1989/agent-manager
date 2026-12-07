@@ -81,7 +81,31 @@ def test_artifact_upload_then_download(settings, registry, tmp_path: Path) -> No
         assert stored.kind == "artifact"
         assert stored.file_name == "report.html"
         download = payload["download_url"].split("http://gateway", 1)[1]
-        assert client.get(download).content == body
+        downloaded = client.get(download)
+        assert downloaded.content == body
+        assert downloaded.headers["content-type"].startswith("text/html")
+        assert downloaded.headers["content-disposition"].startswith("inline")
+
+
+def test_csv_download_is_attachment(settings, registry, tmp_path: Path) -> None:
+    with build_client(settings, registry, tmp_path) as (client, store):
+        file_id = store.new_file_id()
+        store.data_path(file_id, "csv").write_text("id\n1\n")
+        store.save(
+            StoredFile(
+                file_id=file_id,
+                format="csv",
+                file_name="demo.csv",
+                mime_type="text/csv; charset=utf-8",
+                bytes=4,
+                sql="select 1",
+                created_at="2026-12-07T00:00:00+00:00",
+            )
+        )
+        expires_at = int(time.time()) + 60
+        signature = sign_download(settings.auth_token, file_id, expires_at)
+        response = client.get(f"/files/{file_id}?exp={expires_at}&sig={signature}")
+        assert response.headers["content-disposition"].startswith("attachment")
 
 
 def test_artifact_upload_is_one_time(settings, registry, tmp_path: Path) -> None:

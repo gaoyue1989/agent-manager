@@ -111,7 +111,13 @@ def create_app(
         path = store.data_path(file_id, record.format)
         if not path.exists():
             return JSONResponse({"error": "file missing"}, status_code=404)
-        return FileResponse(path, media_type=record.mime_type, filename=record.file_name)
+        inline = record.mime_type.startswith(("text/html", "application/pdf", "image/"))
+        return FileResponse(
+            path,
+            media_type=record.mime_type,
+            filename=record.file_name,
+            content_disposition_type="inline" if inline else "attachment",
+        )
 
     async def upload(request: Request) -> Response:
         file_id = request.path_params["file_id"]
