@@ -75,10 +75,14 @@ public class S3SkillStore {
         String endpoint = requireNonBlank(props.s3Endpoint(), "SKILL_STORAGE_S3_ENDPOINT");
         String accessKey = requireNonBlank(props.s3AccessKey(), "SKILL_STORAGE_S3_ACCESS_KEY");
         String secretKey = requireNonBlank(props.s3SecretKey(), "SKILL_STORAGE_S3_SECRET_KEY");
-        MinioClient built = MinioClient.builder()
+        var builder = MinioClient.builder()
             .endpoint(endpoint)
-            .credentials(accessKey, secretKey)
-            .build();
+            .credentials(accessKey, secretKey);
+        String region = props.normalizedRegion();
+        if (!region.isEmpty()) {
+            builder.region(region);
+        }
+        MinioClient built = builder.build();
         built.setTimeout(CONNECT_TIMEOUT_MS, IO_TIMEOUT_MS, IO_TIMEOUT_MS);
         return built;
     }

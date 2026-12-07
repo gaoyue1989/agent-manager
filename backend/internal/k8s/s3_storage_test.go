@@ -44,6 +44,9 @@ func TestDeploymentS3SkillsAndFilesMounts(t *testing.T) {
 	if envs["SKILL_STORAGE_S3_PREFIX"] != "oaf-skills/"+p.K8sName {
 		t.Fatalf("expected default SKILL_STORAGE_S3_PREFIX, got %q", envs["SKILL_STORAGE_S3_PREFIX"])
 	}
+	if envs["FILE_STORAGE_S3_PREFIX"] != "oaf-files/"+p.K8sName {
+		t.Fatalf("expected default FILE_STORAGE_S3_PREFIX, got %q", envs["FILE_STORAGE_S3_PREFIX"])
+	}
 
 	b, err := NewDeploymentBuilder("")
 	if err != nil {

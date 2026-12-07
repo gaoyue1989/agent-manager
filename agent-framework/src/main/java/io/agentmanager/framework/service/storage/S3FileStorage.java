@@ -2,12 +2,19 @@ package io.agentmanager.framework.service.storage;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.UUID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
+import io.agentmanager.framework.config.AgentManagerProperties;
+import io.agentmanager.framework.config.SkillStorageProperties;
+import io.minio.BucketExistsArgs;
 import io.minio.GetObjectArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
@@ -29,53 +36,81 @@ public class S3FileStorage implements FileStorage {
 
     private final MinioClient client;
     private final String bucket;
-    /** 有界写 spool 目录（未知长度流先落盘计数再单 PUT；issue #345） */
-    private final java.nio.file.Path spoolDir;
+    private final String prefix;
+    private final Path spoolDir;
 
-    public S3FileStorage(io.agentmanager.framework.config.AgentManagerProperties props) {
+    @Autowired
+    public S3FileStorage(AgentManagerProperties props) {
         var c = props.file();
         this.bucket = c.storageS3Bucket();
-        this.spoolDir = java.nio.file.Path.of(props.resolvedSpoolDir());
-        this.client = MinioClient.builder()
+        this.prefix = c.normalizedStorageS3Prefix();
+        this.spoolDir = Path.of(props.resolvedSpoolDir());
+        var clientBuilder = MinioClient.builder()
             .endpoint(c.storageS3Endpoint())
-            .credentials(c.storageS3AccessKey(), c.storageS3SecretKey())
-            .build();
-        // 启动时验证 bucket 可达（配置错误快速暴露；S3 不可达时 fail-fast）
+            .credentials(c.storageS3AccessKey(), c.storageS3SecretKey());
+        String region = c.normalizedStorageS3Region();
+        if (!region.isEmpty()) {
+            clientBuilder.region(region);
+        }
+        this.client = clientBuilder.build();
         try {
-            if (!client.bucketExists(io.minio.BucketExistsArgs.builder().bucket(bucket).build())) {
+            if (!client.bucketExists(BucketExistsArgs.builder().bucket(bucket).build())) {
                 throw new IllegalStateException("S3 bucket does not exist: " + bucket);
             }
         } catch (Exception e) {
             throw new IllegalStateException("S3 storage init failed: " + e.getMessage(), e);
         }
-        log.info("S3FileStorage bucket: {}, spoolDir: {}", bucket, spoolDir);
+        log.info("S3FileStorage bucket: {}, prefix: {}, spoolDir: {}", bucket, prefix, spoolDir);
+    }
+
+    S3FileStorage(MinioClient client, String bucket, String prefix, Path spoolDir, boolean verifyBucket) {
+        this.client = client;
+        this.bucket = bucket;
+        this.prefix = SkillStorageProperties.normalizePrefix(prefix);
+        this.spoolDir = spoolDir;
+        if (verifyBucket) {
+            try {
+                if (!client.bucketExists(BucketExistsArgs.builder().bucket(this.bucket).build())) {
+                    throw new IllegalStateException("S3 bucket does not exist: " + this.bucket);
+                }
+            } catch (Exception e) {
+                throw new IllegalStateException("S3 storage init failed: " + e.getMessage(), e);
+            }
+        }
+        log.info("S3FileStorage bucket: {}, prefix: {}, spoolDir: {}", this.bucket, this.prefix, this.spoolDir);
+    }
+
+    String objectKey(String key) {
+        String normalizedKey = key == null ? "" : key.replace('\\', '/');
+        while (normalizedKey.startsWith("/")) {
+            normalizedKey = normalizedKey.substring(1);
+        }
+        return prefix.isEmpty() ? normalizedKey : prefix + "/" + normalizedKey;
     }
 
     @Override
     public void write(String key, InputStream in, long size, String contentType) throws IOException {
+        String object = objectKey(key);
         try {
             client.putObject(PutObjectArgs.builder()
                 .bucket(bucket)
-                .object(key)
+                .object(object)
                 .stream(in, size, -1)
                 .contentType(contentType != null ? contentType : "application/octet-stream")
                 .build());
         } catch (Exception e) {
-            throw new IOException("S3 putObject failed: " + key + ": " + e.getMessage(), e);
+            throw new IOException("S3 putObject failed: " + object + ": " + e.getMessage(), e);
         }
     }
 
     @Override
     public long writeBounded(String key, InputStream in, long maxBytes, String contentType) throws IOException {
-        // 未知长度流无法直接 putObject（MinIO 契约要求已知 size 或 multipart）：先 spool 到
-        // 本地文件计数拷贝——越限即中止删 spool、无 PUT 产生（堆占用恒为缓冲区级，正确性
-        // 不依赖任何前置 stat）；成功后按精确 size 单 PUT（≤cap，远小于 multipart 门槛）
-        var spool = spoolDir.resolve(key.replace('/', '_') + "."
-            + java.util.UUID.randomUUID().toString().substring(0, 8) + ".spool");
+        String object = objectKey(key);
+        var spool = spoolDir.resolve(UUID.randomUUID() + ".spool");
         long written = 0;
         try (in) {
-            java.nio.file.Files.createDirectories(spool.getParent());
-            try (var out = java.nio.file.Files.newOutputStream(spool)) {
+            Files.createDirectories(spool.getParent());
+            try (var out = Files.newOutputStream(spool)) {
                 byte[] buf = new byte[64 * 1024];
                 int r;
                 while ((r = in.read(buf)) != -1) {
@@ -86,10 +121,10 @@ public class S3FileStorage implements FileStorage {
                     out.write(buf, 0, r);
                 }
             }
-            try (var spooled = java.nio.file.Files.newInputStream(spool)) {
+            try (var spooled = Files.newInputStream(spool)) {
                 client.putObject(PutObjectArgs.builder()
                     .bucket(bucket)
-                    .object(key)
+                    .object(object)
                     .stream(spooled, written, -1)
                     .contentType(contentType != null ? contentType : "application/octet-stream")
                     .build());
@@ -98,11 +133,10 @@ public class S3FileStorage implements FileStorage {
         } catch (StorageOverflowException e) {
             throw e;
         } catch (Exception e) {
-            throw new IOException("S3 writeBounded failed: " + key + ": " + e.getMessage(), e);
+            throw new IOException("S3 writeBounded failed: " + object + ": " + e.getMessage(), e);
         } finally {
-            // spool 无论成败即删（越限/IO 失败/成功后均不留残留）
             try {
-                java.nio.file.Files.deleteIfExists(spool);
+                Files.deleteIfExists(spool);
             } catch (Exception cleanup) {
                 log.warn("S3 writeBounded spool cleanup failed ({}): {}", spool, cleanup.getMessage());
             }
@@ -111,32 +145,34 @@ public class S3FileStorage implements FileStorage {
 
     @Override
     public InputStream read(String key) throws IOException {
+        String object = objectKey(key);
         try {
-            return client.getObject(GetObjectArgs.builder().bucket(bucket).object(key).build());
+            return client.getObject(GetObjectArgs.builder().bucket(bucket).object(object).build());
         } catch (Exception e) {
-            throw new IOException("S3 getObject failed: " + key + ": " + e.getMessage(), e);
+            throw new IOException("S3 getObject failed: " + object + ": " + e.getMessage(), e);
         }
     }
 
     @Override
     public boolean exists(String key) throws IOException {
+        String object = objectKey(key);
         try {
-            client.statObject(StatObjectArgs.builder().bucket(bucket).object(key).build());
+            client.statObject(StatObjectArgs.builder().bucket(bucket).object(object).build());
             return true;
         } catch (ErrorResponseException e) {
-            // NoSuchKey / NotFound → 不存在
             return false;
         } catch (Exception e) {
-            throw new IOException("S3 statObject failed: " + key + ": " + e.getMessage(), e);
+            throw new IOException("S3 statObject failed: " + object + ": " + e.getMessage(), e);
         }
     }
 
     @Override
     public void delete(String key) throws IOException {
+        String object = objectKey(key);
         try {
-            client.removeObject(RemoveObjectArgs.builder().bucket(bucket).object(key).build());
+            client.removeObject(RemoveObjectArgs.builder().bucket(bucket).object(object).build());
         } catch (Exception e) {
-            throw new IOException("S3 removeObject failed: " + key + ": " + e.getMessage(), e);
+            throw new IOException("S3 removeObject failed: " + object + ": " + e.getMessage(), e);
         }
     }
 }

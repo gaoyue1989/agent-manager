@@ -198,6 +198,11 @@ func Deployment(p ObjectParams) *appsv1.Deployment {
 			fixedEnv = append(fixedEnv, corev1.EnvVar{Name: "SKILL_STORAGE_S3_PREFIX", Value: "oaf-skills/" + p.K8sName})
 		}
 	}
+	if s3Files {
+		if strings.TrimSpace(p.Env["FILE_STORAGE_S3_PREFIX"]) == "" {
+			fixedEnv = append(fixedEnv, corev1.EnvVar{Name: "FILE_STORAGE_S3_PREFIX", Value: "oaf-files/" + p.K8sName})
+		}
+	}
 	volumeMounts := []corev1.VolumeMount{
 		{Name: FilesVolumeName, MountPath: "/config", SubPath: p.SubPath, ReadOnly: true},
 		{Name: WorkspaceVolumeName, MountPath: WorkspaceMountPath},

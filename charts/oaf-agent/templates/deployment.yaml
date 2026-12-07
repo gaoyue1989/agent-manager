@@ -54,7 +54,7 @@ spec:
           image: {{ include "oaf-agent.imageOaf" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- if $s3Skills }}
-          command: ["sh", "-c", "cp -a /oaf/. {{ .Values.configInjection.dir }}/ && mkdir -p {{ $stagingDir }} && if [ -d /oaf/skills ]; then cp -a /oaf/skills/. {{ $stagingDir }}/; fi"]
+          command: ["sh", "-c", "cp -a /oaf/. {{ .Values.configInjection.dir }}/ && mkdir -p {{ .Values.configInjection.dir }}/skills {{ $stagingDir }} && if [ -d /oaf/skills ]; then cp -a /oaf/skills/. {{ $stagingDir }}/; fi"]
           {{- else if $pvc }}
           command: ["sh", "-c"]
           args:
@@ -102,11 +102,10 @@ spec:
             {{- end }}
           volumeMounts:
             {{- if $pvc }}
-            # 已存在 PVC 可写挂载：/config 可原位修改（skills 下一轮生效，AGENTS.md/mcp-configs
-            # 改后需 POST /admin/reload）；/data/files 跨副本共享、Pod 重建保留
             - name: agent-data
               mountPath: {{ .Values.configInjection.dir }}
               subPath: {{ $configSub }}
+              readOnly: true
             - name: agent-data
               mountPath: /data/files
               subPath: {{ $filesSub }}
@@ -117,7 +116,9 @@ spec:
             # 本 chart 为 emptyDir、Pod 重建即丢用户上传文件（显式降级披露，见 chart README）
             - name: config
               mountPath: {{ .Values.configInjection.dir }}
+              {{- if not $s3Skills }}
               readOnly: true
+              {{- end }}
             {{- if $s3Skills }}
             - name: skills-cache
               mountPath: {{ .Values.configInjection.dir }}/skills

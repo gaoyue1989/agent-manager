@@ -1,6 +1,7 @@
 package io.agentmanager.framework.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 @ConfigurationProperties(prefix = "agent.skills.storage")
@@ -14,8 +15,22 @@ public record SkillStorageProperties(
     @DefaultValue("agent-files") String s3Bucket,
     @DefaultValue("") String s3Prefix,
     @DefaultValue("5000") long syncIntervalMs,
-    @DefaultValue("merge") String upgradePolicy
+    @DefaultValue("merge") String upgradePolicy,
+    @DefaultValue("") String s3Region
 ) {
+    @ConstructorBinding
+    public SkillStorageProperties {
+    }
+
+    public SkillStorageProperties(
+        String type, String stagingDir, String packageVersion,
+        String s3Endpoint, String s3AccessKey, String s3SecretKey,
+        String s3Bucket, String s3Prefix, long syncIntervalMs, String upgradePolicy
+    ) {
+        this(type, stagingDir, packageVersion, s3Endpoint, s3AccessKey, s3SecretKey,
+            s3Bucket, s3Prefix, syncIntervalMs, upgradePolicy, "");
+    }
+
     public boolean isS3() {
         return "s3".equalsIgnoreCase(type != null ? type.trim() : "");
     }
@@ -26,6 +41,10 @@ public record SkillStorageProperties(
 
     public String normalizedPrefix() {
         return normalizePrefix(s3Prefix);
+    }
+
+    public String normalizedRegion() {
+        return s3Region == null ? "" : s3Region.trim();
     }
 
     public static String normalizePrefix(String raw) {
@@ -58,6 +77,7 @@ public record SkillStorageProperties(
             + ", s3SecretKey=" + (s3SecretKey == null || s3SecretKey.isBlank() ? "" : "***")
             + ", s3Bucket=" + s3Bucket
             + ", s3Prefix=" + s3Prefix
+            + ", s3Region=" + s3Region
             + ", syncIntervalMs=" + syncIntervalMs
             + ", upgradePolicy=" + upgradePolicy + "]";
     }

@@ -36,6 +36,8 @@ class S3EnvBindingTest {
         yml.put("agent.file.storage-s3-access-key", "${FILE_STORAGE_S3_ACCESS_KEY:}");
         yml.put("agent.file.storage-s3-secret-key", "${FILE_STORAGE_S3_SECRET_KEY:}");
         yml.put("agent.file.storage-s3-bucket", "${FILE_STORAGE_S3_BUCKET:agent-files}");
+        yml.put("agent.file.storage-s3-prefix", "${FILE_STORAGE_S3_PREFIX:}");
+        yml.put("agent.file.storage-s3-region", "${FILE_STORAGE_S3_REGION:}");
         var sources = ConfigurationPropertySources.get(spring);
         // 手动解析 yml placeholder（等价 Spring Boot 启动时的占位符解析）
         Map<String, Object> resolved = new HashMap<>();
@@ -54,12 +56,17 @@ class S3EnvBindingTest {
             "FILE_STORAGE_S3_ENDPOINT", "https://s3.cn-south-1.qiniucs.com",
             "FILE_STORAGE_S3_ACCESS_KEY", "ak-test",
             "FILE_STORAGE_S3_SECRET_KEY", "sk-test",
-            "FILE_STORAGE_S3_BUCKET", "gao-qiniu")));
+            "FILE_STORAGE_S3_BUCKET", "gao-qiniu",
+            "FILE_STORAGE_S3_PREFIX", "/oaf-files/demo/",
+            "FILE_STORAGE_S3_REGION", " us-east-1 ")));
         assertEquals("s3", file.storageType());
         assertEquals("https://s3.cn-south-1.qiniucs.com", file.storageS3Endpoint());
         assertEquals("ak-test", file.storageS3AccessKey());
         assertEquals("sk-test", file.storageS3SecretKey());
         assertEquals("gao-qiniu", file.storageS3Bucket());
+        assertEquals("/oaf-files/demo/", file.storageS3Prefix());
+        assertEquals("oaf-files/demo", file.normalizedStorageS3Prefix());
+        assertEquals("us-east-1", file.normalizedStorageS3Region());
     }
 
     @Test
@@ -68,5 +75,8 @@ class S3EnvBindingTest {
         assertEquals("local", file.storageType());
         assertEquals("", file.storageLocalDir());
         assertEquals("agent-files", file.storageS3Bucket());
+        assertEquals("", file.storageS3Prefix());
+        assertEquals("", file.normalizedStorageS3Prefix());
+        assertEquals("", file.normalizedStorageS3Region());
     }
 }

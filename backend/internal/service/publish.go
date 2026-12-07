@@ -957,11 +957,15 @@ func storageLayoutChanged(oldEnv, newEnv map[string]string) bool {
 		k8s.S3FilesEnabled(oldEnv) != k8s.S3FilesEnabled(newEnv) {
 		return true
 	}
-	if !k8s.S3SkillsEnabled(newEnv) {
-		return false
+	if k8s.S3SkillsEnabled(newEnv) {
+		for _, k := range []string{"SKILL_STAGING_DIR", "OAF_PACKAGE_VERSION", "SKILL_STORAGE_S3_PREFIX"} {
+			if strings.TrimSpace(oldEnv[k]) != strings.TrimSpace(newEnv[k]) {
+				return true
+			}
+		}
 	}
-	for _, k := range []string{"SKILL_STAGING_DIR", "OAF_PACKAGE_VERSION", "SKILL_STORAGE_S3_PREFIX"} {
-		if strings.TrimSpace(oldEnv[k]) != strings.TrimSpace(newEnv[k]) {
+	if k8s.S3FilesEnabled(newEnv) {
+		if strings.TrimSpace(oldEnv["FILE_STORAGE_S3_PREFIX"]) != strings.TrimSpace(newEnv["FILE_STORAGE_S3_PREFIX"]) {
 			return true
 		}
 	}

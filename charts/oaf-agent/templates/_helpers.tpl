@@ -97,6 +97,21 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- fail "skillsStorage.type=s3 时 env.SKILL_STORAGE_S3_PREFIX 必填" -}}
 {{- end -}}
 {{- end -}}
+{{- $envFileType := include "oaf-agent.envValue" (dict "key" "FILE_STORAGE_TYPE" "env" .Values.env "secretEnv" .Values.secretEnv) | trim | lower -}}
+{{- if eq $envFileType "s3" -}}
+{{- $fileS3Prefix := include "oaf-agent.envValue" (dict "key" "FILE_STORAGE_S3_PREFIX" "env" .Values.env "secretEnv" .Values.secretEnv) | trim | trimAll "/" -}}
+{{- if not $fileS3Prefix -}}
+{{- fail "env.FILE_STORAGE_TYPE=s3 时 env.FILE_STORAGE_S3_PREFIX 必填" -}}
+{{- end -}}
+{{- if eq $skillsType "s3" -}}
+{{- $fileBucket := include "oaf-agent.envValue" (dict "key" "FILE_STORAGE_S3_BUCKET" "env" .Values.env "secretEnv" .Values.secretEnv) | trim | default "agent-files" -}}
+{{- $skillBucket := include "oaf-agent.envValue" (dict "key" "SKILL_STORAGE_S3_BUCKET" "env" .Values.env "secretEnv" .Values.secretEnv) | trim | default $fileBucket -}}
+{{- $skillS3Prefix := include "oaf-agent.envValue" (dict "key" "SKILL_STORAGE_S3_PREFIX" "env" .Values.env "secretEnv" .Values.secretEnv) | trim | trimAll "/" -}}
+{{- if and (eq $fileBucket $skillBucket) (or (eq $fileS3Prefix $skillS3Prefix) (hasPrefix (printf "%s/" $fileS3Prefix) $skillS3Prefix) (hasPrefix (printf "%s/" $skillS3Prefix) $fileS3Prefix)) -}}
+{{- fail (printf "FILE_STORAGE_S3_PREFIX=%s 与 SKILL_STORAGE_S3_PREFIX=%s 在同一桶 %s 内重叠或嵌套" $fileS3Prefix $skillS3Prefix $fileBucket) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{/* 技能可改的两种形态二选一：S3 模式下 /config/skills 只是 S3 的本地缓存（业务 Pod 零 PVC），
      包目录再挂 PVC 会形成第二个技能事实源，渲染期拒绝 */}}
 {{- if and (eq $skillsType "s3") .Values.persistence.existingClaim -}}
