@@ -86,7 +86,7 @@ chart 不创建任何 PV/PVC。包内容（`/config`）与技能的可修改性�
 
 - **env 要求**（渲染期校验）：`SKILL_STORAGE_TYPE=s3` 与 `skillsStorage.type` 双向一致；`OAF_PACKAGE_VERSION`（包版本，变化即视为真发版）与 `SKILL_STORAGE_S3_PREFIX`（按服务唯一隔离）必填；设了 `SKILL_STAGING_DIR` 就须与 `skillsStorage.stagingDir` 一致。S3 连接缺省复用 `FILE_STORAGE_S3_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_BUCKET`（bucket 缺省 `agent-files`），可用同名的 `SKILL_STORAGE_S3_*` 覆盖。
 - **技能管理**：运行时管理 API（上传 / 删除 / 启停）可用，启停状态落 MySQL `skill_state`；包内技能随发版由运行时合并进 S3，无需运维手动合并。
-- **上传文件**：`/data/files` 为 Pod 本地 emptyDir（Pod 重建即丢）；需要保留时给服务配 `FILE_STORAGE_TYPE=s3`。
+- **上传文件**：`/data/files` 为 Pod 本地 emptyDir（Pod 重建即丢）；需要保留时给服务配 `FILE_STORAGE_TYPE=s3` 与 `FILE_STORAGE_S3_PREFIX`（按服务唯一隔离，与 `SKILL_STORAGE_S3_PREFIX` 共桶时不得重叠或嵌套）。
 
 ### 已存在 PVC（`persistence.existingClaim`）
 

@@ -293,6 +293,11 @@ func renderExportValues(in *exportRenderInput) (string, error) {
 			plain["SKILL_STORAGE_S3_PREFIX"] = "oaf-skills/" + in.Workspace.Slug + "/" + short
 		}
 	}
+	if strings.EqualFold(strings.TrimSpace(plain["FILE_STORAGE_TYPE"]), "s3") {
+		if strings.TrimSpace(plain["FILE_STORAGE_S3_PREFIX"]) == "" {
+			plain["FILE_STORAGE_S3_PREFIX"] = "oaf-files/" + in.Workspace.Slug + "/" + short
+		}
+	}
 	values := map[string]interface{}{
 		"fullnameOverride": short,
 		"image": map[string]string{

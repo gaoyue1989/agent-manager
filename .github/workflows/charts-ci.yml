@@ -179,6 +179,31 @@ jobs:
               --set env.OAF_PACKAGE_VERSION=sha256:ci >/dev/null 2>&1; then
             echo "::error::s3 模式缺 SKILL_STORAGE_S3_PREFIX 未 fail-fast"; exit 1
           fi
+          if helm template s3-file-noprefix charts/oaf-agent -f charts/oaf-agent/ci-values.yaml \
+              --set env.FILE_STORAGE_TYPE=s3 >/dev/null 2>&1; then
+            echo "::error::FILE_STORAGE_TYPE=s3 缺 FILE_STORAGE_S3_PREFIX 未 fail-fast"; exit 1
+          fi
+          for badpair in 'oaf/demo=oaf/demo' 'oaf/demo=oaf/demo/skills' 'oaf/demo/files=oaf/demo'; do
+            if helm template s3-prefix-overlap charts/oaf-agent -f charts/oaf-agent/ci-values.yaml $s3 \
+                --set env.OAF_PACKAGE_VERSION=sha256:ci \
+                --set env.FILE_STORAGE_TYPE=s3 \
+                --set "env.FILE_STORAGE_S3_PREFIX=${badpair%%=*}" \
+                --set "env.SKILL_STORAGE_S3_PREFIX=${badpair##*=}" >/dev/null 2>&1; then
+              echo "::error::同桶文件与技能 S3 前缀重叠未 fail-fast: $badpair"; exit 1
+            fi
+          done
+          helm template s3-both-ok charts/oaf-agent -f charts/oaf-agent/ci-values.yaml $s3 \
+              --set env.OAF_PACKAGE_VERSION=sha256:ci \
+              --set env.FILE_STORAGE_TYPE=s3 \
+              --set env.FILE_STORAGE_S3_PREFIX=oaf-files/ci/agent \
+              --set env.SKILL_STORAGE_S3_PREFIX=oaf-skills/ci/agent >/dev/null
+          helm template s3-diff-bucket charts/oaf-agent -f charts/oaf-agent/ci-values.yaml $s3 \
+              --set env.OAF_PACKAGE_VERSION=sha256:ci \
+              --set env.FILE_STORAGE_TYPE=s3 \
+              --set env.FILE_STORAGE_S3_BUCKET=bucket-files \
+              --set env.SKILL_STORAGE_S3_BUCKET=bucket-skills \
+              --set env.FILE_STORAGE_S3_PREFIX=shared/agent \
+              --set env.SKILL_STORAGE_S3_PREFIX=shared/agent >/dev/null
       - name: TLS 形态缺键断言（表形态漏 secretName 必须 fail-fast，回归锁 issue #291）
         run: |
           # 表形态 enabled=true 漏写 secretName 键 → validate 必须 fail

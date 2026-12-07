@@ -59,6 +59,12 @@ func TestStorageLayoutChanged(t *testing.T) {
 			want:   true,
 		},
 		{
+			name:   "s3 files prefix changed",
+			oldEnv: map[string]string{"FILE_STORAGE_TYPE": "s3", "FILE_STORAGE_S3_PREFIX": "oaf-files/a"},
+			newEnv: map[string]string{"FILE_STORAGE_TYPE": "s3", "FILE_STORAGE_S3_PREFIX": "oaf-files/b"},
+			want:   true,
+		},
+		{
 			name:   "s3 skills unrelated env changed",
 			oldEnv: map[string]string{"SKILL_STORAGE_TYPE": "s3", "OAF_PACKAGE_VERSION": "v1", "LOG_LEVEL": "info"},
 			newEnv: map[string]string{"SKILL_STORAGE_TYPE": "s3", "OAF_PACKAGE_VERSION": "v1", "LOG_LEVEL": "debug"},

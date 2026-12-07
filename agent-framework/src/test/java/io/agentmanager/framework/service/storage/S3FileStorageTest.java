@@ -9,19 +9,24 @@ import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
-import org.mockito.MockedConstruction;
 
 import io.agentmanager.framework.config.AgentManagerProperties;
+import io.agentmanager.framework.config.SkillStorageProperties;
 import io.minio.BucketExistsArgs;
+import io.minio.GetObjectArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
+import io.minio.RemoveObjectArgs;
+import io.minio.StatObjectArgs;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -40,6 +45,10 @@ class S3FileStorageTest {
     Path spoolDir;
 
     private AgentManagerProperties props() {
+        return propsWithPrefix("");
+    }
+
+    private AgentManagerProperties propsWithPrefix(String prefix) {
         return new AgentManagerProperties(
             new AgentManagerProperties.LLMConfig("sk-test", "gpt-4", "https://api.openai.com/v1", "openai", 0.7, 4096, 120, true, 0, "", null),
             new AgentManagerProperties.ServerConfig("0.0.0.0", 8100),
@@ -49,7 +58,7 @@ class S3FileStorageTest {
             new AgentManagerProperties.CleanupConfig(30, 60, 20, 30, 7),
             new AgentManagerProperties.FileConfig(true, 20, 20, "image/*,text/plain", 5, 15, 50, true, 7,
                 "s3", "/data/files", "http://localhost:9000", "ak-test", "sk-test", "agent-files", "",
-                spoolDir.toString()),
+                spoolDir.toString(), true, "outputs", 10, prefix),
             new AgentManagerProperties.SseConfig(20, 5, 256, 300),
             AgentManagerProperties.HarnessConfig.defaults()
         );
@@ -70,7 +79,6 @@ class S3FileStorageTest {
             assertEquals(1024, e.maxBytes());
             assertTrue(e.actualBytes() > 1024, "actualBytes 应反映已读字节");
 
-            // 越限即中止：无 PUT 产生 + spool 目录无残留（堆外计数文件不留尸）
             verify(client, never()).putObject(any(PutObjectArgs.class));
             try (var files = Files.list(spoolDir)) {
                 assertEquals(0, files.count(), "spool 无残留");
@@ -84,8 +92,6 @@ class S3FileStorageTest {
                 (mock, ctx) -> when(mock.bucketExists(any(BucketExistsArgs.class))).thenReturn(true))) {
             var storage = new S3FileStorage(props());
             var client = mocked.constructed().get(0);
-            // putObject mock 侧读尽入参流（此时 spool 仍存在，finally 在调用返回后才清理），
-            // 验证单 PUT 承载的正是完整原文
             var putContent = new byte[][]{null};
             doAnswer(inv -> {
                 var args = inv.getArgument(0, PutObjectArgs.class);
@@ -122,7 +128,6 @@ class S3FileStorageTest {
             assertEquals(1, storage.writeBounded("a/b/c.txt",
                 new ByteArrayInputStream(content), 10, null));
 
-            // spool 文件名 replace('/','_')：不得在 spoolDir 下建子目录（残留空目录即实现回归）
             assertTrue(Files.notExists(spoolDir.resolve("a")),
                 "spool 文件必须平铺在 spoolDir 根，不得按 key 建子目录");
             verify(client, times(1)).putObject(any(PutObjectArgs.class));
@@ -130,5 +135,56 @@ class S3FileStorageTest {
                 assertEquals(0, files.count(), "spool 无残留");
             }
         }
+    }
+
+    @Test
+    void prefixIsPrependedToAllS3ObjectOperations() throws Exception {
+        var client = mock(MinioClient.class);
+        var storage = new S3FileStorage(client, "shared-bucket", "/oaf-files/demo-agent/", spoolDir, false);
+        var content = "hello".getBytes(StandardCharsets.UTF_8);
+
+        storage.write("upload/202612/a.txt", new ByteArrayInputStream(content), content.length, "text/plain");
+        storage.writeBounded("/generated/202612/b.txt", new ByteArrayInputStream(content), 100, "text/plain");
+        storage.read("upload/202612/a.txt");
+        storage.exists("upload/202612/a.txt");
+        storage.delete("upload/202612/a.txt");
+
+        var putCaptor = ArgumentCaptor.forClass(PutObjectArgs.class);
+        verify(client, times(2)).putObject(putCaptor.capture());
+        assertEquals("oaf-files/demo-agent/upload/202612/a.txt", putCaptor.getAllValues().get(0).object());
+        assertEquals("oaf-files/demo-agent/generated/202612/b.txt", putCaptor.getAllValues().get(1).object());
+
+        var getCaptor = ArgumentCaptor.forClass(GetObjectArgs.class);
+        verify(client).getObject(getCaptor.capture());
+        assertEquals("oaf-files/demo-agent/upload/202612/a.txt", getCaptor.getValue().object());
+
+        var statCaptor = ArgumentCaptor.forClass(StatObjectArgs.class);
+        verify(client).statObject(statCaptor.capture());
+        assertEquals("oaf-files/demo-agent/upload/202612/a.txt", statCaptor.getValue().object());
+
+        var removeCaptor = ArgumentCaptor.forClass(RemoveObjectArgs.class);
+        verify(client).removeObject(removeCaptor.capture());
+        assertEquals("oaf-files/demo-agent/upload/202612/a.txt", removeCaptor.getValue().object());
+    }
+
+    @Test
+    void prefixGuardRejectsOverlappingPrefixesOnSharedBucket() {
+        var file = propsWithPrefix("oaf-files/demo").file();
+        var same = new SkillStorageProperties("s3", "/staging", "v1", "http://localhost:9000", "ak", "sk", "agent-files", "oaf-files/demo", 5000, "merge");
+        var nested = new SkillStorageProperties("s3", "/staging", "v1", "http://localhost:9000", "ak", "sk", "agent-files", "oaf-files/demo/skills", 5000, "merge");
+        var parent = new SkillStorageProperties("s3", "/staging", "v1", "http://localhost:9000", "ak", "sk", "agent-files", "oaf-files", 5000, "merge");
+        var disjoint = new SkillStorageProperties("s3", "/staging", "v1", "http://localhost:9000", "ak", "sk", "agent-files", "oaf-skills/demo", 5000, "merge");
+        var otherBucket = new SkillStorageProperties("s3", "/staging", "v1", "http://localhost:9000", "ak", "sk", "other-bucket", "oaf-files/demo", 5000, "merge");
+
+        assertThrows(IllegalStateException.class, () -> S3StoragePrefixGuard.validate(file, same));
+        assertThrows(IllegalStateException.class, () -> S3StoragePrefixGuard.validate(file, nested));
+        assertThrows(IllegalStateException.class, () -> S3StoragePrefixGuard.validate(file, parent));
+        assertDoesNotThrow(() -> S3StoragePrefixGuard.validate(file, disjoint));
+        assertDoesNotThrow(() -> S3StoragePrefixGuard.validate(file, otherBucket));
+
+        var rootFile = propsWithPrefix("").file();
+        var rootCollide = new SkillStorageProperties("s3", "/staging", "v1", "http://localhost:9000", "ak", "sk", "agent-files", "upload/demo", 5000, "merge");
+        assertThrows(IllegalStateException.class, () -> S3StoragePrefixGuard.validate(rootFile, rootCollide));
+        assertDoesNotThrow(() -> S3StoragePrefixGuard.validate(rootFile, disjoint));
     }
 }

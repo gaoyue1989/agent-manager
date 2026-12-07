@@ -478,6 +478,21 @@ func TestRenderExportValuesS3DerivedDefaults(t *testing.T) {
 	if env2["OAF_PACKAGE_VERSION"] != "sha256:abc123" || env2["SKILL_STORAGE_S3_PREFIX"] != "skills/custom" {
 		t.Fatalf("independent derivation broken: %v", env2)
 	}
+
+	inFile := newIn("local")
+	inFile.Merged["FILE_STORAGE_TYPE"] = " S3 "
+	envFile := renderDoc(t, inFile)["env"].(map[string]interface{})
+	if envFile["FILE_STORAGE_S3_PREFIX"] != "oaf-files/ws1/demo" {
+		t.Fatalf("expected derived FILE_STORAGE_S3_PREFIX=oaf-files/ws1/demo, got %v", envFile["FILE_STORAGE_S3_PREFIX"])
+	}
+
+	inFileExplicit := newIn("local")
+	inFileExplicit.Merged["FILE_STORAGE_TYPE"] = "s3"
+	inFileExplicit.Merged["FILE_STORAGE_S3_PREFIX"] = "files/custom"
+	envFileExplicit := renderDoc(t, inFileExplicit)["env"].(map[string]interface{})
+	if envFileExplicit["FILE_STORAGE_S3_PREFIX"] != "files/custom" {
+		t.Fatalf("explicit FILE_STORAGE_S3_PREFIX overwritten: %v", envFileExplicit["FILE_STORAGE_S3_PREFIX"])
+	}
 }
 
 func TestResolveExportLayersIgnoresRetiredRuntimeDefaultKey(t *testing.T) {
