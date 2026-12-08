@@ -144,7 +144,17 @@ public final class SkillZipSupport {
     }
 
     public static void verifyZipArchiveIntegrity(byte[] zipBytes) throws IOException {
-        Path tmpZip = Files.createTempFile("skill-zip-check-", ".zip");
+        verifyZipArchiveIntegrity(zipBytes, null);
+    }
+
+    public static void verifyZipArchiveIntegrity(byte[] zipBytes, Path tmpRoot) throws IOException {
+        Path tmpZip;
+        if (tmpRoot != null) {
+            Files.createDirectories(tmpRoot);
+            tmpZip = Files.createTempFile(tmpRoot, "skill-zip-check-", ".zip");
+        } else {
+            tmpZip = Files.createTempFile("skill-zip-check-", ".zip");
+        }
         try {
             Files.write(tmpZip, zipBytes);
             try (var zf = new java.util.zip.ZipFile(tmpZip.toFile(), StandardCharsets.UTF_8)) {
