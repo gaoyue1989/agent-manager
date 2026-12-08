@@ -55,6 +55,7 @@ public class S3SkillSyncService {
     private final SkillStorageProperties storageProps;
     private final Path skillsDir;
     private final Path stagingDir;
+    private final Path tmpRoot;
     private final ObjectProvider<SkillBundleService> bundleServiceProvider;
     private final AtomicLong appliedRevision = new AtomicLong(-1L);
     private final AtomicBoolean bootstrapped = new AtomicBoolean(false);
@@ -77,6 +78,7 @@ public class S3SkillSyncService {
             Path.of(agentProps.resolvedConfigDir()).resolve("skills"),
             storageProps.stagingDir() != null && !storageProps.stagingDir().isBlank()
                 ? Path.of(storageProps.stagingDir()) : null,
+            Path.of(agentProps.resolvedWorkspaceBaseDir()).resolve("tmp"),
             bundleServiceProvider
         );
     }
@@ -89,12 +91,25 @@ public class S3SkillSyncService {
             Path skillsDir,
             Path stagingDir,
             ObjectProvider<SkillBundleService> bundleServiceProvider) {
+        this(s3Store, dataSource, tableNames, storageProps, skillsDir, stagingDir, null, bundleServiceProvider);
+    }
+
+    public S3SkillSyncService(
+            S3SkillStore s3Store,
+            DataSource dataSource,
+            DbTableNames tableNames,
+            SkillStorageProperties storageProps,
+            Path skillsDir,
+            Path stagingDir,
+            Path tmpRoot,
+            ObjectProvider<SkillBundleService> bundleServiceProvider) {
         this.s3Store = s3Store;
         this.dataSource = dataSource;
         this.tableNames = tableNames != null ? tableNames : DbTableNames.unprefixed();
         this.storageProps = storageProps;
         this.skillsDir = skillsDir;
         this.stagingDir = stagingDir;
+        this.tmpRoot = tmpRoot;
         this.bundleServiceProvider = bundleServiceProvider;
     }
 
@@ -499,7 +514,12 @@ public class S3SkillSyncService {
                 Path snapshotRoot = null;
                 var existedBefore = new java.util.LinkedHashMap<String, Boolean>();
                 if (affectedDirs != null && !affectedDirs.isEmpty()) {
-                    snapshotRoot = Files.createTempDirectory("s3-skill-rollback-");
+                    if (tmpRoot != null) {
+                        Files.createDirectories(tmpRoot);
+                        snapshotRoot = Files.createTempDirectory(tmpRoot, "s3-skill-rollback-");
+                    } else {
+                        snapshotRoot = Files.createTempDirectory("s3-skill-rollback-");
+                    }
                     for (String dir : affectedDirs) {
                         if (dir == null || dir.isBlank()) {
                             continue;

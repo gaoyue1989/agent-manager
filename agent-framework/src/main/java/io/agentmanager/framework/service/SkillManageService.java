@@ -112,6 +112,10 @@ public class SkillManageService {
         return skillsDir;
     }
 
+    public Path getTempRootDir() {
+        return workspaceBaseDir.resolve("tmp");
+    }
+
     public boolean isSkillsDirWritable() {
         Path target = skillsDir;
         while (target != null && !Files.exists(target)) {
@@ -155,14 +159,9 @@ public class SkillManageService {
      * @throws IOException IO 异常
      */
     public String uploadSkill(InputStream zipInputStream, String zipFileName) throws IOException {
-        Path tmpDir;
-        if (isS3Mode()) {
-            Path tmpRoot = workspaceBaseDir.resolve("tmp");
-            Files.createDirectories(tmpRoot);
-            tmpDir = Files.createTempDirectory(tmpRoot, "skill-upload-");
-        } else {
-            tmpDir = Files.createTempDirectory("skill-upload-");
-        }
+        Path tmpRoot = getTempRootDir();
+        Files.createDirectories(tmpRoot);
+        Path tmpDir = Files.createTempDirectory(tmpRoot, "skill-upload-");
         try {
             SkillZipSupport.extractZip(zipInputStream, tmpDir);
         } catch (Exception e) {

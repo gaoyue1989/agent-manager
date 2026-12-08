@@ -880,8 +880,14 @@ public class UserSkillService {
                     "上传的文件不是 zip 格式（缺少 zip 文件头），无法按安装包解析",
                     "确认上传的是 .zip 压缩包；把文件夹重新压缩为 zip 后再试");
             }
-            SkillZipSupport.verifyZipArchiveIntegrity(zipBytes);
-            tmpDir = Files.createTempDirectory("user-skill-validate-");
+            Path tmpRoot = skillManageService != null ? skillManageService.getTempRootDir() : null;
+            SkillZipSupport.verifyZipArchiveIntegrity(zipBytes, tmpRoot);
+            if (tmpRoot != null) {
+                Files.createDirectories(tmpRoot);
+                tmpDir = Files.createTempDirectory(tmpRoot, "user-skill-validate-");
+            } else {
+                tmpDir = Files.createTempDirectory("user-skill-validate-");
+            }
             try {
                 SkillZipSupport.extractZip(zipBytes, tmpDir);
             } catch (java.util.zip.ZipException | java.io.EOFException e) {
