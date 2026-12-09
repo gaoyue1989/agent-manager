@@ -348,9 +348,11 @@ public final class StateDataParser {
      * 值限定为「≥8 位凭据字符集且非纯数字」——纯数字的用量统计（totalTokens 等）不遮。
      * 引号包在 group(4)（首尾各一，可缺）：替换时整体吞掉，遮掩值统一为裸标记。
      */
+    private static final int MASK_BOUNDARY_PADDING = 256;
+
     private static final java.util.regex.Pattern SENSITIVE_KV = java.util.regex.Pattern.compile(
-        "(?i)([\"'\\w-]*(?:password|passwd|pwd|secret|token|credential|authorization|api[_-]?key"
-            + "|access[_-]?key|private[_-]?key|密钥|密码)[\"'\\w-]*\\s*[:：=]\\s*)"
+        "(?i)(?<![A-Za-z0-9_])([\"'\\w-]{0,48}(?:password|passwd|pwd|secret|token|credential|authorization|api[_-]?key"
+            + "|access[_-]?key|private[_-]?key|密钥|密码)[\"'\\w-]{0,48}\\s*[:：=]\\s*)"
             + "([\"']?)"
             + "([A-Za-z0-9_\\-./+=]{8,})"
             + "([\"']?)");
@@ -381,6 +383,20 @@ public final class StateDataParser {
         out = PLATFORM_TOKEN.matcher(out).replaceAll(MASKED);
         out = BEARER_TOKEN.matcher(out).replaceAll(mr -> mr.group(1) + MASKED);
         return out;
+    }
+
+    public static String maskSensitiveTextBounded(String text, int maxChars) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        if (maxChars <= 0) {
+            return maskSensitiveText(text);
+        }
+        String window = text.length() > maxChars + MASK_BOUNDARY_PADDING
+            ? text.substring(0, maxChars + MASK_BOUNDARY_PADDING)
+            : text;
+        String masked = maskSensitiveText(window);
+        return masked.length() > maxChars ? masked.substring(0, maxChars) : masked;
     }
 
     /**
@@ -548,15 +564,22 @@ public final class StateDataParser {
                     // 官方 ToolResultState 的序列化值：success/error/interrupted/denied/running
                     entry.put("state", state);
                 }
-                var output = maskSensitiveText(extractOutputText(c.get("output")));
-                if (!output.isEmpty()) {
-                    if (maxChars > 0 && output.length() > maxChars) {
-                        // 截断保留前 maxChars 字符，并标记供前端提示「已截断」
-                        entry.put("output", output.substring(0, maxChars));
+                var raw = extractOutputText(c.get("output"));
+                if (!raw.isEmpty()) {
+                    int fullLength = raw.length();
+                    if (maxChars > 0 && fullLength > maxChars) {
+                        entry.put("output", maskSensitiveTextBounded(raw, maxChars));
                         entry.put("output_truncated", true);
-                        entry.put("output_full_length", output.length());
+                        entry.put("output_full_length", fullLength);
                     } else {
-                        entry.put("output", output);
+                        var output = maskSensitiveText(raw);
+                        if (maxChars > 0 && output.length() > maxChars) {
+                            entry.put("output", output.substring(0, maxChars));
+                            entry.put("output_truncated", true);
+                            entry.put("output_full_length", output.length());
+                        } else {
+                            entry.put("output", output);
+                        }
                     }
                 }
                 byId.put(id, entry);

@@ -735,6 +735,47 @@ class StateDataParserTest {
         assertTrue(out.contains(StateDataParser.MASKED));
     }
 
+    @Test
+    void maskSensitiveTextBoundedRedactsSecretAcrossTruncationBoundary() {
+        var input = "prefix_text_12345 api_key=sk-SecretToken9876543210 tail";
+        var out = StateDataParser.maskSensitiveTextBounded(input, 30);
+        assertFalse(out.contains("sk-Secret"), out);
+        assertTrue(out.contains("api_key="), out);
+        assertTrue(out.length() <= 30);
+    }
+
+    @Test
+    void largeBase64ToolOutputDoesNotTriggerRegexBacktracking() {
+        var base64Chunk = "UEsDBAoAAAAA".repeat(200_000);
+        var stateData = """
+            {"context":[
+               {"role":"ASSISTANT","content":[{"type":"tool_use","id":"c1","name":"read_file","input":{}}]},
+               {"role":"TOOL","content":[{"type":"tool_result","id":"c1","name":"read_file",
+                 "output":[{"type":"text","text":"%s"}],"state":"success"}]}
+             ]}
+            """.formatted(base64Chunk);
+
+        long startNs = System.nanoTime();
+        var call = firstToolCall(stateData, 8000);
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+
+        assertEquals(8000, ((String) call.get("output")).length());
+        assertEquals(true, call.get("output_truncated"));
+        assertEquals(base64Chunk.length(), call.get("output_full_length"));
+        assertTrue(elapsedMs < 3000, "elapsedMs=" + elapsedMs);
+    }
+
+    @Test
+    void unboundedMaskSensitiveTextStaysLinearOnLargeBase64() {
+        var base64Chunk = "UEsDBAoAAAAA".repeat(200_000);
+        long startNs = System.nanoTime();
+        var out = StateDataParser.maskSensitiveText(base64Chunk);
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+
+        assertEquals(base64Chunk.length(), out.length());
+        assertTrue(elapsedMs < 3000, "elapsedMs=" + elapsedMs);
+    }
+
     // ========== 用户停止（POST /threads/{sid}/stop）的历史展示 ==========
 
     @Test
