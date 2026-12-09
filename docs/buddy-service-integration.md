@@ -27,7 +27,7 @@ X-User-Id: u-{uid}__{buddyKey}
 
 - 校验正则（`SessionKeyNamespace.USER_IDENTITY`）：`^u-\d+(__[a-z0-9][a-z0-9_-]{0,63})?$`
 - 合法示例：`u-1001`（普通用户）、`u-1001__ui-designer`（用户 1001 的 UI 设计师伙伴）、`u-1001__ops_bot-01`
-- 非法示例（将被拒绝）：`u-1001__UPPER`（含大写）、`u-1001__-bad`（连字符开头）、`u-1001__`（空 suffix）
+- 非法示例（将被拒绝）：`u-1001__-bad`（连字符开头）、`u-1001__`（空 suffix）、`u-1001__a/b`（含非法字符）；`SessionKeyNamespace.isUserIdentity` 校验前会转为小写，但规范约定上层统一使用全小写 `buddyKey`
 
 ### 2.2 自动隔离范围
 

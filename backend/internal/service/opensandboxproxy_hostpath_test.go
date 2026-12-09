@@ -170,3 +170,57 @@ func TestSandboxProxyPoolHostPathValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxProxyPoolPlatformDefaultHostPathValidation(t *testing.T) {
+	core, _, h, done := newProxyCore(t, nil)
+	defer done()
+	seedWsService(t, core, 1, "oaf-demo")
+	if err := core.DB.Save(&store.PlatformConfigEntity{EnvKey: "SKILLSYNC_MODE", Value: "hostpath"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	h.srv.Config.Handler = h.handle(func(w http.ResponseWriter, r *http.Request, got recReq) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"name":"oaf-demo-pool"}`))
+	})
+	capSpec := SandboxCapacitySpec{BufferMin: 1, BufferMax: 2, PoolMin: 1, PoolMax: 3}
+
+	if _, err := core.AdminCreateSandboxPool(CreateSandboxPoolInput{
+		Name:         "oaf-demo-pool",
+		CapacitySpec: capSpec,
+		Skillsync:    &SandboxPoolSkillsync{BaseURL: "http://x:8100"},
+	}, 0); !errors.Is(err, ErrInvalidForm) {
+		t.Fatalf("platform default hostpath with baseUrl: err = %v, want ErrInvalidForm", err)
+	}
+
+	if _, err := core.AdminCreateSandboxPool(CreateSandboxPoolInput{
+		Name:         "oaf-demo-pool",
+		CapacitySpec: capSpec,
+		ExtraEnv:     []SandboxPoolExtraEnv{{Name: "SKILLSYNC_INTERVAL", Value: "30s"}},
+	}, 0); !errors.Is(err, ErrInvalidForm) {
+		t.Fatalf("platform default hostpath with extraEnv: err = %v, want ErrInvalidForm", err)
+	}
+
+	if _, err := core.AdminCreateSandboxPool(CreateSandboxPoolInput{
+		Name:         "oaf-demo-pool",
+		CapacitySpec: capSpec,
+		Skillsync:    &SandboxPoolSkillsync{StoreDir: "/custom-skills"},
+	}, 0); err != nil {
+		t.Fatalf("platform default hostpath with storeDir failed: %v", err)
+	}
+	parsed := parseHostPathTemplate(t, h.Reqs[0].Body)
+	main := parsed.Template.Spec.Containers[0]
+	for _, e := range main.Env {
+		if strings.HasPrefix(e.Name, "SKILLSYNC_") {
+			t.Fatalf("hostpath mode must not leak SKILLSYNC_* env: %+v", main.Env)
+		}
+	}
+	var foundMount bool
+	for _, m := range main.VolumeMounts {
+		if m.Name == skillsyncVolumeName && m.MountPath == "/custom-skills" && m.ReadOnly {
+			foundMount = true
+		}
+	}
+	if !foundMount {
+		t.Fatalf("expected custom storeDir mount /custom-skills RO, got %+v", main.VolumeMounts)
+	}
+}

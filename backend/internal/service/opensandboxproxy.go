@@ -128,7 +128,7 @@ type SandboxPoolSkillsync struct {
 	StoreDir string `json:"storeDir,omitempty"`
 }
 
-func (s *SandboxPoolSkillsync) envEntries() ([]SandboxPoolExtraEnv, error) {
+func (s *SandboxPoolSkillsync) envEntries(effectiveMode string) ([]SandboxPoolExtraEnv, error) {
 	if s == nil {
 		return nil, nil
 	}
@@ -141,7 +141,7 @@ func (s *SandboxPoolSkillsync) envEntries() ([]SandboxPoolExtraEnv, error) {
 			return nil, fmt.Errorf("%w: skillsync.hostRoot 须为绝对路径且不含 ..（got %q）", ErrInvalidForm, v)
 		}
 	}
-	if mode == skillsyncModeHostPath {
+	if effectiveMode == skillsyncModeHostPath {
 		if strings.TrimSpace(s.BaseURL) != "" || strings.TrimSpace(s.Interval) != "" {
 			return nil, fmt.Errorf("%w: hostpath 模式下不可配置 baseUrl 或 interval", ErrInvalidForm)
 		}
@@ -610,7 +610,8 @@ func (c *Core) createSandboxPoolLocked(in CreateSandboxPoolInput, actor uint) (j
 // 返回生效模板（镜像为实际值、skillsync 归一化后的显式覆盖项）与合并后的 manual env。
 func (c *Core) resolveSandboxPoolTemplate(t SandboxPoolTemplate) (SandboxPoolTemplate, []SandboxPoolExtraEnv, error) {
 	skillsync := normalizeSkillsync(t.Skillsync)
-	skillsyncEnv, err := skillsync.envEntries()
+	effectiveMode, _ := c.effectiveSkillsyncMode(skillsync)
+	skillsyncEnv, err := skillsync.envEntries(effectiveMode)
 	if err != nil {
 		return SandboxPoolTemplate{}, nil, err
 	}
@@ -620,6 +621,9 @@ func (c *Core) resolveSandboxPoolTemplate(t SandboxPoolTemplate) (SandboxPoolTem
 	}
 	if t.DisableSyncd && (len(manualEnv) > 0 || skillsync != nil) {
 		return SandboxPoolTemplate{}, nil, fmt.Errorf("%w: disableSyncd 与 extraEnv/skillsync 互斥（显式关闭 = 完全旧行为）", ErrInvalidForm)
+	}
+	if !t.DisableSyncd && effectiveMode == skillsyncModeHostPath && len(manualEnv) > 0 {
+		return SandboxPoolTemplate{}, nil, fmt.Errorf("%w: hostpath 模式下不可配置 extraEnv（SKILLSYNC_*）", ErrInvalidForm)
 	}
 	image := strings.TrimSpace(t.Image)
 	if image == "" {
