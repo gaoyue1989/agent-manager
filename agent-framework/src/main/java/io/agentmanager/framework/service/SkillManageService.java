@@ -437,7 +437,11 @@ public class SkillManageService {
             }
             boolean nowEnabled = toggleSkillInDb(canonical, dir.getFileName().toString());
             if (isS3Mode() && s3SkillSyncService != null) {
-                s3SkillSyncService.bumpRevisionAndPublishManifest();
+                try {
+                    s3SkillSyncService.bumpRevisionAndPublishManifest();
+                } catch (IOException e) {
+                    log.warn("Skill '{}' toggled in DB, but failed to bump S3 revision/manifest: {}", name, e.getMessage());
+                }
             }
             log.info("Skill '{}' {}", name, nowEnabled ? "enabled" : "disabled");
             return nowEnabled;
