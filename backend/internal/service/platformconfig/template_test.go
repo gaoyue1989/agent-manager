@@ -82,3 +82,18 @@ func TestSplit(t *testing.T) {
 		t.Fatal("split must be a partition")
 	}
 }
+
+func TestSandboxInstallerImageKeys(t *testing.T) {
+	for _, k := range []string{"SANDBOX_TASK_EXECUTOR_IMAGE", "SANDBOX_EXECD_IMAGE"} {
+		f := Lookup(k)
+		if f == nil {
+			t.Fatalf("%s must exist in template", k)
+		}
+		if f.Required || f.Sensitive {
+			t.Fatalf("%s must be optional and non-sensitive, got %+v", k, f)
+		}
+		if !GroupKeys("sandbox")[k] {
+			t.Fatalf("%s must belong to sandbox group", k)
+		}
+	}
+}

@@ -64,6 +64,8 @@ var template = []Group{
 			{EnvKey: "OPENSANDBOX_SERVER_URL", Label: "Server 地址", Required: true, Placeholder: "host:8090"},
 			{EnvKey: "OPENSANDBOX_API_KEY", Label: "API Key", Sensitive: true},
 			{EnvKey: "SANDBOX_IMAGE", Label: "沙箱镜像", Placeholder: "opensandbox/code-interpreter:v1.1.0"},
+			{EnvKey: "SANDBOX_TASK_EXECUTOR_IMAGE", Label: "沙箱 Task Executor 镜像", Placeholder: "docker.io/opensandbox/task-executor:release-1.1.0"},
+			{EnvKey: "SANDBOX_EXECD_IMAGE", Label: "沙箱 Execd 镜像", Placeholder: "docker.io/opensandbox/execd:release-1.1.0"},
 			{EnvKey: "SKILLSYNC_MODE", Label: "技能同步模式", Placeholder: "http / hostpath"},
 			{EnvKey: "SKILLSYNC_HOST_ROOT", Label: "宿主机技能根目录", Placeholder: "/var/lib/agent-skills"},
 			// SANDBOX_TIMEOUT_MINUTES 语义升级（sandbox-pool-opensandbox-design §4.4）：
