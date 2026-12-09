@@ -226,12 +226,14 @@ jobs:
 
   skills-syncd-chart-check:
     name: skills-syncd Chart 校验 (helm lint + template)
-    needs: detect-changes
-    if: needs.detect-changes.outputs.charts == 'true'
+    needs: changes
+    if: needs.changes.outputs.charts == 'true' || needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
       - name: helm lint
         run: helm lint charts/skills-syncd --set s3.endpoint=http://minio:9000 --set s3.existingSecret=skills-syncd-s3
       - name: helm template 校验（独立部署 + 节点调度 + 必填/路径护栏）
