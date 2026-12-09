@@ -1,7 +1,14 @@
 package io.agentmanager.framework.service.storage;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.zip.Deflater;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -23,6 +30,11 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 import io.agentmanager.framework.config.SkillStorageProperties;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
+import org.apache.commons.compress.compressors.gzip.GzipParameters;
+
 import io.minio.BucketExistsArgs;
 import io.minio.GetObjectArgs;
 import io.minio.ListObjectsArgs;
@@ -30,6 +42,8 @@ import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
 import io.minio.Result;
+import io.minio.StatObjectArgs;
+import io.minio.errors.ErrorResponseException;
 import io.minio.messages.Item;
 
 @Service
@@ -37,6 +51,8 @@ import io.minio.messages.Item;
 public class S3SkillStore {
 
     private static final Logger log = LoggerFactory.getLogger(S3SkillStore.class);
+    public static final String BUNDLES_DIR = "_bundles";
+    public static final String MANIFEST_FILE = "_manifest.json";
     private static final String META_EXECUTABLE = "executable";
     private static final long CONNECT_TIMEOUT_MS = 10_000L;
     private static final long IO_TIMEOUT_MS = 30_000L;
@@ -101,7 +117,7 @@ public class S3SkillStore {
             int slash = rel.indexOf('/');
             if (slash > 0) {
                 String top = rel.substring(0, slash);
-                if (!top.startsWith(".")) {
+                if (!isReservedTopLevel(top)) {
                     dirs.add(top);
                 }
             }
@@ -202,7 +218,7 @@ public class S3SkillStore {
         Path normalizedRoot = targetDir.toAbsolutePath().normalize();
         FileTime deterministicMtime = FileTime.fromMillis(Math.max(0L, revision) * 1000L);
         for (String rel : listRelativeKeys(rootPrefix)) {
-            if (rel.isEmpty() || rel.endsWith("/") || isUnsafeRelativePath(rel)) {
+            if (rel.isEmpty() || rel.endsWith("/") || isUnsafeRelativePath(rel) || isReservedRelativePath(rel)) {
                 continue;
             }
             Path dest = normalizedRoot.resolve(rel).normalize();
@@ -290,6 +306,133 @@ public class S3SkillStore {
             downloadedAny = true;
         }
         return downloadedAny;
+    }
+
+    public record BundleArtifact(byte[] tarGzBytes, String sha256, long size) {
+    }
+
+    public String serviceName() {
+        if (prefix == null || prefix.isEmpty()) {
+            return "default";
+        }
+        int idx = prefix.lastIndexOf('/');
+        return idx >= 0 && idx + 1 < prefix.length() ? prefix.substring(idx + 1) : prefix;
+    }
+
+    public boolean bundleExists(String sha256) throws IOException {
+        String key = objectPrefix(BUNDLES_DIR + "/" + sha256 + ".tar.gz");
+        try {
+            client.statObject(StatObjectArgs.builder().bucket(bucket).object(key).build());
+            return true;
+        } catch (ErrorResponseException e) {
+            String code = e.errorResponse() != null ? e.errorResponse().code() : "";
+            int status = e.response() != null ? e.response().code() : 0;
+            if ("NoSuchKey".equals(code) || "NoSuchObject".equals(code) || status == 404) {
+                return false;
+            }
+            throw new IOException("S3 statObject failed (" + key + "): " + e.getMessage(), e);
+        } catch (Exception e) {
+            throw new IOException("S3 statObject failed (" + key + "): " + e.getMessage(), e);
+        }
+    }
+
+    public void putBundle(String sha256, byte[] tarGzBytes) throws IOException {
+        String key = objectPrefix(BUNDLES_DIR + "/" + sha256 + ".tar.gz");
+        try (var in = new ByteArrayInputStream(tarGzBytes)) {
+            client.putObject(PutObjectArgs.builder()
+                .bucket(bucket)
+                .object(key)
+                .stream(in, tarGzBytes.length, -1)
+                .contentType("application/gzip")
+                .build());
+        } catch (Exception e) {
+            throw new IOException("S3 putObject failed (" + key + "): " + e.getMessage(), e);
+        }
+    }
+
+    public void putManifest(byte[] jsonBytes) throws IOException {
+        String key = objectPrefix(MANIFEST_FILE);
+        try (var in = new ByteArrayInputStream(jsonBytes)) {
+            client.putObject(PutObjectArgs.builder()
+                .bucket(bucket)
+                .object(key)
+                .stream(in, jsonBytes.length, -1)
+                .contentType("application/json; charset=utf-8")
+                .build());
+        } catch (Exception e) {
+            throw new IOException("S3 putObject failed (" + key + "): " + e.getMessage(), e);
+        }
+    }
+
+    public static BundleArtifact packDeterministicSkillDir(Path skillDir) throws IOException {
+        if (!Files.isDirectory(skillDir)) {
+            throw new IOException("Skill dir does not exist: " + skillDir);
+        }
+        Path realRoot = skillDir.toRealPath();
+        List<Path> files;
+        try (var walk = Files.walk(skillDir)) {
+            files = walk
+                .filter(p -> !Files.isSymbolicLink(p) && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+                .filter(p -> {
+                    try {
+                        return p.toRealPath().startsWith(realRoot);
+                    } catch (IOException e) {
+                        return false;
+                    }
+                })
+                .sorted(Comparator.comparing(p -> skillDir.relativize(p).toString().replace('\\', '/')))
+                .toList();
+        }
+        var baos = new ByteArrayOutputStream();
+        var gzipParams = new GzipParameters();
+        gzipParams.setModificationTime(0L);
+        gzipParams.setOperatingSystem(3);
+        gzipParams.setCompressionLevel(Deflater.DEFAULT_COMPRESSION);
+        try (var gz = new GzipCompressorOutputStream(baos, gzipParams);
+             var tar = new TarArchiveOutputStream(gz)) {
+            tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX);
+            for (Path file : files) {
+                String rel = skillDir.relativize(file).toString().replace('\\', '/');
+                var entry = new TarArchiveEntry(rel);
+                entry.setSize(Files.size(file));
+                entry.setModTime(0L);
+                entry.setUserId(0);
+                entry.setGroupId(0);
+                entry.setUserName("");
+                entry.setGroupName("");
+                entry.setMode(isExecutable(file) ? 0100755 : 0100644);
+                tar.putArchiveEntry(entry);
+                try (var in = Files.newInputStream(file)) {
+                    in.transferTo(tar);
+                }
+                tar.closeArchiveEntry();
+            }
+            tar.finish();
+        }
+        byte[] bytes = baos.toByteArray();
+        return new BundleArtifact(bytes, sha256Hex(bytes), bytes.length);
+    }
+
+    private static String sha256Hex(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    public static boolean isReservedTopLevel(String top) {
+        return top == null || top.isEmpty() || top.startsWith(".")
+            || BUNDLES_DIR.equals(top) || MANIFEST_FILE.equals(top);
+    }
+
+    public static boolean isReservedRelativePath(String rel) {
+        if (rel == null || rel.isEmpty()) {
+            return true;
+        }
+        int slash = rel.indexOf('/');
+        String top = slash >= 0 ? rel.substring(0, slash) : rel;
+        return isReservedTopLevel(top);
     }
 
     static boolean isUnsafeRelativePath(String rel) {
