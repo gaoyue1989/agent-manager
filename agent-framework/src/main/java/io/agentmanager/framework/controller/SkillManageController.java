@@ -115,6 +115,47 @@ public class SkillManageController {
      *
      * <p>skill 名称优先取 SKILL.md frontmatter 的 name 字段。
      */
+    @PostMapping(value = "/batch", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> uploadBatch(
+            @RequestParam("files") List<MultipartFile> files) {
+        if (manageService.isReadOnly()) {
+            return err(HttpStatus.FORBIDDEN, "read_only", "当前技能目录为只读挂载，不支持上传系统技能");
+        }
+        if (files == null || files.isEmpty()) {
+            return err(HttpStatus.BAD_REQUEST, "no_file", "请至少选择一个 zip 文件");
+        }
+        if (files.size() > 20) {
+            return err(HttpStatus.BAD_REQUEST, "too_many_files", "单次批量上传最多支持 20 个 Skill 包");
+        }
+        var zips = new java.util.ArrayList<SkillManageService.UploadedZip>(files.size());
+        try {
+            for (var file : files) {
+                if (file == null || file.isEmpty()) {
+                    return err(HttpStatus.BAD_REQUEST, "no_file", "存在空的上传文件");
+                }
+                var fileName = file.getOriginalFilename();
+                if (fileName == null || !fileName.toLowerCase().endsWith(".zip")) {
+                    return err(HttpStatus.BAD_REQUEST, "invalid_format", "仅支持 .zip 格式的 Skill 包");
+                }
+                if (file.getSize() > 20 * 1024 * 1024) {
+                    return err(HttpStatus.PAYLOAD_TOO_LARGE, "file_too_large", "文件大小超过 20MB 限制");
+                }
+                zips.add(new SkillManageService.UploadedZip(file.getInputStream(), fileName));
+            }
+            var result = manageService.uploadSkillsBatch(zips);
+            var resp = new LinkedHashMap<String, Object>();
+            resp.put("names", result.names());
+            resp.put("count", result.names().size());
+            resp.put("revision", result.revision());
+            return ResponseEntity.ok(resp);
+        } catch (IllegalArgumentException e) {
+            return err(HttpStatus.BAD_REQUEST, "upload_failed", e.getMessage());
+        } catch (IOException e) {
+            log.warn("Skill batch upload failed: {}", e.getMessage());
+            return err(HttpStatus.INTERNAL_SERVER_ERROR, "upload_failed", "批量上传失败: " + e.getMessage());
+        }
+    }
+
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Map<String, Object>> upload(
             @RequestParam("file") MultipartFile file) {

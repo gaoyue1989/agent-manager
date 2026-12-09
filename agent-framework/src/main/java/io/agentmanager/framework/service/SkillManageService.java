@@ -86,6 +86,9 @@ public class SkillManageService {
         this.workspaceBaseDir = Path.of(props.resolvedWorkspaceBaseDir());
         this.dataSource = dataSource;
         this.s3SkillSyncService = s3SkillSyncService;
+        if (this.s3SkillSyncService != null) {
+            this.s3SkillSyncService.setDisabledSkillsSupplier(this::getDisabledSet);
+        }
         String slug = oafConfig != null ? oafConfig.slug() : null;
         this.agentSlug = (slug != null && !slug.isBlank()) ? slug.trim() : "default";
         try {
@@ -158,6 +161,90 @@ public class SkillManageService {
      * @throws IllegalArgumentException 校验失败
      * @throws IOException IO 异常
      */
+    public record UploadedZip(InputStream inputStream, String fileName) {
+    }
+
+    public record BatchUploadResult(List<String> names, long revision) {
+    }
+
+    public BatchUploadResult uploadSkillsBatch(List<UploadedZip> zips) throws IOException {
+        if (zips == null || zips.isEmpty()) {
+            throw new IllegalArgumentException("至少上传一个 Skill zip 包");
+        }
+        Path tmpRoot = getTempRootDir();
+        Files.createDirectories(tmpRoot);
+        var tmpDirs = new ArrayList<Path>();
+        var entries = new ArrayList<S3SkillSyncService.BatchSkillEntry>();
+        var seenNames = new java.util.LinkedHashSet<String>();
+        try {
+            for (var zip : zips) {
+                Path tmpDir = Files.createTempDirectory(tmpRoot, "skill-batch-");
+                tmpDirs.add(tmpDir);
+                SkillZipSupport.extractZip(zip.inputStream(), tmpDir);
+                var located = SkillZipSupport.locateSkillRoot(tmpDir);
+                if (located == null) {
+                    throw new IllegalArgumentException("Zip 包 '" + zip.fileName() + "' 中未找到 SKILL.md 文件");
+                }
+                var skillRoot = located.skillRoot();
+                var skillMd = located.skillMd();
+                var frontmatterName = SkillZipSupport.extractSkillName(skillMd);
+                if (frontmatterName != null && !frontmatterName.isBlank()
+                        && !SkillZipSupport.isShellSafeSegment(frontmatterName)) {
+                    throw new IllegalArgumentException("SKILL.md frontmatter name '" + frontmatterName
+                        + "' 包含不支持的字符");
+                }
+                var skillName = frontmatterName;
+                if (skillName == null || skillName.isBlank()) {
+                    skillName = !skillRoot.equals(tmpDir)
+                        ? skillRoot.getFileName().toString()
+                        : SkillZipSupport.stripExtension(zip.fileName(), "zip");
+                }
+                skillName = SkillZipSupport.sanitizeSkillName(skillName);
+                if (skillName == null || skillName.isBlank()) {
+                    throw new IllegalArgumentException("无效的 Skill 名称: " + zip.fileName());
+                }
+                if (!seenNames.add(skillName)) {
+                    throw new IllegalArgumentException("批量上传包含重复的 Skill 名称: " + skillName);
+                }
+                var targetDir = skillsDir.resolve(skillName);
+                var dirsToReplace = new ArrayList<String>();
+                if (Files.isDirectory(skillsDir)) {
+                    try (var stream = Files.list(skillsDir)) {
+                        for (var existing : stream.filter(Files::isDirectory)
+                                .filter(p -> !p.getFileName().toString().startsWith("."))
+                                .toList()) {
+                            var canonical = SkillZipSupport.canonicalSkillName(existing);
+                            if (skillName.equals(canonical) || existing.equals(targetDir)) {
+                                dirsToReplace.add(existing.getFileName().toString());
+                            }
+                        }
+                    }
+                }
+                entries.add(new S3SkillSyncService.BatchSkillEntry(skillName, skillRoot, dirsToReplace));
+            }
+            if (isS3Mode()) {
+                long rev = s3SkillSyncService.uploadSkillsBatch(entries);
+                return new BatchUploadResult(List.copyOf(seenNames), rev);
+            }
+            Files.createDirectories(skillsDir);
+            for (var entry : entries) {
+                for (var dirName : entry.dirsToReplace()) {
+                    SkillZipSupport.deleteRecursive(skillsDir.resolve(dirName));
+                }
+                var targetDir = skillsDir.resolve(entry.canonicalName());
+                if (Files.exists(targetDir)) {
+                    SkillZipSupport.deleteRecursive(targetDir);
+                }
+                SkillZipSupport.copyRecursive(entry.extractedSkillRoot(), targetDir);
+            }
+            return new BatchUploadResult(List.copyOf(seenNames), 0L);
+        } finally {
+            for (Path d : tmpDirs) {
+                SkillZipSupport.deleteRecursive(d);
+            }
+        }
+    }
+
     public String uploadSkill(InputStream zipInputStream, String zipFileName) throws IOException {
         Path tmpRoot = getTempRootDir();
         Files.createDirectories(tmpRoot);
@@ -349,6 +436,9 @@ public class SkillManageService {
                 throw new IOException("当前技能目录为只读挂载且未配置共享数据库，无法持久化启停状态");
             }
             boolean nowEnabled = toggleSkillInDb(canonical, dir.getFileName().toString());
+            if (isS3Mode() && s3SkillSyncService != null) {
+                s3SkillSyncService.bumpRevisionAndPublishManifest();
+            }
             log.info("Skill '{}' {}", name, nowEnabled ? "enabled" : "disabled");
             return nowEnabled;
         }

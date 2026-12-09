@@ -204,7 +204,7 @@ public class AgentRuntimeService {
             sink.next(Map.of("type", "task_update", "id", tid, "state", "working"));
 
             var upstream = getAgent(fullThreadId).streamEvents(List.of(userMsg), ctx)
-                .doOnNext(event -> forwardEvent(sink, event, tid, fullThreadId, null))
+                .doOnNext(event -> forwardEvent(sink, event, tid, fullThreadId, null, null))
                 .doOnError(e -> {
                     log.error("[invokeStream] stream error: threadId={}, error={}", fullThreadId, e.getMessage(), e);
                     sink.next(Map.of("type", "error", "task_id", tid, "error", e.getMessage()));
@@ -359,7 +359,7 @@ public class AgentRuntimeService {
      * @param turnSkills 本轮技能白名单（恢复段继承原轮名单，issue #264）；null=未声明
      */
     private void forwardEvent(FluxSink<Map<String, Object>> sink, AgentEvent event, String tid,
-                              String fullThreadId, List<String> turnSkills) {
+                              String fullThreadId, List<String> turnSkills, String turnSystemPrompt) {
         var type = event.getType();
 
         // ===== 生命周期事件 =====
@@ -624,7 +624,7 @@ public class AgentRuntimeService {
                 var ctx = buildResumeContext(confirmCtx, fullThreadId, userId, null);
                 var resumeMsg = buildResumeMsg(confirmCtx, results);
                 var upstream = getAgent(fullThreadId).streamEvents(List.of(resumeMsg), ctx)
-                    .doOnNext(event -> forwardEvent(sink, event, tid, fullThreadId, confirmCtx.skills()))
+                    .doOnNext(event -> forwardEvent(sink, event, tid, fullThreadId, confirmCtx.skills(), confirmCtx.systemPrompt()))
                     .doOnError(e -> {
                         log.error("[resume-confirm-stream] error: threadId={}, error={}", fullThreadId, e.getMessage(), e);
                         sink.next(Map.of("type", "error", "task_id", tid, "error", e.getMessage()));
@@ -715,6 +715,9 @@ public class AgentRuntimeService {
         if (ctx.skills() != null) {
             meta.put(SkillFilterMiddleware.METADATA_SKILLS_KEY, ctx.skills());
         }
+        if (ctx.systemPrompt() != null && !ctx.systemPrompt().isBlank()) {
+            meta.put(TurnSystemPromptMiddleware.METADATA_SYSTEM_PROMPT_KEY, ctx.systemPrompt());
+        }
         // 恢复消息文本需给出强终止信号：该工具调用已被人工批准并将立即执行，
         // 模型不得在工具真正返回后又重复调用（否则 HITL 每次批准都触发重试循环）。
         var text = allConfirmed
@@ -776,18 +779,24 @@ public class AgentRuntimeService {
      *  skills：挂起轮的本轮技能白名单（issue #264；null=未声明、[]=无技能），
      *  恢复消息回填 metadata 供 SkillFilterMiddleware 继续收敛模型可见技能集。 */
     record ConfirmContext(
-        Map<String, ToolUseBlock> toolCalls,   // tool_call_id → ToolUseBlock
+        Map<String, ToolUseBlock> toolCalls,
         String replyId,
         Instant createdAt,
-        AtomicBoolean consumed,                 // CAS 防重复确认（DB 版：到达时已消费，恒为 true）
-        String runtimeSessionId,                // Channel 网关真实 sessionId（gw-hash），非 Channel 为 null
-        String runtimeUserId,                   // Channel 网关 peer（userId），非 Channel 为 null
-        List<String> skills                     // 挂起轮技能白名单；null=未声明，[]=无技能
+        AtomicBoolean consumed,
+        String runtimeSessionId,
+        String runtimeUserId,
+        List<String> skills,
+        String systemPrompt
     ) {
-        /** 兼容构造（无 skills 的存量调用路径，如 AgentState 重建） */
         ConfirmContext(Map<String, ToolUseBlock> toolCalls, String replyId, Instant createdAt,
                        AtomicBoolean consumed, String runtimeSessionId, String runtimeUserId) {
-            this(toolCalls, replyId, createdAt, consumed, runtimeSessionId, runtimeUserId, null);
+            this(toolCalls, replyId, createdAt, consumed, runtimeSessionId, runtimeUserId, null, null);
+        }
+
+        ConfirmContext(Map<String, ToolUseBlock> toolCalls, String replyId, Instant createdAt,
+                       AtomicBoolean consumed, String runtimeSessionId, String runtimeUserId,
+                       List<String> skills) {
+            this(toolCalls, replyId, createdAt, consumed, runtimeSessionId, runtimeUserId, skills, null);
         }
     }
 
@@ -829,13 +838,20 @@ public class AgentRuntimeService {
     public void storeConfirmContext(String rawSessionId,
                                     io.agentscope.core.event.AgentEvent event,
                                     List<String> skills) {
+        storeConfirmContext(rawSessionId, event, skills, null);
+    }
+
+    public void storeConfirmContext(String rawSessionId,
+                                    io.agentscope.core.event.AgentEvent event,
+                                    List<String> skills,
+                                    String systemPrompt) {
         if (event instanceof RequireUserConfirmEvent e) {
             var fullThreadId = makeThreadId(rawSessionId);
             var gwSessionId = channelGatewaySessionId(rawSessionId);
             log.info("[HITL] storeConfirmContext: rawSessionId={}, fullThreadId={}, gatewaySessionId={}, replyId={}, tools={}, skills={}",
                 rawSessionId, fullThreadId, gwSessionId, e.getReplyId(),
                 e.getToolCalls().stream().map(tc -> tc.getName()).toList(), skills);
-            putConfirmContext(fullThreadId, e, gwSessionId, rawSessionId, skills);
+            putConfirmContext(fullThreadId, e, gwSessionId, rawSessionId, skills, systemPrompt);
         }
     }
 
@@ -888,15 +904,27 @@ public class AgentRuntimeService {
      */
     void putConfirmContext(String sessionId, RequireUserConfirmEvent event,
                            String runtimeSessionId, String runtimeUserId, List<String> skills) {
+        putConfirmContext(sessionId, event, runtimeSessionId, runtimeUserId, skills, null);
+    }
+
+    void putConfirmContext(String sessionId, RequireUserConfirmEvent event,
+                           String runtimeSessionId, String runtimeUserId, List<String> skills,
+                           String systemPrompt) {
         if (isPropagatedRemoteAsk(sessionId, event.getToolCalls())) {
             log.info("[HITL] suppress ghost local confirm (PROPAGATE'd remote ask, ids={}) — "
                     + "remote row task:{{task_id}} is the only valid decision route (F20)",
                 event.getToolCalls().stream().map(io.agentscope.core.message.ToolUseBlock::getId).toList());
             return;
         }
-        confirmContextStore.put(sessionId,
-            toolCallsJson(event.getToolCalls()), event.getReplyId(), runtimeSessionId, runtimeUserId,
-            skills);
+        if (systemPrompt != null && !systemPrompt.isBlank()) {
+            confirmContextStore.put(sessionId,
+                toolCallsJson(event.getToolCalls()), event.getReplyId(), runtimeSessionId, runtimeUserId,
+                skills, systemPrompt);
+        } else {
+            confirmContextStore.put(sessionId,
+                toolCallsJson(event.getToolCalls()), event.getReplyId(), runtimeSessionId, runtimeUserId,
+                skills);
+        }
     }
 
     /**
@@ -1020,7 +1048,7 @@ public class AgentRuntimeService {
             toolCalls.put(tc.getId(), tc);
         }
         return new ConfirmContext(toolCalls, row.replyId(), Instant.now(),
-            new AtomicBoolean(true), row.runtimeSessionId(), row.runtimeUserId(), row.skills());
+            new AtomicBoolean(true), row.runtimeSessionId(), row.runtimeUserId(), row.skills(), row.systemPrompt());
     }
 
     /**
@@ -1121,7 +1149,7 @@ public class AgentRuntimeService {
             log.info("[HITL] resolveConfirmContext: table hit (complete params) for {}, tools={}, replyId={}",
                 fullThreadId, tools.keySet(), replyId);
             return new ConfirmContext(tools, replyId, Instant.now(), new AtomicBoolean(true),
-                runtimeSid, runtimeUid, fromTable.skills());
+                runtimeSid, runtimeUid, fromTable.skills(), fromTable.systemPrompt());
         }
 
         if (fromState != null) {
@@ -1173,6 +1201,17 @@ public class AgentRuntimeService {
         }
         return confirmContextStore.findLastConsumedLocal(fullThreadId)
             .map(ConfirmContextStore.PendingConfirm::skills)
+            .orElse(null);
+    }
+
+    public String pendingTurnSystemPrompt(String sessionId) {
+        var fullThreadId = makeThreadId(sessionId);
+        var pending = confirmContextStore.findPending(fullThreadId, ConfirmContextStore.LOCAL_KEY);
+        if (pending.isPresent()) {
+            return pending.get().systemPrompt();
+        }
+        return confirmContextStore.findLastConsumedLocal(fullThreadId)
+            .map(ConfirmContextStore.PendingConfirm::systemPrompt)
             .orElse(null);
     }
 

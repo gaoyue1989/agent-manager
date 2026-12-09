@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
  */
 public final class SessionKeyNamespace {
 
-    private static final Pattern USER_IDENTITY = Pattern.compile("^u-\\d+$");
+    private static final Pattern USER_IDENTITY = Pattern.compile("^u-\\d+(__[a-z0-9][a-z0-9_-]{0,63})?$");
     private static final String GATEWAY_SESSION_PREFIX = "gw-";
     private static final Pattern GATEWAY_SESSION = Pattern.compile("^gw-[0-9a-f]{12}$");
 
@@ -31,6 +31,17 @@ public final class SessionKeyNamespace {
 
     public static boolean isUserIdentity(String value) {
         return value != null && isUserIdentityLowerCase(value.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    public static String baseUserId(String value) {
+        if (value == null) {
+            return null;
+        }
+        int idx = value.indexOf("__");
+        if (idx <= 0 || !isUserIdentity(value)) {
+            return value;
+        }
+        return value.substring(0, idx);
     }
 
     private static boolean isUserIdentityLowerCase(String lowered) {
