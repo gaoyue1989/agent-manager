@@ -1236,8 +1236,7 @@ public class ChatStreamController {
             return;
         }
         try {
-            var masked = io.agentmanager.framework.service.StateDataParser.maskSensitiveText(message);
-            var text = masked.length() > 500 ? masked.substring(0, 500) : masked;
+            var text = io.agentmanager.framework.service.StateDataParser.maskSensitiveTextBounded(message, 500);
             sessionMessageStore.archiveTurnError(sessionId, replyId, "⚠️ 本次执行失败：" + text);
         } catch (Exception ex) {
             log.debug("recordTurnError failed (sid={}): {}", sessionId, ex.getMessage());

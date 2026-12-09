@@ -457,9 +457,8 @@ public class ConfirmController {
                             // 失败留痕：刷新后 history 可见「本次执行失败：…」（否则只剩孤儿提问）
                             if (sessionMessageStore != null) {
                                 try {
-                                    var masked = io.agentmanager.framework.service.StateDataParser
-                                        .maskSensitiveText(errText);
-                                    var text = masked.length() > 500 ? masked.substring(0, 500) : masked;
+                                    var text = io.agentmanager.framework.service.StateDataParser
+                                        .maskSensitiveTextBounded(errText, 500);
                                     sessionMessageStore.archiveTurnError(finalSessionId, replyId,
                                         "⚠️ 本次执行失败：" + text);
                                 } catch (Exception ex) {
