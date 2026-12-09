@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: skills-syncd
+  namespace: agent-platform
+  labels:
+    app.kubernetes.io/name: skills-syncd
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: skills-syncd
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: skills-syncd
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: skills-syncd
+          image: ghcr.io/gaoyue1989/skills-syncd:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SKILLSYNC_MODE
+              value: "s3-daemonset"
+            - name: SKILLSYNC_S3_ENDPOINT
+              value: "http://minio.agent-platform.svc.cluster.local:9000"
+            - name: SKILLSYNC_S3_BUCKET
+              value: "agent-files"
+            - name: SKILLSYNC_S3_REGION
+              value: "us-east-1"
+            - name: SKILLSYNC_S3_PREFIX
+              value: "oaf-skills/"
+            - name: SKILLSYNC_HOST_ROOT
+              value: "/var/lib/agent-skills"
+            - name: SKILLSYNC_INTERVAL
+              value: "15s"
+            - name: SKILLSYNC_GC_KEEP_VERSIONS
+              value: "2"
+            - name: SKILLSYNC_S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: skills-syncd-s3
+                  key: accessKey
+            - name: SKILLSYNC_S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: skills-syncd-s3
+                  key: secretKey
+          volumeMounts:
+            - name: agent-skills-host
+              mountPath: /var/lib/agent-skills
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+      volumes:
+        - name: agent-skills-host
+          hostPath:
+            path: /var/lib/agent-skills
+            type: DirectoryOrCreate

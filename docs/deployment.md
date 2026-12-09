@@ -189,6 +189,15 @@ release-1.1.0（base CRD/RBAC + controller + ingress-gateway + server；workload
 | `SANDBOX_TIMEOUT_MINUTES` | 生命周期 TTL（新默认 30，随 turn 续期刷新） |
 | `SANDBOX_POOL_REF` / `SANDBOX_USER_QUOTA` / `SANDBOX_RENEW_INTERVAL_SECONDS` | 发布表单预填默认（空 / 5 / 60） |
 
+启用 `SKILLSYNC_MODE=hostpath` 时，需独立部署节点级 `skills-syncd` DaemonSet（与 `oaf-platform` 解耦，详见 `charts/skills-syncd/README.md` 或 `manifests/skills-syncd-daemonset.yaml`）：
+
+```bash
+helm upgrade --install skills-syncd charts/skills-syncd -n opensandbox --create-namespace \
+  --set s3.endpoint=http://minio.agent-platform.svc.cluster.local:9000 \
+  --set s3.existingSecret=skills-syncd-s3 \
+  --set hostRoot=/var/lib/agent-skills
+```
+
 错误对照（沙箱管理页 / admin API）：**503** = URL/APIKey 未配置（先来 /settings）；
 **502** = API Key 校验失败（/settings 修正）**或上游不可达/超时**（提示语带 "opensandbox 不可达"
 ——核对 `OPENSANDBOX_SERVER_URL` 与 opensandbox server 存活：server 未部署 / port-forward 断开

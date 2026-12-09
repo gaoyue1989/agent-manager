@@ -1,0 +1,8 @@
+apiVersion: v2
+name: skills-syncd
+description: 节点级技能增量同步守护进程 DaemonSet（直连 S3/MinIO，按 ETag 304 增量同步至宿主机目录，供 OpenSandbox 只读挂载）。
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords: [oaf, skills-syncd, daemonset, s3, opensandbox]
+home: https://github.com/gaoyue1989/agent-manager

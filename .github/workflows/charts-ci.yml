@@ -223,3 +223,32 @@ jobs:
           helm template tls-pos charts/oaf-agent -f charts/oaf-agent/ci-values.yaml \
               --set ingress.tls.enabled=true --set ingress.tls.secretName=ci-tls-secret \
               --show-only templates/ingress.yaml | grep -q 'secretName: "ci-tls-secret"'
+
+  skills-syncd-chart-check:
+    name: skills-syncd Chart 校验 (helm lint + template)
+    needs: detect-changes
+    if: needs.detect-changes.outputs.charts == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: helm lint
+        run: helm lint charts/skills-syncd --set s3.endpoint=http://minio:9000 --set s3.existingSecret=skills-syncd-s3
+      - name: helm template 校验（独立部署 + 节点调度 + 必填/路径护栏）
+        run: |
+          helm template skills-syncd charts/skills-syncd             --set s3.endpoint=http://minio:9000             --set s3.existingSecret=skills-syncd-s3             --set hostRoot=/data/agent-skills             --set nodeSelector.workload=opensandbox             --set 'tolerations[0].key=workload'             --set 'tolerations[0].value=opensandbox'             --set 'tolerations[0].effect=NoSchedule' > /tmp/skills-syncd-rendered.yaml
+          grep -qE '^[[:space:]]*automountServiceAccountToken: false$' /tmp/skills-syncd-rendered.yaml
+          grep -q 'path: /data/agent-skills' /tmp/skills-syncd-rendered.yaml
+          grep -q 'name: skills-syncd-s3' /tmp/skills-syncd-rendered.yaml
+          if helm template missing-ep charts/skills-syncd >/dev/null 2>&1; then
+            echo "ERROR: missing s3.endpoint should fail" >&2
+            exit 1
+          fi
+          if helm template bad-root charts/skills-syncd --set s3.endpoint=http://minio:9000 --set hostRoot=relative/path >/dev/null 2>&1; then
+            echo "ERROR: relative hostRoot should fail" >&2
+            exit 1
+          fi
+          if helm template traversal-root charts/skills-syncd --set s3.endpoint=http://minio:9000 --set hostRoot=/var/../etc >/dev/null 2>&1; then
+            echo "ERROR: traversal hostRoot should fail" >&2
+            exit 1
+          fi
