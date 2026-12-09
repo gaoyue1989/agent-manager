@@ -1527,3 +1527,57 @@ func TestAdminGetSandboxPoolNullPayloadReturnsError(t *testing.T) {
 		t.Fatalf("expected 502 status, got %d", upErr.Status)
 	}
 }
+
+func TestCreateSandboxPoolUsesPlatformInstallerImages(t *testing.T) {
+	core, _, h, done := newProxyCore(t, map[string]string{
+		"SANDBOX_IMAGE":               "reg.internal/ci:v1",
+		"SANDBOX_TASK_EXECUTOR_IMAGE": "reg.internal/task-executor:v1.1.0",
+		"SANDBOX_EXECD_IMAGE":         "reg.internal/execd:v1.1.0",
+	})
+	defer done()
+	seedWsService(t, core, 1, "oaf-demo")
+	h.srv.Config.Handler = h.handle(func(w http.ResponseWriter, r *http.Request, got recReq) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"name":"oaf-demo-pool"}`))
+	})
+	capSpec := SandboxCapacitySpec{BufferMin: 1, BufferMax: 2, PoolMin: 1, PoolMax: 3}
+	cases := []struct {
+		in                          CreateSandboxPoolInput
+		wantMain, wantTE, wantExecd string
+	}{
+		{
+			CreateSandboxPoolInput{Name: "oaf-demo-pool", DisableSyncd: true, CapacitySpec: capSpec},
+			"reg.internal/ci:v1", "reg.internal/task-executor:v1.1.0", "reg.internal/execd:v1.1.0",
+		},
+		{
+			CreateSandboxPoolInput{Name: "oaf-demo-pool", TaskExecutorImage: "override/te:v2", ExecdImage: "override/execd:v2", DisableSyncd: true, CapacitySpec: capSpec},
+			"reg.internal/ci:v1", "override/te:v2", "override/execd:v2",
+		},
+	}
+	for _, tc := range cases {
+		if _, err := core.AdminCreateSandboxPool(tc.in, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.Reqs) != len(cases) {
+		t.Fatalf("requests = %d, want %d", len(h.Reqs), len(cases))
+	}
+	for i, tc := range cases {
+		tpl := parsePresetTemplate(t, h.Reqs[i].Body)
+		if tpl.Main.Image != tc.wantMain {
+			t.Fatalf("case %d main image = %q, want %q", i, tpl.Main.Image, tc.wantMain)
+		}
+		initImages := map[string]string{}
+		for _, ic := range tpl.InitContainers {
+			initImages[ic.Name] = ic.Image
+		}
+		if got := initImages["task-executor-installer"]; got != tc.wantTE {
+			t.Fatalf("case %d task-executor image = %q, want %q", i, got, tc.wantTE)
+		}
+		if got := initImages["execd-installer"]; got != tc.wantExecd {
+			t.Fatalf("case %d execd image = %q, want %q", i, got, tc.wantExecd)
+		}
+	}
+}

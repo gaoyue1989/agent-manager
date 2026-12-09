@@ -672,21 +672,29 @@ func (c *Core) resolveSandboxPoolTemplate(t SandboxPoolTemplate) (SandboxPoolTem
 		return SandboxPoolTemplate{}, nil, fmt.Errorf("%w: hostpath 模式下不可配置 extraEnv（SKILLSYNC_*）", ErrInvalidForm)
 	}
 	image := strings.TrimSpace(t.Image)
+	taskExecutorImage := strings.TrimSpace(t.TaskExecutorImage)
+	execdImage := strings.TrimSpace(t.ExecdImage)
+	var defaults map[string]string
+	if image == "" || taskExecutorImage == "" || execdImage == "" {
+		defaults, _ = c.GetPlatformDefaults()
+	}
 	if image == "" {
 		image = sandboxPresetImageFallback
-		if defaults, err := c.GetPlatformDefaults(); err == nil {
-			if v := strings.TrimSpace(defaults["SANDBOX_IMAGE"]); v != "" {
-				image = v
-			}
+		if v := strings.TrimSpace(defaults["SANDBOX_IMAGE"]); v != "" {
+			image = v
 		}
 	}
-	taskExecutorImage := strings.TrimSpace(t.TaskExecutorImage)
 	if taskExecutorImage == "" {
 		taskExecutorImage = sandboxPresetTaskExecutorImage
+		if v := strings.TrimSpace(defaults["SANDBOX_TASK_EXECUTOR_IMAGE"]); v != "" {
+			taskExecutorImage = v
+		}
 	}
-	execdImage := strings.TrimSpace(t.ExecdImage)
 	if execdImage == "" {
 		execdImage = sandboxPresetExecdImage
+		if v := strings.TrimSpace(defaults["SANDBOX_EXECD_IMAGE"]); v != "" {
+			execdImage = v
+		}
 	}
 	effectiveSkillsync := skillsync
 	if !t.DisableSyncd {

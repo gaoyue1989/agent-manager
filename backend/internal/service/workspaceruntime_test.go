@@ -30,8 +30,8 @@ func TestRuntimeDefaultsKeySpace(t *testing.T) {
 	core, done := newRuntimeCore(t)
 	defer done()
 
-	if got := len(runtimeDefaultKeys); got != 40 {
-		t.Fatalf("runtime default key space = %d, want 40 (32 template + 8 export)", got)
+	if got := len(runtimeDefaultKeys); got != 42 {
+		t.Fatalf("runtime default key space = %d, want 42 (34 template + 8 export)", got)
 	}
 	for _, k := range []string{"SKILLSYNC_MODE", "SKILLSYNC_HOST_ROOT"} {
 		if _, ok := runtimeDefaultKeys[k]; ok {
@@ -242,8 +242,8 @@ func TestRuntimeTemplateGroup(t *testing.T) {
 		t.Fatalf("llm fields = %d, want 10", len(llm))
 	}
 	sbx, err := core.GetRuntimeTemplateGroup(1, "sandbox")
-	if err != nil || len(sbx) != 10 {
-		t.Fatalf("sandbox fields = %d err=%v, want 10", len(sbx), err)
+	if err != nil || len(sbx) != 12 {
+		t.Fatalf("sandbox fields = %d err=%v, want 12", len(sbx), err)
 	}
 	if _, err := core.UpdateRuntimeTemplateGroup(1, "ops", "llm", map[string]string{
 		"LLM_BASE_URL": "https://llm.example.com/v1",
