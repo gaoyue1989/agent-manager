@@ -1,0 +1,44 @@
+namespace: ""
+
+image:
+  repository: ghcr.io/gaoyue1989/skills-syncd
+  tag: latest
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+hostRoot: /var/lib/agent-skills
+interval: 15s
+timeout: ""
+maxBundleBytes: ""
+gcKeepVersions: 2
+
+s3:
+  endpoint: ""
+  bucket: agent-files
+  region: us-east-1
+  prefix: oaf-skills/
+  existingSecret: ""
+  accessKeySecretKey: accessKey
+  secretKeySecretKey: secretKey
+  accessKey: ""
+  secretKey: ""
+
+priorityClassName: ""
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 1
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 256Mi

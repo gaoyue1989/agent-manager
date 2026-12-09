@@ -1,0 +1,108 @@
+{{- $endpoint := required "s3.endpoint is required" .Values.s3.endpoint -}}
+{{- $bucket := required "s3.bucket is required" .Values.s3.bucket -}}
+{{- $hostRoot := .Values.hostRoot | default "/var/lib/agent-skills" -}}
+{{- if or (not (hasPrefix "/" $hostRoot)) (contains ".." $hostRoot) -}}
+{{- fail (printf "hostRoot must be an absolute path without '..' (got %q)" $hostRoot) -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "skills-syncd.fullname" . }}
+  namespace: {{ include "skills-syncd.namespace" . }}
+  labels:
+    {{- include "skills-syncd.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "skills-syncd.selectorLabels" . | nindent 6 }}
+  {{- with .Values.updateStrategy }}
+  updateStrategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  template:
+    metadata:
+      labels:
+        {{- include "skills-syncd.selectorLabels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: skills-syncd
+          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag }}
+          imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
+          env:
+            - name: SKILLSYNC_MODE
+              value: "s3-daemonset"
+            - name: SKILLSYNC_S3_ENDPOINT
+              value: {{ $endpoint | quote }}
+            - name: SKILLSYNC_S3_BUCKET
+              value: {{ $bucket | quote }}
+            - name: SKILLSYNC_S3_REGION
+              value: {{ .Values.s3.region | default "us-east-1" | quote }}
+            - name: SKILLSYNC_S3_PREFIX
+              value: {{ .Values.s3.prefix | default "oaf-skills/" | quote }}
+            - name: SKILLSYNC_HOST_ROOT
+              value: {{ $hostRoot | quote }}
+            - name: SKILLSYNC_INTERVAL
+              value: {{ .Values.interval | default "15s" | quote }}
+            {{- if .Values.timeout }}
+            - name: SKILLSYNC_TIMEOUT
+              value: {{ .Values.timeout | quote }}
+            {{- end }}
+            {{- if .Values.maxBundleBytes }}
+            - name: SKILLSYNC_MAX_BUNDLE_BYTES
+              value: {{ .Values.maxBundleBytes | quote }}
+            {{- end }}
+            {{- if .Values.gcKeepVersions }}
+            - name: SKILLSYNC_GC_KEEP_VERSIONS
+              value: {{ .Values.gcKeepVersions | quote }}
+            {{- end }}
+            {{- if .Values.s3.existingSecret }}
+            - name: SKILLSYNC_S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.s3.existingSecret }}
+                  key: {{ .Values.s3.accessKeySecretKey | default "accessKey" }}
+            - name: SKILLSYNC_S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.s3.existingSecret }}
+                  key: {{ .Values.s3.secretKeySecretKey | default "secretKey" }}
+            {{- else }}
+            - name: SKILLSYNC_S3_ACCESS_KEY
+              value: {{ .Values.s3.accessKey | quote }}
+            - name: SKILLSYNC_S3_SECRET_KEY
+              value: {{ .Values.s3.secretKey | quote }}
+            {{- end }}
+          volumeMounts:
+            - name: agent-skills-host
+              mountPath: {{ $hostRoot }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: agent-skills-host
+          hostPath:
+            path: {{ $hostRoot }}
+            type: DirectoryOrCreate

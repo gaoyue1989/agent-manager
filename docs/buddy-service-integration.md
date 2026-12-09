@@ -195,7 +195,7 @@ s3://{bucket}/oaf-skills/{serviceName}/
 
 ### 5.5 节点级 `skills-syncd` DaemonSet 同步机制
 
-- Helm Chart：`charts/oaf-platform/templates/skills-syncd-daemonset.yaml`（通过 `values.yaml` 中 `skillsSyncd.enabled=true` 开启）
+- 独立部署：Helm Chart `charts/skills-syncd`（推荐，支持 `nodeSelector` / `tolerations` 仅调度至沙箱节点）或静态清单 `manifests/skills-syncd-daemonset.yaml`
 - 环境变量：`SKILLSYNC_MODE=s3-daemonset`、`SKILLSYNC_S3_ENDPOINT`、`SKILLSYNC_S3_BUCKET`、`SKILLSYNC_S3_ACCESS_KEY`、`SKILLSYNC_S3_SECRET_KEY`、`SKILLSYNC_HOST_ROOT=/var/lib/agent-skills`、`SKILLSYNC_INTERVAL=15s`
 - 工作流程：
   1. 自动列举 `oaf-skills/*/_manifest.json`，无需预配置服务白名单；
