@@ -1,0 +1,10 @@
+FROM golang:1.26 AS build
+WORKDIR /src
+COPY go.mod *.go ./
+ARG BUILD_SHA=unknown
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.buildSHA=${BUILD_SHA}" -o /out/skills-syncd .
+
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /out/skills-syncd /usr/local/bin/skills-syncd
+ENTRYPOINT ["/usr/local/bin/skills-syncd"]

@@ -1,6 +1,6 @@
 FROM golang:1.26 AS build
 WORKDIR /src
-COPY go.mod main.go sync.go ./
+COPY go.mod *.go ./
 ARG BUILD_SHA=unknown
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.buildSHA=${BUILD_SHA}" -o /out/skills-syncd .
 

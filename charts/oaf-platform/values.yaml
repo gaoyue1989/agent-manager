@@ -190,3 +190,25 @@ releaseAgent:
   #（后者覆盖前者）。注意两个键域不同：seed 只接受平台默认配置键（llm/mysql/redis/sandbox/
   # protocol 分组，见 internal/service/platformconfig/template.go），服务级键写这里。
   env: {}
+
+skillsSyncd:
+  enabled: false
+  image: ghcr.io/gaoyue1989/skills-syncd:latest
+  imagePullPolicy: IfNotPresent
+  hostRoot: /var/lib/agent-skills
+  interval: 15s
+  s3:
+    endpoint: ""
+    bucket: agent-files
+    region: us-east-1
+    prefix: oaf-skills/
+    existingSecret: ""
+    accessKey: ""
+    secretKey: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
