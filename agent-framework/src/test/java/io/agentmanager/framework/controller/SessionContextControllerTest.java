@@ -113,14 +113,14 @@ class SessionContextControllerTest {
     void injectNormalizesTheRequesterTheSameWayChatDoes() throws Exception {
         when(store.upsert(eq("s-1"), eq("u_9"), eq("k"), isNull(), eq("a")))
             .thenReturn(new UpsertOutcome.Accepted("k", "k", 1, 1, 30_000, true));
-        when(store.upsert(eq("s-1"), eq("u-" + "x".repeat(62)), eq("k"), isNull(), eq("a")))
+        when(store.upsert(eq("s-1"), eq("u-" + "x".repeat(126)), eq("k"), isNull(), eq("a")))
             .thenReturn(new UpsertOutcome.Accepted("k", "k", 1, 1, 30_000, true));
 
         mockMvc.perform(post("/threads/s-1/context").header("X-User-Id", "u:9")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"key\":\"k\",\"content\":\"a\"}"))
             .andExpect(status().isCreated());
-        mockMvc.perform(post("/threads/s-1/context").header("X-User-Id", "u-" + "x".repeat(80))
+        mockMvc.perform(post("/threads/s-1/context").header("X-User-Id", "u-" + "x".repeat(140))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"key\":\"k\",\"content\":\"a\"}"))
             .andExpect(status().isCreated());
