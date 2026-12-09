@@ -543,7 +543,7 @@ public class AguiRunController {
                     .subscribe(
                         event -> handleEventAndEmit(event, threadId, runId, userId, lease, sink,
                             turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, codecCtx,
-                            turnBucketKeys, emittedFileIds, skills, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
+                            turnBucketKeys, emittedFileIds, skills, null, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
                         e -> {
                             log.warn("[agui] run stream error (sid={}): {}", threadId, e.getMessage());
                             emitStreamError(threadId, runId, lease, e);
@@ -683,6 +683,7 @@ public class AguiRunController {
             var emittedFileIds = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
 
             java.util.List<String> turnSkills;
+            String turnSystemPrompt;
             Flux<AgentEvent> resumeFlux;
             try {
                 var pending = runtimeService.findPendingConfirm(threadId);
@@ -702,6 +703,7 @@ public class AguiRunController {
                     }
                 }
                 turnSkills = runtimeService.pendingTurnSkills(threadId);
+                turnSystemPrompt = runtimeService.pendingTurnSystemPrompt(threadId);
                 eventBus.beginTurn(threadId);
                 resumeFlux = runtimeService.resumeWithConfirmEvents(threadId, null, results, forwardHeaders);
             } catch (Exception e) {
@@ -734,7 +736,7 @@ public class AguiRunController {
             resumeFlux.subscribe(
                 event -> handleEventAndEmit(event, threadId, runId, userId, lease, sink,
                     turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, codecCtx,
-                    turnBucketKeys, emittedFileIds, turnSkills, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
+                    turnBucketKeys, emittedFileIds, turnSkills, turnSystemPrompt, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
                 e -> {
                     log.warn("[agui] resume stream error (sid={}): {}", threadId, e.getMessage());
                     emitStreamError(threadId, runId, lease, e);
@@ -806,6 +808,7 @@ public class AguiRunController {
                                     java.util.Set<String> turnBucketKeys,
                                     java.util.Set<String> emittedFileIds,
                                     java.util.List<String> turnSkills,
+                                    String turnSystemPrompt,
                                     String forwardedPrefix,
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
                                     io.agentmanager.framework.service.DirectReturnDeltaJoiner directReturnJoiner,
@@ -891,7 +894,7 @@ public class AguiRunController {
         if (event instanceof RequireUserConfirmEvent) {
             log.info("[agui] HITL permission_ask: sessionId={}, tools={}", sessionId,
                 ((RequireUserConfirmEvent) event).getToolCalls().stream().map(tc -> tc.getName()).toList());
-            runtimeService.storeConfirmContext(sessionId, event, turnSkills);
+            runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt);
             if (sandboxLifecycle != null) {
                 sandboxLifecycle.onConfirmHold(sessionId);
             }

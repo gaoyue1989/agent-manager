@@ -394,6 +394,7 @@ public class ConfirmController {
             // 恢复流事件里的再次挂起同样继承原轮 skills 白名单（issue #264）：先读未消费行
             // （或最近已消费行）再交给 resume 消费，避免第二层确认丢失能力边界
             var turnSkills = runtimeService.pendingTurnSkills(finalSessionId);
+            var turnSystemPrompt = runtimeService.pendingTurnSystemPrompt(finalSessionId);
 
             // 恢复流的**构建**是同步的，且会因用户输入抛异常（未知 tool_call_id →
             // IllegalArgumentException；上下文已被并发消费 → ConfirmContextNotFound）。
@@ -442,7 +443,7 @@ public class ConfirmController {
                 .subscribe(
                     event -> handleEventAndEmit(event, finalSessionId, replyId, confirmUserId, lease, sink,
                         turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, turnSkills,
-                        usage, directReturnSignal, directReturnJoiner, stageProgress,
+                        turnSystemPrompt, usage, directReturnSignal, directReturnJoiner, stageProgress,
                         forwardedPrefix, toolNames, toolResultBuffers, emittedFileIds),
                     e -> {
                         log.warn("confirm-stream agent error (sid={}): {}",
@@ -493,6 +494,7 @@ public class ConfirmController {
                                     java.util.concurrent.atomic.AtomicBoolean sandboxRebuildNotified,
                                     TurnToolSummaryTracker toolSummary,
                                     java.util.List<String> turnSkills,
+                                    String turnSystemPrompt,
                                     io.agentmanager.framework.service.TurnUsageTracker usage,
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
                                     io.agentmanager.framework.service.DirectReturnDeltaJoiner directReturnJoiner,
@@ -577,7 +579,7 @@ public class ConfirmController {
         }
 
         if (event instanceof io.agentscope.core.event.RequireUserConfirmEvent) {
-            runtimeService.storeConfirmContext(sessionId, event, turnSkills);
+            runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt);
             if (sandboxLifecycle != null) {
                 sandboxLifecycle.onConfirmHold(sessionId);
             }
