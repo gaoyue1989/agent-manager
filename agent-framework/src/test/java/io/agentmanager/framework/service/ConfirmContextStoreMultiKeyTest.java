@@ -309,6 +309,32 @@ class ConfirmContextStoreMultiKeyTest {
         return sqlCap.getValue();
     }
 
+    @Test
+    void putAndConsumePreserveSystemPrompt() throws Exception {
+        var ds = mock(DataSource.class);
+        var conn = mock(Connection.class);
+        var putStmt = mock(PreparedStatement.class);
+        var updStmt = mock(PreparedStatement.class);
+        var selStmt = mock(PreparedStatement.class);
+        var rs = rowResultSet();
+        when(rs.getString("skills_json")).thenReturn("[\"ui-design\"]");
+        when(rs.getString("system_prompt")).thenReturn("You are a senior UI designer.");
+        when(ds.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(putStmt, updStmt, selStmt);
+        when(putStmt.executeUpdate()).thenReturn(1);
+        when(updStmt.executeUpdate()).thenReturn(1);
+        when(selStmt.executeQuery()).thenReturn(rs);
+
+        var store = new ConfirmContextStore(ds);
+        store.put("sid-1", List.of(Map.of("id", "c1", "name", "t1", "input", Map.of())),
+            "r1", "gw-1", "u-1__designer", List.of("ui-design"), "You are a senior UI designer.");
+        verify(putStmt).setString(9, "You are a senior UI designer.");
+
+        var row = store.consume("sid-1");
+        assertEquals("You are a senior UI designer.", row.systemPrompt());
+        assertEquals(List.of("ui-design"), row.skills());
+    }
+
     /** 消费读取段的完整行（本地行形态） */
     private ResultSet rowResultSet() throws Exception {
         var rs = mock(ResultSet.class);

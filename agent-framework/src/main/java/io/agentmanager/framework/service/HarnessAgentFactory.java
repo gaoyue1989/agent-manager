@@ -383,6 +383,7 @@ public class HarnessAgentFactory {
                 // USER 消息 metadata 的白名单收敛 <available_skills> / load_skill_through_path。
                 // 必须排在下方禁用过滤之前——先立白名单（only/none），禁用中间件再以
                 // existing.overlay(disable(...)) 从中剔除禁用集；未传 skills 时零开销直通
+                .middleware(new TurnSystemPromptMiddleware())
                 .middleware(new SkillFilterMiddleware())
                 // 技能禁用过滤（SDK per-call SkillFilter overlay）：被禁用的技能不再出现在
                 // 模型侧 <available_skills>，也无法经 load_skill_through_path 加载——覆盖
