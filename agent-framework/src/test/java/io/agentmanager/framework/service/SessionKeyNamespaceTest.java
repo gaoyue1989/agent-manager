@@ -1,6 +1,8 @@
 package io.agentmanager.framework.service;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -53,5 +55,19 @@ class SessionKeyNamespaceTest {
         assertTrue(SessionKeyNamespace.isUserIdentity("DEBUG-USER"));
         assertFalse(SessionKeyNamespace.isReservedSessionId("Webui-abc"));
         assertFalse(SessionKeyNamespace.isUserIdentity("U1001"));
+    }
+
+    @Test
+    void compositeBuddyUserIdentitiesAreRecognizedAndBaseExtracted() {
+        assertTrue(SessionKeyNamespace.isUserIdentity("u-42__ui-designer"));
+        assertTrue(SessionKeyNamespace.isUserIdentity("u-42__ops_bot_01"));
+        assertTrue(SessionKeyNamespace.isReservedSessionId("u-42__ui-designer"));
+        assertFalse(SessionKeyNamespace.isUserIdentity("u-42__"));
+        assertFalse(SessionKeyNamespace.isUserIdentity("u-42__-bad"));
+        assertFalse(SessionKeyNamespace.isUserIdentity("u-42__bad/key"));
+        assertEquals("u-42", SessionKeyNamespace.baseUserId("u-42__ui-designer"));
+        assertEquals("u-42", SessionKeyNamespace.baseUserId("u-42"));
+        assertEquals("debug-user", SessionKeyNamespace.baseUserId("debug-user"));
+        assertNull(SessionKeyNamespace.baseUserId(null));
     }
 }

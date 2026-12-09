@@ -364,6 +364,12 @@ public class ChatStreamController {
         if ((message == null || message.isBlank()) && (body.fileIds() == null || body.fileIds().isEmpty())) {
             return Flux.just(errorSSE(sessionId, "message or fileIds is required"));
         }
+        if (body.systemPrompt() != null
+                && body.systemPrompt().length() > io.agentmanager.framework.service.TurnSystemPromptMiddleware.MAX_SYSTEM_PROMPT_LENGTH) {
+            return Flux.just(errorSSE(sessionId,
+                "system_prompt_too_long: systemPrompt exceeds max length "
+                    + io.agentmanager.framework.service.TurnSystemPromptMiddleware.MAX_SYSTEM_PROMPT_LENGTH));
+        }
 
         // 网关 Header 优先 > 请求体 userId > 默认 debug-user
         var rawUserId = (headerUserId != null && !headerUserId.isBlank())
@@ -727,6 +733,10 @@ public class ChatStreamController {
                     msgMeta.put(io.agentmanager.framework.service.ToolFilterMiddleware.METADATA_TOOLS_KEY,
                         body.tools());
                 }
+                if (presetTurn == null && body.systemPrompt() != null && !body.systemPrompt().isBlank()) {
+                    msgMeta.put(io.agentmanager.framework.service.TurnSystemPromptMiddleware.METADATA_SYSTEM_PROMPT_KEY,
+                        body.systemPrompt());
+                }
                 // 只写过滤后的可注入列表（issue #411）：assignWorkspacePaths 拒绝的他人/
                 // 异 session fileId 若进 metadata，history 回放会把他人附件卡片挂到本消息上；
                 // 全部被拒时不写该键（history 不挂空卡片）。attachUploadedFiles 语义不变
@@ -812,8 +822,8 @@ public class ChatStreamController {
                     .subscribe(
                         event -> handleEventAndEmit(event, finalSessionId, replyId, lease,
                             finalUserId, sink, turnEnded, turnStartedAt, sandboxRebuildNotified,
-                            turnBucketKeys, emittedFileIds, toolSummary, forwardedPrefix, body.skills(), usage,
-                            directReturnSignal, directReturnJoiner, stageProgress),
+                            turnBucketKeys, emittedFileIds, toolSummary, forwardedPrefix, body.skills(),
+                            body.systemPrompt(), usage, directReturnSignal, directReturnJoiner, stageProgress),
                         e -> {
                             log.warn("session chat stream error (sid={}): {}", finalSessionId, e.getMessage());
                             cancelHeartbeat(heartbeat);
@@ -933,6 +943,7 @@ public class ChatStreamController {
                                     TurnToolSummaryTracker toolSummary,
                                     String forwardedPrefix,
                                     java.util.List<String> turnSkills,
+                                    String turnSystemPrompt,
                                     io.agentmanager.framework.service.TurnUsageTracker usage,
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
                                     io.agentmanager.framework.service.DirectReturnDeltaJoiner directReturnJoiner,
@@ -1047,7 +1058,7 @@ public class ChatStreamController {
             log.info("[chat] HITL permission_ask: sessionId={}, tools={}", sessionId,
                 ((RequireUserConfirmEvent) event).getToolCalls().stream()
                     .map(tc -> tc.getName()).toList());
-            runtimeService.storeConfirmContext(sessionId, event, turnSkills);
+            runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt);
             // T4 挂起保留窗（§4.4）：ask 挂起后沙箱持续续期（同沙箱恢复的保障），
             // 每次 ask 重新计窗；窗口过后停续 → 可被 LRU 调度/自然到期
             if (sandboxLifecycle != null) {
@@ -1528,7 +1539,13 @@ public class ChatStreamController {
      */
     public record ChatRequest(String message, String userId, String sessionId, List<String> fileIds,
                               String model, List<String> skills, List<String> tools,
-                              PresetTurn presetTurn) {
+                              PresetTurn presetTurn, String systemPrompt) {
+
+        public ChatRequest(String message, String userId, String sessionId, List<String> fileIds,
+                           String model, List<String> skills, List<String> tools,
+                           PresetTurn presetTurn) {
+            this(message, userId, sessionId, fileIds, model, skills, tools, presetTurn, null);
+        }
 
         public record PresetTurn(String question, String answer) {
         }
