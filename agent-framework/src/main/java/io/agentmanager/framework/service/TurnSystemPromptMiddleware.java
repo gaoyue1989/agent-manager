@@ -23,7 +23,7 @@ public class TurnSystemPromptMiddleware implements MiddlewareBase {
 
     @Override
     public int order() {
-        return -10;
+        return 2;
     }
 
     @Override

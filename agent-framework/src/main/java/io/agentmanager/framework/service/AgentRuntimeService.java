@@ -916,9 +916,15 @@ public class AgentRuntimeService {
                 event.getToolCalls().stream().map(io.agentscope.core.message.ToolUseBlock::getId).toList());
             return;
         }
-        confirmContextStore.put(sessionId,
-            toolCallsJson(event.getToolCalls()), event.getReplyId(), runtimeSessionId, runtimeUserId,
-            skills, systemPrompt);
+        if (systemPrompt != null && !systemPrompt.isBlank()) {
+            confirmContextStore.put(sessionId,
+                toolCallsJson(event.getToolCalls()), event.getReplyId(), runtimeSessionId, runtimeUserId,
+                skills, systemPrompt);
+        } else {
+            confirmContextStore.put(sessionId,
+                toolCallsJson(event.getToolCalls()), event.getReplyId(), runtimeSessionId, runtimeUserId,
+                skills);
+        }
     }
 
     /**

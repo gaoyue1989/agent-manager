@@ -1058,7 +1058,11 @@ public class ChatStreamController {
             log.info("[chat] HITL permission_ask: sessionId={}, tools={}", sessionId,
                 ((RequireUserConfirmEvent) event).getToolCalls().stream()
                     .map(tc -> tc.getName()).toList());
-            runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt);
+            if (turnSystemPrompt != null && !turnSystemPrompt.isBlank()) {
+                runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt);
+            } else {
+                runtimeService.storeConfirmContext(sessionId, event, turnSkills);
+            }
             // T4 挂起保留窗（§4.4）：ask 挂起后沙箱持续续期（同沙箱恢复的保障），
             // 每次 ask 重新计窗；窗口过后停续 → 可被 LRU 调度/自然到期
             if (sandboxLifecycle != null) {
