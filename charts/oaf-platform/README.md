@@ -65,6 +65,16 @@ air-gapped 无 helm 时：`helm template oaf ./charts/oaf-platform -f values-off
 - `backend.openviking.enabled` / `backend.openviking.baseUrl` / `backend.openviking.rootApiKey`：是否启用 OpenViking 记忆服务、服务地址与根密钥（生产建议通过 `backend.existingSecret` 中的 `openviking-root-api-key` 注入）。
 - `backend.prometheusUrl`：平台可观测面板查询 Prometheus 的地址。
 
+## skills-syncd DaemonSet（S3 增量同步，可选）
+
+通过 `values.yaml` 中的 `skillsSyncd` 块可部署节点级 `skills-syncd` DaemonSet（默认 `enabled: false`），直接从对象存储（S3/MinIO）按 ETag 304 增量同步各服务 `_manifest.json` 与 `_bundles/{sha256}.tar.gz` 到宿主机目录，配合 OpenSandbox `hostpath` 只读挂载彻底解耦沙箱与 `agent-framework` 的运行期依赖：
+
+- `skillsSyncd.enabled`：是否启用 DaemonSet（默认 `false`）。
+- `skillsSyncd.image` / `skillsSyncd.imagePullPolicy`：镜像地址与拉取策略。
+- `skillsSyncd.hostRoot`：宿主机同步根目录（默认 `/var/lib/agent-skills`，需与平台配置 `SKILLSYNC_HOST_ROOT` 保持一致）。
+- `skillsSyncd.interval`：轮询间隔（默认 `15s`）。
+- `skillsSyncd.s3.*`：`endpoint`、`bucket`（默认 `agent-files`）、`region`（默认 `us-east-1`）、`prefix`（默认 `oaf-skills/`），凭据支持 `existingSecret`（键名 `accessKey`/`secretKey`）或明文 `accessKey`/`secretKey`。
+
 ## 敏感值管理
 
 values 中的明文（MySQL 密码、`authToken`、LLM key 等）仅作示例。生产建议：
