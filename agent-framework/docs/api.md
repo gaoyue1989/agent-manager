@@ -134,6 +134,7 @@ curl http://localhost:8100/skills
 | GET | `/skills/manage` | 全部技能（含禁用项，含 `enabled`、`displayName`、`readOnly`/`writable` 字段；响应头附带 `X-Skills-Read-Only` 与 `X-Skills-Toggle-Writable`） |
 | GET | `/skills/available` | `/` 补全候选（返回项含 `displayName`；规范技能名支持中文标点如 `（）`，`/Skill` 解析按最长前缀+右边界匹配）。按 `X-User-Id`（或 `?userId=`）合并该用户的 L4 技能；可选 `?skills=`（逗号分隔）白名单过滤 |
 | GET | `/skills/parse-refs?message=` | 预览消息中的 `/Skill` 解析结果：`{skills:[...], count}`；可选 `?skills=`（逗号分隔）：按本轮可用技能白名单过滤返回，缺省/空=不过滤（session-skill-list-design §6，#212） |
+| POST | `/skills/batch` | multipart `files` 批量上传（≤20 个 .zip，单包 ≤20MB，整批原子校验），返回 `{names, count, revision}`；S3 模式下单次递增 `revision` 并原子发布 `_bundles/{sha256}.tar.gz` 与 `_manifest.json` |
 | POST | `/skills/upload` | multipart `file`（.zip，≤20MB），返回 `{name, message, skill?}` |
 | DELETE | `/skills/{name}` | 删除（校验无 `..` / `/` / `\` 开头 `.`） |
 | PUT | `/skills/{name}/toggle` | 启停切换：`{name, enabled, message}`；只读挂载且有共享库时写入 `skill_state` 表（无共享库返回 `403 read_only`）；只读挂载下上传/删除/改写内容返回 `403 read_only` |
@@ -672,12 +673,13 @@ curl -s -N -X POST "http://localhost:8100/threads/chat" \
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `message` | String | ✓* | 用户消息（*与 `fileIds` 至少一项） |
-| `userId` | String | | 用户标识（默认 `debug-user`；`X-User-Id` Header 优先） |
+| `userId` | String | | 用户标识（默认 `debug-user`；`X-User-Id` Header 优先；支持复合伙伴身份 `u-{uid}__{buddyKey}`，校验正则 `^u-\d+(__[a-z0-9][a-z0-9_-]{0,63})?$`，并由 `McpUserContextMiddleware` 原样透传给下游 MCP） |
 | `sessionId` | String | | 会话 ID；**省略时自动生成 UUID** |
 | `fileIds` | List\<String\> | | 随消息上传的文件 ID 列表（先经 `POST /files/upload` 上传；注入会话工作区，图片内联为 ImageBlock，见 [file-upload-download-plan.md](file-upload-download-plan.md)） |
 | `model` | String | | 会话模型（`GET /models` 的 id；**缺省=不改变绑定**，传值即绑定本会话并本 turn 生效，`""`/`system`=回到默认模型；未知/禁用返回 error 帧 `unknown_model: xxx`） |
 | `skills` | List\<String\> | | 本轮可用技能白名单（**缺省 = 全部**；`[]` = 无技能；仅本轮生效，不落库、不跨轮沿用；白名单外技能不进模型侧 `<available_skills>`、不可经 `load_skill_through_path` 加载、`/Skill` 不注入；未知技能名忽略、已禁用技能剔除（禁用优先）。见 [session-skill-list-design.md](../../docs/design/session-skill-list-design.md)） |
 | `tools` | List\<String\> | | 本轮可用工具白名单，作用域限 **MCP + 自定义**（**缺省 = 全部**；`[]` = 仅内置——内置工具恒可见、不受会话级控制，关闭走包级 `deniedTools`；仅本轮生效，不落库、不跨轮沿用）。名单外的 MCP/自定义工具不进模型侧请求（省 token），模型幻觉调用在 acting 层兜底 DENY。名单可用裸名（主口径，= `GET /tools` 的 `name` / `sessionTools.tools`）或 MCP 全名 `mcp__{server}__{tool}`（别名）；未知名忽略；内置名写入名单 WARN 且不改变可见性。可传清单见 `GET /tools` 的 `sessionTools`。见 [session-tool-list-design.md](../../docs/design/session-tool-list-design.md) |
+| `systemPrompt` | String | | 本轮动态系统提示词（可选，最大 `65536` 字符；超限返回 SSE error 帧 `system_prompt_too_long`）；由 `TurnSystemPromptMiddleware` 追加到基础系统提示词后（位于会话上下文注入之前），HITL 挂起时持久化至 `confirm_context.system_prompt`（Flyway V25）并在恢复流自动继承 |
 | `presetTurn` | Object | | 预置一问一答轮次 `{question, answer}`：本轮不触达真实模型，`question` 作用户消息、`answer` 作助手消息写入会话，其余与普通轮次相同；**与非空 `message`/`fileIds` 互斥**。见 [preset-answer-turn-design-261126.md](../../docs/design/preset-answer-turn-design-261126.md) |
 
 > **预置一问一答轮次**：`presetTurn.question` 与 `presetTurn.answer` 均必填且非空白，否则 error 帧

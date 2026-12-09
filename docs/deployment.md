@@ -184,6 +184,8 @@ release-1.1.0（base CRD/RBAC + controller + ingress-gateway + server；workload
 | `OPENSANDBOX_SERVER_URL` | `opensandbox-server.opensandbox-system.svc:80`（backend 代理的事实源，改默认配置不影响已发布服务） |
 | `OPENSANDBOX_API_KEY` | 同 `.env.secrets` 的 `OPENSANDBOX_API_KEY` |
 | `SANDBOX_IMAGE` | 池主容器镜像缺省（创建池「镜像」留空时使用），如 `opensandbox/code-interpreter:v1.1.0` |
+| `SKILLSYNC_MODE` | 沙箱技能同步模式：`http`（默认，容器内 `skills-syncd` 拉取）或 `hostpath`（只读挂载宿主机 `/var/lib/agent-skills/{k8sName}`，配合节点 DaemonSet 使用，详见 `docs/buddy-service-integration.md`） |
+| `SKILLSYNC_HOST_ROOT` | `hostpath` 模式下宿主机技能根目录（默认 `/var/lib/agent-skills`） |
 | `SANDBOX_TIMEOUT_MINUTES` | 生命周期 TTL（新默认 30，随 turn 续期刷新） |
 | `SANDBOX_POOL_REF` / `SANDBOX_USER_QUOTA` / `SANDBOX_RENEW_INTERVAL_SECONDS` | 发布表单预填默认（空 / 5 / 60） |
 

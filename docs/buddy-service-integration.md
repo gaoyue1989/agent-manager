@@ -79,7 +79,7 @@ X-User-Id: u-{uid}__{buddyKey}
 | `fileIds` | string[] | 否 | 先通过 `POST /files/upload` 上传得到的附件 ID 列表 |
 | `model` | string | 否 | 指定托管模型 ID，覆盖会话默认模型 |
 
-> 同样支持 AG-UI 协议入口 `POST /agui/run`，可在请求体 `systemPrompt` 或 `forwardedProps.systemPrompt` 中传入（同样受 65536 字符校验）。
+> 说明：新轮动态传入 `systemPrompt` 当前通过 `POST /threads/chat` 入口提供；AG-UI 入口 `POST /agui/run` 在 HITL 恢复（`resumeRun`）时会自动继承已落库的 `confirm_context.system_prompt`。
 
 ### 3.2 SSE 关键事件
 
@@ -148,11 +148,9 @@ X-User-Id: u-{uid}__{buddyKey}
 
 ```json
 {
-  "uploaded": [
-    { "name": "ops-bot__release-audit", "status": "ok" },
-    { "name": "ops-bot__risk-matrix", "status": "ok" }
-  ],
-  "count": 2
+  "names": ["ops-bot__release-audit", "ops-bot__risk-matrix"],
+  "count": 2,
+  "revision": 1
 }
 ```
 
@@ -161,7 +159,7 @@ X-User-Id: u-{uid}__{buddyKey}
 | 操作 | 接口 | 对 S3 `_manifest.json` 的影响 |
 |---|---|---|
 | 单技能上传 | `POST /skills/upload` | 递增 `revision`，更新对应 `_bundles/{sha256}.tar.gz` 与 `_manifest.json` |
-| 启用 / 禁用 | `PUT /skills/{name}/toggle`（`{"enabled": false}`） | 递增 `revision` 并重发 `_manifest.json`；**被禁用的技能从 `_manifest.json` 中剔除**，DaemonSet 下次轮询即从沙箱 `CURRENT` 移除 |
+| 启用 / 禁用 | `PUT /skills/{name}/toggle` | 切换启停状态并递增 `revision` 重发 `_manifest.json`（fail-soft）；**被禁用的技能从 `_manifest.json` 中剔除**，DaemonSet 下次轮询即从沙箱 `CURRENT` 移除 |
 | 删除技能 | `DELETE /skills/{name}` | 删除 S3 技能目录、递增 `revision` 并重发 `_manifest.json` |
 
 ### 5.4 S3 目录结构与 `_manifest.json` 格式
@@ -180,15 +178,18 @@ s3://{bucket}/oaf-skills/{serviceName}/
 
 ```json
 {
+  "schemaVersion": 1,
+  "serviceName": "oaf-buddy-runtime",
   "version": 12,
   "updatedAt": "2026-12-09T03:00:00Z",
-  "skills": {
-    "ops-bot__release-audit": {
+  "skills": [
+    {
+      "name": "ops-bot__release-audit",
+      "dir": "ops-bot__release-audit",
       "sha256": "a1b2c3...",
-      "bundle": "_bundles/a1b2c3....tar.gz",
       "size": 4096
     }
-  }
+  ]
 }
 ```
 
@@ -211,10 +212,12 @@ s3://{bucket}/oaf-skills/{serviceName}/
 
 | 操作 | 接口 | 说明 |
 |---|---|---|
-| 列表 | `GET /user-skills` | 返回当前用户在该伙伴下的全部个人技能 |
-| 读取 | `GET /user-skills/{skillName}` | 读取个人技能内容 |
-| 写入/更新 | `PUT /user-skills/{skillName}` | 创建或覆写同名技能（优先级高于 L2 公共技能） |
-| 删除 | `DELETE /user-skills/{skillName}` | 删除个人覆写，回落到 L2 公共技能 |
+| 列表 | `GET /skills/users` | 返回当前用户在该伙伴下的全部个人技能 |
+| 读取 | `GET /skills/users/{name}` | 读取个人技能内容 |
+| 上传 | `POST /skills/users/upload` | 上传 zip 创建/覆盖个人技能（优先级高于 L2 公共技能） |
+| 写入/更新 | `PUT /skills/users/{name}` | 创建或覆写同名技能 |
+| 启停 | `PUT /skills/users/{name}/toggle` | 启用/禁用个人技能 |
+| 删除 | `DELETE /skills/users/{name}` | 删除个人覆写，回落到 L2 公共技能 |
 
 ---
 

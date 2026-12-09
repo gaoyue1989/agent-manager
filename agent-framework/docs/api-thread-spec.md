@@ -42,6 +42,8 @@
 X-User-Id: user-123
 ```
 
+工作伙伴场景支持复合身份 `u-{uid}__{buddyKey}`（正则 `^u-\d+(__[a-z0-9][a-z0-9_-]{0,63})?$`），框架以完整值隔离会话、L4 技能、记忆与沙箱工作区，并原样透传给下游 MCP Server（详见 `docs/buddy-service-integration.md`）。
+
 ### 2.1.1 会话归属校验（2026-10-18 起，issue #158）
 
 所有按 `sessionId` 操作的端点（history / 详情 / 删除 / PATCH / llm-calls / subscribe /
@@ -105,7 +107,8 @@ E2E 的 H6 场景按此真实行为断言，不按「排队后成功」断言。
   "sessionId": "my-session-1",          // 可选，省略则自动生成 UUID 并首发 session_created
   "fileIds": ["file-abc", "file-def"],  // 可选，上传文件 ID
   "model": "3f1c...",                   // 可选，会话模型（GET /models 的 id，见 §3.8；缺省=不改变绑定）
-  "skills": ["refund", "order"]         // 可选，本轮可用技能白名单（缺省=全部；[] = 无技能；仅本轮生效，不落库不跨轮沿用）
+  "skills": ["refund", "order"],        // 可选，本轮可用技能白名单（缺省=全部；[] = 无技能；仅本轮生效，不落库不跨轮沿用）
+  "systemPrompt": "你是发布评审专家…"  // 可选，本轮动态人设提示词（≤65536 字符，HITL 恢复自动继承）
 }
 ```
 
