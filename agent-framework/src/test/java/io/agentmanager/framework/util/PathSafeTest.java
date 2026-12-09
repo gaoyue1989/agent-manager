@@ -81,7 +81,7 @@ class PathSafeTest {
     void longStringTruncated() {
         String longStr = "x".repeat(200);
         String result = invoke(longStr);
-        assertEquals(64, result.length(), "超过 64 字符应截断");
+        assertEquals(128, result.length(), "超过 128 字符应截断");
     }
 
     @Test

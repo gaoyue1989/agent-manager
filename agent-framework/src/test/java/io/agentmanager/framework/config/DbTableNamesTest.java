@@ -205,4 +205,24 @@ class DbTableNamesTest {
         }
         assertTrue(violations.isEmpty(), "Found hardcoded SQL table names:\n" + String.join("\n", violations));
     }
+
+    @Test
+    void noNewMigrationsAfterV21InLegacyUnprefixedDir() throws Exception {
+        var dir = Path.of("src/main/resources/db/migration");
+        var verPat = Pattern.compile("^V(\\d+)__.*\\.sql$");
+        var violations = new ArrayList<String>();
+        try (var stream = Files.list(dir)) {
+            for (var f : stream.toList()) {
+                var name = f.getFileName().toString();
+                if ("V25__confirm_context_system_prompt.sql".equals(name)) {
+                    continue;
+                }
+                var m = verPat.matcher(name);
+                if (m.matches() && Integer.parseInt(m.group(1)) > 21) {
+                    violations.add(name);
+                }
+            }
+        }
+        assertTrue(violations.isEmpty(), "Migrations > V21 must live in db/migration-common/: " + violations);
+    }
 }

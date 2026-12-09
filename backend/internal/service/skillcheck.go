@@ -105,7 +105,7 @@ func splitSkillFrontmatter(raw string) (frontmatter string, rest string, ok bool
 	if firstNL < 0 {
 		return "", "", false
 	}
-	if strings.TrimSpace(strings.TrimSuffix(raw[:firstNL], "\r")) != "---" {
+	if strings.TrimRight(raw[:firstNL], " \t\r") != "---" {
 		return "", "", false
 	}
 	pos := firstNL + 1
@@ -120,7 +120,7 @@ func splitSkillFrontmatter(raw string) (frontmatter string, rest string, ok bool
 			line = raw[pos : pos+nl]
 			nextPos = pos + nl + 1
 		}
-		if strings.TrimSpace(strings.TrimSuffix(line, "\r")) == "---" {
+		if strings.TrimRight(line, " \t\r") == "---" {
 			tail := ""
 			if nl >= 0 {
 				tail = raw[pos+nl:]

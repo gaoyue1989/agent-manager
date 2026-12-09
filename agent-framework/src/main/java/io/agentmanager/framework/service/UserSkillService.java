@@ -280,7 +280,7 @@ public class UserSkillService {
 
     /** 用户标识合法性：sanitize 幂等（命名空间与 SDK 一致）、禁路径穿越、长度受限 */
     public static boolean isValidUserId(String userId) {
-        if (userId == null || userId.isBlank() || userId.length() > 64 || hasControlChar(userId)) {
+        if (userId == null || userId.isBlank() || userId.length() > 128 || hasControlChar(userId)) {
             return false;
         }
         // 前导 "_" 不拦：框架匿名用户标识即 "_default"（RemoteFilesystemSpec.anonymousUserId）

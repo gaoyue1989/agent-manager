@@ -616,6 +616,8 @@ func validateSkillMarkdownContent(skillName, content string) error {
 
 // UpdateSkillDraft 更新 Markdown 工作区草稿（draft 版本不存在则创建）。
 func (c *Core) UpdateSkillDraft(workspaceID, skillID uint, content string) error {
+	unlock := c.lockSkillOps(skillID)
+	defer unlock()
 	s, err := c.GetSkill(skillID)
 	if err != nil || s.WorkspaceID != workspaceID {
 		return ErrNotFound
@@ -642,10 +644,19 @@ func (c *Core) UpdateSkillDraft(workspaceID, skillID uint, content string) error
 		return c.DB.Create(&draft).Error
 	}
 	if draft.StorageDir != "" {
-		_, err = c.UpdateSkillVersionContent(workspaceID, skillID, draft.ID, content, nil)
+		_, err = c.updateSkillVersionContentLocked(workspaceID, skillID, draft.ID, content, nil)
 		return err
 	}
-	return c.DB.Model(&draft).Update("content_json", mustJSON(map[string]string{"content": content})).Error
+	res := c.DB.Model(&store.SkillVersion{}).
+		Where("id = ? AND skill_id = ? AND status = ?", draft.ID, skillID, SkillVerDraft).
+		Update("content_json", mustJSON(map[string]string{"content": content}))
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: only draft versions can be modified", ErrSkillVersionImmutable)
+	}
+	return nil
 }
 
 // SetSkillEnabled 启用/停用（停用后创建/编辑候选不再出现；已生成包内容不回变）。
@@ -848,6 +859,10 @@ func (c *Core) GetSkillVersionContent(workspaceID, skillID, versionID uint) (str
 func (c *Core) UpdateSkillVersionContent(workspaceID, skillID, versionID uint, content string, changelog *string) (*store.SkillVersion, error) {
 	unlock := c.lockSkillOps(skillID)
 	defer unlock()
+	return c.updateSkillVersionContentLocked(workspaceID, skillID, versionID, content, changelog)
+}
+
+func (c *Core) updateSkillVersionContentLocked(workspaceID, skillID, versionID uint, content string, changelog *string) (*store.SkillVersion, error) {
 	s, err := c.GetSkill(skillID)
 	if err != nil || s.WorkspaceID != workspaceID {
 		return nil, ErrNotFound

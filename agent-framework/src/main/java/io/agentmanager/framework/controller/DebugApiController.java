@@ -510,8 +510,8 @@ public class DebugApiController {
                 params.add(userId.trim());
             }
             if (keyword != null && !keyword.isBlank()) {
-                sql.append("AND (su.remark LIKE ? OR su.session_id LIKE ?) ");
-                var kw = "%" + keyword.trim() + "%";
+                sql.append("AND (su.remark LIKE ? ESCAPE '!' OR su.session_id LIKE ? ESCAPE '!') ");
+                var kw = "%" + escapeLike(keyword.trim()) + "%";
                 params.add(kw);
                 params.add(kw);
             }
@@ -657,11 +657,11 @@ public class DebugApiController {
                 // 最终命中由下方正文精确包含判定，LIKE 只负责缩小扫描面。
                 // 两种形态相同（绝大多数关键词）时只绑一个参数，避免重复扫描。
                 var jsonKw = jsonEscaped(kw);
-                sql.append("AND (sm.msg_data LIKE ?");
-                params.add("%" + kw + "%");
+                sql.append("AND (sm.msg_data LIKE ? ESCAPE '!'");
+                params.add("%" + escapeLike(kw) + "%");
                 if (!jsonKw.equals(kw)) {
-                    sql.append(" OR sm.msg_data LIKE ?");
-                    params.add("%" + jsonKw + "%");
+                    sql.append(" OR sm.msg_data LIKE ? ESCAPE '!'");
+                    params.add("%" + escapeLike(jsonKw) + "%");
                 }
                 sql.append(") ");
             }
@@ -1061,6 +1061,10 @@ public class DebugApiController {
     }
 
     /** JSON 字符串转义形态（仅用于 SQL 粗筛，精确判定在 Java 侧） */
+    static String escapeLike(String raw) {
+        return raw.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+    }
+
     private static String jsonEscaped(String s) {
         return s.replace("\\", "\\\\").replace("\"", "\\\"");
     }

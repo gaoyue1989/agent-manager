@@ -194,12 +194,12 @@ func Deployment(p ObjectParams) *appsv1.Deployment {
 		if strings.TrimSpace(p.Env["OAF_PACKAGE_VERSION"]) == "" && p.SubPath != "" {
 			fixedEnv = append(fixedEnv, corev1.EnvVar{Name: "OAF_PACKAGE_VERSION", Value: p.SubPath})
 		}
-		if strings.TrimSpace(p.Env["SKILL_STORAGE_S3_PREFIX"]) == "" {
+		if strings.Trim(strings.TrimSpace(p.Env["SKILL_STORAGE_S3_PREFIX"]), "/") == "" {
 			fixedEnv = append(fixedEnv, corev1.EnvVar{Name: "SKILL_STORAGE_S3_PREFIX", Value: "oaf-skills/" + p.K8sName})
 		}
 	}
 	if s3Files {
-		if strings.TrimSpace(p.Env["FILE_STORAGE_S3_PREFIX"]) == "" {
+		if strings.Trim(strings.TrimSpace(p.Env["FILE_STORAGE_S3_PREFIX"]), "/") == "" {
 			fixedEnv = append(fixedEnv, corev1.EnvVar{Name: "FILE_STORAGE_S3_PREFIX", Value: "oaf-files/" + p.K8sName})
 		}
 	}

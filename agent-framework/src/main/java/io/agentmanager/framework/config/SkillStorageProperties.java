@@ -51,7 +51,7 @@ public record SkillStorageProperties(
         if (raw == null || raw.isBlank()) {
             return "";
         }
-        String trimmed = raw.trim().replace('\\', '/');
+        String trimmed = raw.trim().replace('\\', '/').replaceAll("/+", "/");
         while (trimmed.startsWith("/")) {
             trimmed = trimmed.substring(1);
         }

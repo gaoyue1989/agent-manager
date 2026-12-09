@@ -349,7 +349,7 @@ public class SessionCleanupService {
     }
 
     private int cleanupExpiredSessionFiles(Instant cutoff) {
-        String selectSql = "SELECT id, storage_key FROM " + tableNames().fileAsset()
+        String selectSql = "SELECT id, origin, storage_key FROM " + tableNames().fileAsset()
             + " WHERE origin IN ('generated', 'external') AND created_at < ? LIMIT " + DELETE_BATCH_SIZE;
         String deleteSql = "DELETE FROM " + tableNames().fileAsset() + " WHERE id = ?";
         java.sql.Timestamp ts = java.sql.Timestamp.from(cutoff);
@@ -362,7 +362,7 @@ public class SessionCleanupService {
                     ps.setTimestamp(1, ts);
                     try (var rs = ps.executeQuery()) {
                         while (rs.next()) {
-                            rows.add(new String[] { rs.getString("id"), rs.getString("storage_key") });
+                            rows.add(new String[] { rs.getString("id"), rs.getString("origin"), rs.getString("storage_key") });
                         }
                     }
                 }
@@ -375,11 +375,11 @@ public class SessionCleanupService {
                         ps.setString(1, row[0]);
                         total += ps.executeUpdate();
                     }
-                    if (row[1] != null && !row[1].isBlank()) {
+                    if (!"external".equalsIgnoreCase(row[1]) && row[2] != null && !row[2].isBlank()) {
                         try {
-                            fileStorage.delete(row[1]);
+                            fileStorage.delete(row[2]);
                         } catch (Exception e) {
-                            log.warn("cleanup: session file storage object delete failed ({}): {}", row[1], e.getMessage());
+                            log.warn("cleanup: session file storage object delete failed ({}): {}", row[2], e.getMessage());
                         }
                     }
                 }

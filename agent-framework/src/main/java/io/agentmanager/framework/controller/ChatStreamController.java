@@ -144,6 +144,13 @@ public class ChatStreamController {
     @Autowired(required = false)
     private io.agentmanager.framework.config.StageProgressConfig stageProgressConfig;
 
+    @org.springframework.beans.factory.annotation.Value("${agent.turn.system-prompt-enabled:${AGENT_TURN_SYSTEM_PROMPT_ENABLED:false}}")
+    private boolean turnSystemPromptEnabled = false;
+
+    void setTurnSystemPromptEnabled(boolean turnSystemPromptEnabled) {
+        this.turnSystemPromptEnabled = turnSystemPromptEnabled;
+    }
+
     /**
      * 排队 turn 意图存储（字段注入，同 sessionMessageStore：避免改动全部构造调用点）。
      * 排队期间把本轮 turn id 提前暴露给 /status，使「排队中刷新」仍能续传。
@@ -364,11 +371,20 @@ public class ChatStreamController {
         if ((message == null || message.isBlank()) && (body.fileIds() == null || body.fileIds().isEmpty())) {
             return Flux.just(errorSSE(sessionId, "message or fileIds is required"));
         }
-        if (body.systemPrompt() != null
-                && body.systemPrompt().length() > io.agentmanager.framework.service.TurnSystemPromptMiddleware.MAX_SYSTEM_PROMPT_LENGTH) {
-            return Flux.just(errorSSE(sessionId,
-                "system_prompt_too_long: systemPrompt exceeds max length "
-                    + io.agentmanager.framework.service.TurnSystemPromptMiddleware.MAX_SYSTEM_PROMPT_LENGTH));
+        final String effectiveSystemPrompt;
+        if (body.systemPrompt() != null && !body.systemPrompt().isBlank()) {
+            if (!turnSystemPromptEnabled) {
+                log.warn("[chat] ignoring body.systemPrompt because AGENT_TURN_SYSTEM_PROMPT_ENABLED=false (sid={})", sessionId);
+                effectiveSystemPrompt = null;
+            } else if (body.systemPrompt().length() > io.agentmanager.framework.service.TurnSystemPromptMiddleware.MAX_SYSTEM_PROMPT_LENGTH) {
+                return Flux.just(errorSSE(sessionId,
+                    "system_prompt_too_long: systemPrompt exceeds max length "
+                        + io.agentmanager.framework.service.TurnSystemPromptMiddleware.MAX_SYSTEM_PROMPT_LENGTH));
+            } else {
+                effectiveSystemPrompt = body.systemPrompt();
+            }
+        } else {
+            effectiveSystemPrompt = null;
         }
 
         // 网关 Header 优先 > 请求体 userId > 默认 debug-user
@@ -733,9 +749,9 @@ public class ChatStreamController {
                     msgMeta.put(io.agentmanager.framework.service.ToolFilterMiddleware.METADATA_TOOLS_KEY,
                         body.tools());
                 }
-                if (presetTurn == null && body.systemPrompt() != null && !body.systemPrompt().isBlank()) {
+                if (presetTurn == null && effectiveSystemPrompt != null) {
                     msgMeta.put(io.agentmanager.framework.service.TurnSystemPromptMiddleware.METADATA_SYSTEM_PROMPT_KEY,
-                        body.systemPrompt());
+                        effectiveSystemPrompt);
                 }
                 // 只写过滤后的可注入列表（issue #411）：assignWorkspacePaths 拒绝的他人/
                 // 异 session fileId 若进 metadata，history 回放会把他人附件卡片挂到本消息上；
@@ -823,7 +839,7 @@ public class ChatStreamController {
                         event -> handleEventAndEmit(event, finalSessionId, replyId, lease,
                             finalUserId, sink, turnEnded, turnStartedAt, sandboxRebuildNotified,
                             turnBucketKeys, emittedFileIds, toolSummary, forwardedPrefix, body.skills(),
-                            body.systemPrompt(), usage, directReturnSignal, directReturnJoiner, stageProgress),
+                            effectiveSystemPrompt, usage, directReturnSignal, directReturnJoiner, stageProgress),
                         e -> {
                             log.warn("session chat stream error (sid={}): {}", finalSessionId, e.getMessage());
                             cancelHeartbeat(heartbeat);

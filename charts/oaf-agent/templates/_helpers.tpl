@@ -92,16 +92,24 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if not $pkgVer -}}
 {{- fail "skillsStorage.type=s3 时 env.OAF_PACKAGE_VERSION 必填" -}}
 {{- end -}}
-{{- $s3Prefix := include "oaf-agent.envValue" (dict "key" "SKILL_STORAGE_S3_PREFIX" "env" .Values.env "secretEnv" .Values.secretEnv) | trim -}}
+{{- $s3PrefixRaw := include "oaf-agent.envValue" (dict "key" "SKILL_STORAGE_S3_PREFIX" "env" .Values.env "secretEnv" .Values.secretEnv) | trim -}}
+{{- $s3Prefix := $s3PrefixRaw | trimAll "/" -}}
 {{- if not $s3Prefix -}}
 {{- fail "skillsStorage.type=s3 时 env.SKILL_STORAGE_S3_PREFIX 必填" -}}
+{{- end -}}
+{{- if or (contains "//" $s3Prefix) (regexMatch "(^|/)\\.\\.?(/|$)" $s3Prefix) -}}
+{{- fail (printf "env.SKILL_STORAGE_S3_PREFIX=%s 非法：禁止包含连续斜杠 '//' 或 '.' / '..' 路径段" $s3PrefixRaw) -}}
 {{- end -}}
 {{- end -}}
 {{- $envFileType := include "oaf-agent.envValue" (dict "key" "FILE_STORAGE_TYPE" "env" .Values.env "secretEnv" .Values.secretEnv) | trim | lower -}}
 {{- if eq $envFileType "s3" -}}
-{{- $fileS3Prefix := include "oaf-agent.envValue" (dict "key" "FILE_STORAGE_S3_PREFIX" "env" .Values.env "secretEnv" .Values.secretEnv) | trim | trimAll "/" -}}
+{{- $fileS3PrefixRaw := include "oaf-agent.envValue" (dict "key" "FILE_STORAGE_S3_PREFIX" "env" .Values.env "secretEnv" .Values.secretEnv) | trim -}}
+{{- $fileS3Prefix := $fileS3PrefixRaw | trimAll "/" -}}
 {{- if not $fileS3Prefix -}}
 {{- fail "env.FILE_STORAGE_TYPE=s3 时 env.FILE_STORAGE_S3_PREFIX 必填" -}}
+{{- end -}}
+{{- if or (contains "//" $fileS3Prefix) (regexMatch "(^|/)\\.\\.?(/|$)" $fileS3Prefix) -}}
+{{- fail (printf "env.FILE_STORAGE_S3_PREFIX=%s 非法：禁止包含连续斜杠 '//' 或 '.' / '..' 路径段" $fileS3PrefixRaw) -}}
 {{- end -}}
 {{- if eq $skillsType "s3" -}}
 {{- $fileBucket := include "oaf-agent.envValue" (dict "key" "FILE_STORAGE_S3_BUCKET" "env" .Values.env "secretEnv" .Values.secretEnv) | trim | default "agent-files" -}}

@@ -137,16 +137,18 @@ func (s *SandboxPoolSkillsync) envEntries(effectiveMode string) ([]SandboxPoolEx
 		return nil, fmt.Errorf("%w: skillsync.mode 非法值 %q（合法：http / hostpath）", ErrInvalidForm, s.Mode)
 	}
 	if v := strings.TrimSpace(s.HostRoot); v != "" {
-		if !path.IsAbs(v) || strings.Contains(v, "..") {
-			return nil, fmt.Errorf("%w: skillsync.hostRoot 须为绝对路径且不含 ..（got %q）", ErrInvalidForm, v)
+		if err := validateSkillsyncHostRoot(v); err != nil {
+			return nil, err
 		}
 	}
 	if effectiveMode == skillsyncModeHostPath {
 		if strings.TrimSpace(s.BaseURL) != "" || strings.TrimSpace(s.Interval) != "" {
 			return nil, fmt.Errorf("%w: hostpath 模式下不可配置 baseUrl 或 interval", ErrInvalidForm)
 		}
-		if v := strings.TrimSpace(s.StoreDir); v != "" && !path.IsAbs(v) {
-			return nil, fmt.Errorf("%w: skillsync.storeDir 须为绝对路径（got %q）", ErrInvalidForm, v)
+		if v := strings.TrimSpace(s.StoreDir); v != "" {
+			if err := validateSkillsyncStoreDir(v); err != nil {
+				return nil, err
+			}
 		}
 		return nil, nil
 	}
@@ -275,8 +277,52 @@ func validateSkillsyncKeyValue(name, raw string) error {
 			return fmt.Errorf("%w: %s 须为正向 Go duration（如 30s/1m，got %q）", ErrInvalidForm, name, v)
 		}
 	case skillsyncEnvStoreDir:
-		if !path.IsAbs(v) {
-			return fmt.Errorf("%w: %s 须为绝对路径（got %q）", ErrInvalidForm, name, v)
+		if err := validateSkillsyncStoreDir(v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var blockedSkillsyncHostRoots = []string{
+	"/etc", "/proc", "/sys", "/dev", "/boot", "/root",
+	"/bin", "/sbin", "/usr", "/lib", "/lib64", "/run",
+	"/var/run", "/var/lib/kubelet",
+}
+
+var reservedSandboxMountPaths = []string{
+	"/var/lib/sandbox", "/opt/opensandbox", "/workspace/logs", "/workspace",
+}
+
+func validateSkillsyncHostRoot(raw string) error {
+	v := strings.TrimSpace(raw)
+	if !path.IsAbs(v) || strings.Contains(v, "..") {
+		return fmt.Errorf("%w: skillsync.hostRoot 须为绝对路径且不含 ..（got %q）", ErrInvalidForm, v)
+	}
+	cleaned := path.Clean(v)
+	if cleaned == "/" {
+		return fmt.Errorf("%w: skillsync.hostRoot 不可为根目录 /", ErrInvalidForm)
+	}
+	for _, blocked := range blockedSkillsyncHostRoots {
+		if cleaned == blocked || strings.HasPrefix(cleaned, blocked+"/") {
+			return fmt.Errorf("%w: skillsync.hostRoot 不可位于系统敏感目录 %s（got %q）", ErrInvalidForm, blocked, v)
+		}
+	}
+	return nil
+}
+
+func validateSkillsyncStoreDir(raw string) error {
+	v := strings.TrimSpace(raw)
+	if !path.IsAbs(v) || strings.Contains(v, "..") {
+		return fmt.Errorf("%w: skillsync.storeDir 须为绝对路径且不含 ..（got %q）", ErrInvalidForm, v)
+	}
+	cleaned := path.Clean(v)
+	if cleaned == "/" {
+		return fmt.Errorf("%w: skillsync.storeDir 不可为根目录 /", ErrInvalidForm)
+	}
+	for _, reserved := range reservedSandboxMountPaths {
+		if cleaned == reserved || strings.HasPrefix(cleaned, reserved+"/") || strings.HasPrefix(reserved, cleaned+"/") {
+			return fmt.Errorf("%w: skillsync.storeDir 与内置挂载点 %s 冲突（got %q）", ErrInvalidForm, reserved, v)
 		}
 	}
 	return nil
@@ -610,7 +656,7 @@ func (c *Core) createSandboxPoolLocked(in CreateSandboxPoolInput, actor uint) (j
 // 返回生效模板（镜像为实际值、skillsync 归一化后的显式覆盖项）与合并后的 manual env。
 func (c *Core) resolveSandboxPoolTemplate(t SandboxPoolTemplate) (SandboxPoolTemplate, []SandboxPoolExtraEnv, error) {
 	skillsync := normalizeSkillsync(t.Skillsync)
-	effectiveMode, _ := c.effectiveSkillsyncMode(skillsync)
+	effectiveMode, effectiveHostRoot := c.effectiveSkillsyncMode(skillsync)
 	skillsyncEnv, err := skillsync.envEntries(effectiveMode)
 	if err != nil {
 		return SandboxPoolTemplate{}, nil, err
@@ -642,10 +688,22 @@ func (c *Core) resolveSandboxPoolTemplate(t SandboxPoolTemplate) (SandboxPoolTem
 	if execdImage == "" {
 		execdImage = sandboxPresetExecdImage
 	}
+	effectiveSkillsync := skillsync
+	if !t.DisableSyncd {
+		var cp SandboxPoolSkillsync
+		if skillsync != nil {
+			cp = *skillsync
+		}
+		cp.Mode = effectiveMode
+		if effectiveMode == skillsyncModeHostPath {
+			cp.HostRoot = effectiveHostRoot
+		}
+		effectiveSkillsync = normalizeSkillsync(&cp)
+	}
 	resolved := SandboxPoolTemplate{
 		Image: image, TaskExecutorImage: taskExecutorImage, ExecdImage: execdImage,
 		ExtraEnv:  append([]SandboxPoolExtraEnv{}, t.ExtraEnv...),
-		Skillsync: skillsync, DisableSyncd: t.DisableSyncd,
+		Skillsync: effectiveSkillsync, DisableSyncd: t.DisableSyncd,
 	}
 	return resolved, manualEnv, nil
 }
@@ -675,8 +733,8 @@ func (c *Core) effectiveSkillsyncMode(s *SandboxPoolSkillsync) (string, string) 
 		if m := strings.ToLower(strings.TrimSpace(defaults["SKILLSYNC_MODE"])); m == skillsyncModeHostPath || m == skillsyncModeHTTP {
 			mode = m
 		}
-		if r := strings.TrimSpace(defaults["SKILLSYNC_HOST_ROOT"]); r != "" && path.IsAbs(r) && !strings.Contains(r, "..") {
-			hostRoot = r
+		if r := strings.TrimSpace(defaults["SKILLSYNC_HOST_ROOT"]); r != "" && validateSkillsyncHostRoot(r) == nil {
+			hostRoot = path.Clean(r)
 		}
 	}
 	if s != nil {
@@ -759,15 +817,29 @@ func sandboxPoolConfigTemplate(e store.SandboxPoolConfigEntity) SandboxPoolTempl
 
 // sandboxPoolTemplatesEqual 模板比较（extraEnv 按名字集合等价；镜像/技能同步/开关逐字段）。
 // 用于判定编辑是否需要删除重建。
+func normalizeSkillsyncForEqual(s *SandboxPoolSkillsync, disableSyncd bool) SandboxPoolSkillsync {
+	if disableSyncd {
+		return SandboxPoolSkillsync{}
+	}
+	var out SandboxPoolSkillsync
+	if s != nil {
+		out = *s
+	}
+	if out.Mode == "" {
+		out.Mode = skillsyncModeHTTP
+	}
+	if out.Mode == skillsyncModeHostPath && out.HostRoot == "" {
+		out.HostRoot = skillsyncDefaultHostRoot
+	}
+	return out
+}
+
 func sandboxPoolTemplatesEqual(a, b SandboxPoolTemplate) bool {
 	if a.Image != b.Image || a.TaskExecutorImage != b.TaskExecutorImage || a.ExecdImage != b.ExecdImage ||
 		a.DisableSyncd != b.DisableSyncd {
 		return false
 	}
-	if (a.Skillsync == nil) != (b.Skillsync == nil) {
-		return false
-	}
-	if a.Skillsync != nil && *a.Skillsync != *b.Skillsync {
+	if normalizeSkillsyncForEqual(a.Skillsync, a.DisableSyncd) != normalizeSkillsyncForEqual(b.Skillsync, b.DisableSyncd) {
 		return false
 	}
 	if len(a.ExtraEnv) != len(b.ExtraEnv) {

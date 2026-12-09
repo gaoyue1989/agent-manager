@@ -526,7 +526,7 @@ public class AgentRuntimeService {
             m.put("tool_calls", calls);
             putIfNotNull(m, "reply_id", e.getReplyId());    // ✅ javap 确认：getReplyId() 返回 String
             // 缓存 ToolUseBlock 供确认端点回填 ConfirmResult（6.3.1；不 complete，agent 暂停等待恢复）
-            putConfirmContext(fullThreadId, e, null, null, turnSkills);
+            putConfirmContext(fullThreadId, e, null, null, turnSkills, turnSystemPrompt);
             sink.next(m);
         }
 

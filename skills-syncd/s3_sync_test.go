@@ -244,3 +244,147 @@ func TestS3DaemonRejectsCorruptedSHA256WithoutSwitchingCurrent(t *testing.T) {
 		t.Fatal("CURRENT must not be created when bundle sha256 fails verification")
 	}
 }
+
+func (m *mockS3Server) delete(key string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.objects, key)
+}
+
+func TestS3DaemonVersionMonotonicityAndRecoverMissingCurrent(t *testing.T) {
+	mock := newMockS3Server()
+	srv := httptest.NewServer(mock.handler())
+	defer srv.Close()
+
+	bundleA, shaA := makeSkillBundle(t, map[string]string{"SKILL.md": "v1"})
+	bundleB, shaB := makeSkillBundle(t, map[string]string{"SKILL.md": "v2"})
+	mock.put("oaf-skills/svc-m/_bundles/"+shaA+".tar.gz", bundleA)
+	mock.put("oaf-skills/svc-m/_bundles/"+shaB+".tar.gz", bundleB)
+
+	m1, _ := json.Marshal(skillManifest{
+		SchemaVersion: 1,
+		ServiceName:   "svc-m",
+		Version:       1,
+		Skills:        []manifestSkill{{Name: "a", Dir: "a", Sha256: shaA, Size: int64(len(bundleA))}},
+	})
+	m2, _ := json.Marshal(skillManifest{
+		SchemaVersion: 1,
+		ServiceName:   "svc-m",
+		Version:       2,
+		Skills:        []manifestSkill{{Name: "b", Dir: "b", Sha256: shaB, Size: int64(len(bundleB))}},
+	})
+	mock.put("oaf-skills/svc-m/_manifest.json", m1)
+
+	hostRoot := t.TempDir()
+	cfg := s3Config{
+		endpoint:       srv.URL,
+		bucket:         "agent-files",
+		region:         "us-east-1",
+		prefix:         "oaf-skills/",
+		hostRoot:       hostRoot,
+		timeout:        defaultTimeout,
+		maxBundleBytes: defaultMaxBundleBytes,
+		gcKeepVersions: 2,
+	}
+	d := newS3Daemon(cfg, log.New(io.Discard, "", 0))
+
+	if err := d.syncOnce(context.Background()); err != nil {
+		t.Fatalf("syncOnce v1 failed: %v", err)
+	}
+	v1Info, err := os.Stat(filepath.Join(hostRoot, "svc-m", "v-1"))
+	if err != nil {
+		t.Fatalf("stat v-1: %v", err)
+	}
+
+	mock.put("oaf-skills/svc-m/_manifest.json", m2)
+	if err := d.syncOnce(context.Background()); err != nil {
+		t.Fatalf("syncOnce v2 failed: %v", err)
+	}
+
+	mock.put("oaf-skills/svc-m/_manifest.json", m1)
+	if err := d.syncOnce(context.Background()); err != nil {
+		t.Fatalf("syncOnce regressed v1 failed: %v", err)
+	}
+	target, err := os.Readlink(filepath.Join(hostRoot, "svc-m", "CURRENT"))
+	if err != nil || !strings.HasPrefix(target, "v-2") {
+		t.Fatalf("expected CURRENT to stay on v-2 after regressed manifest, got %q err=%v", target, err)
+	}
+	v1InfoAfter, err := os.Stat(filepath.Join(hostRoot, "svc-m", "v-1"))
+	if err != nil || !os.SameFile(v1Info, v1InfoAfter) {
+		t.Fatalf("expected retained v-1 directory to remain untouched in-place")
+	}
+
+	mock.put("oaf-skills/svc-m/_manifest.json", m2)
+	if err := os.RemoveAll(filepath.Join(hostRoot, "svc-m")); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.syncOnce(context.Background()); err != nil {
+		t.Fatalf("syncOnce recovery failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(hostRoot, "svc-m", "CURRENT", "b", "SKILL.md"))
+	if err != nil || string(got) != "v2" {
+		t.Fatalf("expected CURRENT to recover after deletion, got %q err=%v", string(got), err)
+	}
+}
+
+func TestS3DaemonRemovedServiceCleanupMultiSegmentAndDecompressLimit(t *testing.T) {
+	mock := newMockS3Server()
+	srv := httptest.NewServer(mock.handler())
+	defer srv.Close()
+
+	bundleA, shaA := makeSkillBundle(t, map[string]string{"SKILL.md": "nested skill"})
+	mock.put("oaf-skills/ws1/demo/_bundles/"+shaA+".tar.gz", bundleA)
+	m1, _ := json.Marshal(skillManifest{
+		SchemaVersion: 1,
+		ServiceName:   "ws1/demo",
+		Version:       1,
+		Skills:        []manifestSkill{{Name: "a", Dir: "a", Sha256: shaA, Size: int64(len(bundleA))}},
+	})
+	mock.put("oaf-skills/ws1/demo/_manifest.json", m1)
+
+	hostRoot := t.TempDir()
+	cfg := s3Config{
+		endpoint:       srv.URL,
+		bucket:         "agent-files",
+		region:         "us-east-1",
+		prefix:         "oaf-skills/",
+		hostRoot:       hostRoot,
+		timeout:        defaultTimeout,
+		maxBundleBytes: 1024,
+		gcKeepVersions: 2,
+	}
+	d := newS3Daemon(cfg, log.New(io.Discard, "", 0))
+
+	if err := d.syncOnce(context.Background()); err != nil {
+		t.Fatalf("syncOnce multi-segment failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(hostRoot, "ws1", "demo", "CURRENT", "a", "SKILL.md"))
+	if err != nil || string(got) != "nested skill" {
+		t.Fatalf("expected multi-segment service synced, got %q err=%v", string(got), err)
+	}
+
+	mock.delete("oaf-skills/ws1/demo/_manifest.json")
+	if err := d.syncOnce(context.Background()); err != nil {
+		t.Fatalf("syncOnce after delete failed: %v", err)
+	}
+	if _, ok := d.etags["ws1/demo"]; ok {
+		t.Fatalf("expected etag evicted for removed service")
+	}
+	if _, err := os.Stat(filepath.Join(hostRoot, "ws1", "demo")); !os.IsNotExist(err) {
+		t.Fatalf("expected removed service dir cleaned up")
+	}
+
+	bomb, bombSha := makeSkillBundle(t, map[string]string{"SKILL.md": strings.Repeat("A", 200*1024)})
+	mock.put("oaf-skills/bomb-svc/_bundles/"+bombSha+".tar.gz", bomb)
+	mBomb, _ := json.Marshal(skillManifest{
+		SchemaVersion: 1,
+		ServiceName:   "bomb-svc",
+		Version:       1,
+		Skills:        []manifestSkill{{Name: "b", Dir: "b", Sha256: bombSha, Size: int64(len(bomb))}},
+	})
+	mock.put("oaf-skills/bomb-svc/_manifest.json", mBomb)
+
+	if err := d.syncOnce(context.Background()); err == nil {
+		t.Fatal("expected decompression limit error")
+	}
+}

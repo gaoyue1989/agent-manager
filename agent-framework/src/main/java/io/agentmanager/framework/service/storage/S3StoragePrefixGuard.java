@@ -40,6 +40,8 @@ public class S3StoragePrefixGuard {
         }
         String filePrefix = file.normalizedStorageS3Prefix();
         String skillPrefix = skill.normalizedPrefix();
+        validatePrefixSegments("FILE_STORAGE_S3_PREFIX", filePrefix);
+        validatePrefixSegments("SKILL_STORAGE_S3_PREFIX", skillPrefix);
         if (filePrefix.isEmpty()) {
             if (skillPrefix.isEmpty()
                 || prefixesOverlap("upload", skillPrefix)
@@ -56,6 +58,18 @@ public class S3StoragePrefixGuard {
                 "S3 file and skill storage share bucket '" + fileBucket
                     + "' with overlapping prefixes: FILE_STORAGE_S3_PREFIX='" + filePrefix
                     + "' and SKILL_STORAGE_S3_PREFIX='" + skillPrefix + "'");
+        }
+    }
+
+    private static void validatePrefixSegments(String envName, String prefix) {
+        if (prefix == null || prefix.isEmpty()) {
+            return;
+        }
+        for (String seg : prefix.split("/")) {
+            if (".".equals(seg) || "..".equals(seg)) {
+                throw new IllegalStateException(
+                    envName + " contains invalid path segment '" + seg + "': '" + prefix + "'");
+            }
         }
     }
 

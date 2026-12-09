@@ -224,3 +224,62 @@ func TestSandboxProxyPoolPlatformDefaultHostPathValidation(t *testing.T) {
 		t.Fatalf("expected custom storeDir mount /custom-skills RO, got %+v", main.VolumeMounts)
 	}
 }
+
+func TestSandboxProxyPoolHostRootAndStoreDirSecurityValidation(t *testing.T) {
+	core, _, _, done := newProxyCore(t, nil)
+	defer done()
+	seedWsService(t, core, 1, "oaf-demo")
+	capSpec := SandboxCapacitySpec{BufferMin: 1, BufferMax: 2, PoolMin: 1, PoolMax: 3}
+
+	bad := []CreateSandboxPoolInput{
+		{Name: "oaf-demo-pool", CapacitySpec: capSpec, Skillsync: &SandboxPoolSkillsync{Mode: "hostpath", HostRoot: "/"}},
+		{Name: "oaf-demo-pool", CapacitySpec: capSpec, Skillsync: &SandboxPoolSkillsync{Mode: "hostpath", HostRoot: "/etc"}},
+		{Name: "oaf-demo-pool", CapacitySpec: capSpec, Skillsync: &SandboxPoolSkillsync{Mode: "hostpath", HostRoot: "/var/run/skills"}},
+		{Name: "oaf-demo-pool", CapacitySpec: capSpec, Skillsync: &SandboxPoolSkillsync{Mode: "hostpath", StoreDir: "/opt/opensandbox"}},
+		{Name: "oaf-demo-pool", CapacitySpec: capSpec, Skillsync: &SandboxPoolSkillsync{Mode: "hostpath", StoreDir: "/var/lib/sandbox/x"}},
+		{Name: "oaf-demo-pool", CapacitySpec: capSpec, Skillsync: &SandboxPoolSkillsync{Mode: "hostpath", StoreDir: "/skills/../etc"}},
+	}
+	for i, tc := range bad {
+		if _, err := core.AdminCreateSandboxPool(tc, 0); !errors.Is(err, ErrInvalidForm) {
+			t.Fatalf("case %d: err = %v, want ErrInvalidForm", i, err)
+		}
+	}
+}
+
+func TestSandboxProxyPoolRecreatesWhenPlatformSkillsyncModeChanges(t *testing.T) {
+	core, _, h, done := newProxyCore(t, nil)
+	defer done()
+	seedWsService(t, core, 1, "oaf-demo")
+	var deletes, creates, puts int
+	h.srv.Config.Handler = h.handle(func(w http.ResponseWriter, r *http.Request, got recReq) {
+		switch r.Method {
+		case http.MethodPost:
+			creates++
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"oaf-demo-pool"}`))
+		case http.MethodDelete:
+			deletes++
+			w.WriteHeader(http.StatusNoContent)
+		case http.MethodPut:
+			puts++
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"name":"oaf-demo-pool"}`))
+		}
+	})
+	capSpec := SandboxCapacitySpec{BufferMin: 1, BufferMax: 2, PoolMin: 1, PoolMax: 3}
+	if _, err := core.AdminCreateSandboxPool(CreateSandboxPoolInput{Name: "oaf-demo-pool", CapacitySpec: capSpec}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.DB.Save(&store.PlatformConfigEntity{EnvKey: "SKILLSYNC_MODE", Value: "hostpath"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.AdminUpdateSandboxPool("oaf-demo-pool", UpdateSandboxPoolInput{
+		CapacitySpec: capSpec,
+		Template:     &SandboxPoolTemplate{},
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if deletes != 1 || creates != 2 || puts != 0 {
+		t.Fatalf("deletes=%d creates=%d puts=%d, want 1/2/0", deletes, creates, puts)
+	}
+}

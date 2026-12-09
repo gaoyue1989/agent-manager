@@ -115,7 +115,8 @@ class SessionCleanupServiceRetentionTest {
         when(fileSelectPs.executeQuery()).thenReturn(fileRs);
         when(fileRs.next()).thenReturn(true, true, false);
         when(fileRs.getString("id")).thenReturn("f-gen-1", "f-ext-2");
-        when(fileRs.getString("storage_key")).thenReturn("outputs/gen-1.pdf", "");
+        when(fileRs.getString("origin")).thenReturn("generated", "external");
+        when(fileRs.getString("storage_key")).thenReturn("outputs/gen-1.pdf", "owner|https://example.com/report.pdf");
         when(fileDeletePs.executeUpdate()).thenReturn(1);
 
         SessionUserStore sessionUserStore = mock(SessionUserStore.class);
@@ -136,7 +137,7 @@ class SessionCleanupServiceRetentionTest {
         assertTrue(executedSqls.stream().anyMatch(
             sql -> sql.equals("DELETE FROM ui_context WHERE updated_at < ? LIMIT 1000")));
         assertTrue(executedSqls.stream().anyMatch(
-            sql -> sql.equals("SELECT id, storage_key FROM file_asset WHERE origin IN ('generated', 'external') AND created_at < ? LIMIT 1000")));
+            sql -> sql.equals("SELECT id, origin, storage_key FROM file_asset WHERE origin IN ('generated', 'external') AND created_at < ? LIMIT 1000")));
 
         verify(statePs, times(2)).executeUpdate();
         ArgumentCaptor<Timestamp> stateTs = ArgumentCaptor.forClass(Timestamp.class);
