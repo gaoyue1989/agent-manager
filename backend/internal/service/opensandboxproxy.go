@@ -74,8 +74,13 @@ const (
 const (
 	skillsyncEnvBaseURL  = "SKILLSYNC_BASE_URL"
 	skillsyncEnvInterval = "SKILLSYNC_INTERVAL"
-	skillsyncEnvStoreDir = "SKILLSYNC_STORE_DIR"
-	skillsyncInterval    = "1m"
+	skillsyncEnvStoreDir     = "SKILLSYNC_STORE_DIR"
+	skillsyncInterval        = "1m"
+	skillsyncModeHTTP        = "http"
+	skillsyncModeHostPath    = "hostpath"
+	skillsyncDefaultHostRoot = "/var/lib/agent-skills"
+	skillsyncDefaultStoreDir = "/skills-store"
+	skillsyncVolumeName      = "skills-store"
 )
 
 // sandboxPoolExtraEnvKeyRe extraEnv 键白名单：仅 SKILLSYNC_ 前缀（§5.2 受控参数化，
@@ -116,15 +121,33 @@ type SandboxPoolExtraEnv struct {
 // SandboxPoolSkillsync 建池技能同步三键（skills-syncd §5.2 受控参数化）：空值 = 沿用缺省
 // （baseUrl 按池名派生、interval=1m、storeDir 不注入即守护缺省 /skills-store）。
 type SandboxPoolSkillsync struct {
+	Mode     string `json:"mode,omitempty"`
+	HostRoot string `json:"hostRoot,omitempty"`
 	BaseURL  string `json:"baseUrl,omitempty"`
 	Interval string `json:"interval,omitempty"`
 	StoreDir string `json:"storeDir,omitempty"`
 }
 
-// envEntries 校验并转换为 extraEnv 条目（空值不注入）。入口校验防守护侧解析失败：
-// 非法 interval 会让 skills-syncd 启动即退出、launcher watchdog 30s 反复拉起。
 func (s *SandboxPoolSkillsync) envEntries() ([]SandboxPoolExtraEnv, error) {
 	if s == nil {
+		return nil, nil
+	}
+	mode := strings.ToLower(strings.TrimSpace(s.Mode))
+	if mode != "" && mode != skillsyncModeHTTP && mode != skillsyncModeHostPath {
+		return nil, fmt.Errorf("%w: skillsync.mode 非法值 %q（合法：http / hostpath）", ErrInvalidForm, s.Mode)
+	}
+	if v := strings.TrimSpace(s.HostRoot); v != "" {
+		if !path.IsAbs(v) || strings.Contains(v, "..") {
+			return nil, fmt.Errorf("%w: skillsync.hostRoot 须为绝对路径且不含 ..（got %q）", ErrInvalidForm, v)
+		}
+	}
+	if mode == skillsyncModeHostPath {
+		if strings.TrimSpace(s.BaseURL) != "" || strings.TrimSpace(s.Interval) != "" {
+			return nil, fmt.Errorf("%w: hostpath 模式下不可配置 baseUrl 或 interval", ErrInvalidForm)
+		}
+		if v := strings.TrimSpace(s.StoreDir); v != "" && !path.IsAbs(v) {
+			return nil, fmt.Errorf("%w: skillsync.storeDir 须为绝对路径（got %q）", ErrInvalidForm, v)
+		}
 		return nil, nil
 	}
 	out := make([]SandboxPoolExtraEnv, 0, 3)
@@ -527,9 +550,22 @@ func (c *Core) createSandboxPoolLocked(in CreateSandboxPoolInput, actor uint) (j
 	if err != nil {
 		return nil, err
 	}
+	var hostMount *sandboxSkillsHostMount
 	extraEnv, wrapper := manualEnv, false
 	if !resolved.DisableSyncd {
-		extraEnv, wrapper = withSkillsyncDefaults(k8sName, c.Cfg.Namespace, manualEnv), true
+		mode, hostRoot := c.effectiveSkillsyncMode(resolved.Skillsync)
+		if mode == skillsyncModeHostPath {
+			mountPath := skillsyncDefaultStoreDir
+			if resolved.Skillsync != nil && resolved.Skillsync.StoreDir != "" {
+				mountPath = resolved.Skillsync.StoreDir
+			}
+			hostMount = &sandboxSkillsHostMount{
+				hostPath:  path.Join(hostRoot, k8sName),
+				mountPath: mountPath,
+			}
+		} else {
+			extraEnv, wrapper = withSkillsyncDefaults(k8sName, c.Cfg.Namespace, manualEnv), true
+		}
 	}
 	cfg, err := c.sandboxProxyConfig()
 	if err != nil {
@@ -539,7 +575,7 @@ func (c *Core) createSandboxPoolLocked(in CreateSandboxPoolInput, actor uint) (j
 		"name": in.Name,
 		"template": sandboxPresetPodTemplate(sandboxPresetImages{
 			main: resolved.Image, taskExecutor: resolved.TaskExecutorImage, execd: resolved.ExecdImage,
-		}, extraEnv, wrapper),
+		}, extraEnv, wrapper, hostMount),
 		"capacitySpec": in.CapacitySpec,
 	})
 	if err != nil {
@@ -559,6 +595,8 @@ func (c *Core) createSandboxPoolLocked(in CreateSandboxPoolInput, actor uint) (j
 	syncdMode := "default"
 	if resolved.DisableSyncd {
 		syncdMode = "disabled"
+	} else if hostMount != nil {
+		syncdMode = skillsyncModeHostPath
 	}
 	c.recordAudit("sandbox.pool.create", in.Name, actor, map[string]interface{}{
 		"capacitySpec": in.CapacitySpec, "image": resolved.Image,
@@ -580,7 +618,7 @@ func (c *Core) resolveSandboxPoolTemplate(t SandboxPoolTemplate) (SandboxPoolTem
 	if err := validateSandboxExtraEnv(manualEnv); err != nil {
 		return SandboxPoolTemplate{}, nil, err
 	}
-	if t.DisableSyncd && len(manualEnv) > 0 {
+	if t.DisableSyncd && (len(manualEnv) > 0 || skillsync != nil) {
 		return SandboxPoolTemplate{}, nil, fmt.Errorf("%w: disableSyncd 与 extraEnv/skillsync 互斥（显式关闭 = 完全旧行为）", ErrInvalidForm)
 	}
 	image := strings.TrimSpace(t.Image)
@@ -614,12 +652,38 @@ func normalizeSkillsync(s *SandboxPoolSkillsync) *SandboxPoolSkillsync {
 		return nil
 	}
 	out := SandboxPoolSkillsync{
-		BaseURL: strings.TrimSpace(s.BaseURL), Interval: strings.TrimSpace(s.Interval), StoreDir: strings.TrimSpace(s.StoreDir),
+		Mode:     strings.ToLower(strings.TrimSpace(s.Mode)),
+		HostRoot: strings.TrimSpace(s.HostRoot),
+		BaseURL:  strings.TrimSpace(s.BaseURL),
+		Interval: strings.TrimSpace(s.Interval),
+		StoreDir: strings.TrimSpace(s.StoreDir),
 	}
 	if out == (SandboxPoolSkillsync{}) {
 		return nil
 	}
 	return &out
+}
+
+func (c *Core) effectiveSkillsyncMode(s *SandboxPoolSkillsync) (string, string) {
+	mode := skillsyncModeHTTP
+	hostRoot := skillsyncDefaultHostRoot
+	if defaults, err := c.GetPlatformDefaults(); err == nil {
+		if m := strings.ToLower(strings.TrimSpace(defaults["SKILLSYNC_MODE"])); m == skillsyncModeHostPath || m == skillsyncModeHTTP {
+			mode = m
+		}
+		if r := strings.TrimSpace(defaults["SKILLSYNC_HOST_ROOT"]); r != "" && path.IsAbs(r) && !strings.Contains(r, "..") {
+			hostRoot = r
+		}
+	}
+	if s != nil {
+		if s.Mode != "" {
+			mode = s.Mode
+		}
+		if s.HostRoot != "" {
+			hostRoot = s.HostRoot
+		}
+	}
+	return mode, hostRoot
 }
 
 // upsertSandboxPoolConfig 池配置行写入（同名覆盖；池名全局唯一）。
@@ -1109,12 +1173,12 @@ type sandboxPresetImages struct {
 	execd        string
 }
 
-// sandboxPresetPodTemplate 池 Pod 模板预设（官方 sample sandbox_v1alpha1_pool.yaml
-// 逐字段复刻，d18：镜像按 sandboxPresetImages 替换三处，其余字段全量）。extraEnv 追加
-// 主容器 env；commandWrapper 开启时 args 换为 D-1 内联守卫字面（launcher 脚本缺失 →
-// 未加引号的 $W 展开为空 → 原命令原样执行，偏斜退化为无守护运行而非 crashloop）；
-// extraEnv 空 + commandWrapper=false = 模板逐字段与历史形态一致。
-func sandboxPresetPodTemplate(images sandboxPresetImages, extraEnv []SandboxPoolExtraEnv, commandWrapper bool) map[string]interface{} {
+type sandboxSkillsHostMount struct {
+	hostPath  string
+	mountPath string
+}
+
+func sandboxPresetPodTemplate(images sandboxPresetImages, extraEnv []SandboxPoolExtraEnv, commandWrapper bool, hostMount *sandboxSkillsHostMount) map[string]interface{} {
 	taskExecutorCmd := fmt.Sprintf("/opt/opensandbox/task-executor -listen-addr=%s -log-dir=/tmp", sandboxPresetExecdPort)
 	args := taskExecutorCmd
 	if commandWrapper {
@@ -1128,16 +1192,36 @@ func sandboxPresetPodTemplate(images sandboxPresetImages, extraEnv []SandboxPool
 	for _, e := range extraEnv {
 		env = append(env, map[string]interface{}{"name": e.Name, "value": e.Value})
 	}
+	volumes := []map[string]interface{}{
+		{"name": "sandbox-storage", "emptyDir": map[string]interface{}{}},
+		{"name": "opensandbox-bin", "emptyDir": map[string]interface{}{}},
+		{"name": "sandbox-logs", "emptyDir": map[string]interface{}{}},
+	}
+	mainMounts := []map[string]interface{}{
+		{"name": "sandbox-storage", "mountPath": "/var/lib/sandbox"},
+		{"name": "opensandbox-bin", "mountPath": "/opt/opensandbox"},
+		{"name": "sandbox-logs", "mountPath": "/workspace/logs"},
+	}
+	if hostMount != nil {
+		volumes = append(volumes, map[string]interface{}{
+			"name": skillsyncVolumeName,
+			"hostPath": map[string]interface{}{
+				"path": hostMount.hostPath,
+				"type": "DirectoryOrCreate",
+			},
+		})
+		mainMounts = append(mainMounts, map[string]interface{}{
+			"name":      skillsyncVolumeName,
+			"mountPath": hostMount.mountPath,
+			"readOnly":  true,
+		})
+	}
 	return map[string]interface{}{
 		"metadata": map[string]interface{}{
 			"labels": map[string]string{"app.kubernetes.io/name": "opensandbox"},
 		},
 		"spec": map[string]interface{}{
-			"volumes": []map[string]interface{}{
-				{"name": "sandbox-storage", "emptyDir": map[string]interface{}{}},
-				{"name": "opensandbox-bin", "emptyDir": map[string]interface{}{}},
-				{"name": "sandbox-logs", "emptyDir": map[string]interface{}{}},
-			},
+			"volumes": volumes,
 			"initContainers": []map[string]interface{}{
 				{
 					"name":    "task-executor-installer",
@@ -1165,11 +1249,7 @@ func sandboxPresetPodTemplate(images sandboxPresetImages, extraEnv []SandboxPool
 					"command": []string{"/bin/sh", "-c"},
 					"args":    []string{args},
 					"env":     env,
-					"volumeMounts": []map[string]interface{}{
-						{"name": "sandbox-storage", "mountPath": "/var/lib/sandbox"},
-						{"name": "opensandbox-bin", "mountPath": "/opt/opensandbox"},
-						{"name": "sandbox-logs", "mountPath": "/workspace/logs"},
-					},
+					"volumeMounts": mainMounts,
 				},
 			},
 			"tolerations": []map[string]interface{}{{"operator": "Exists"}},

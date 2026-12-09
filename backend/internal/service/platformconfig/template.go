@@ -64,6 +64,8 @@ var template = []Group{
 			{EnvKey: "OPENSANDBOX_SERVER_URL", Label: "Server 地址", Required: true, Placeholder: "host:8090"},
 			{EnvKey: "OPENSANDBOX_API_KEY", Label: "API Key", Sensitive: true},
 			{EnvKey: "SANDBOX_IMAGE", Label: "沙箱镜像", Placeholder: "opensandbox/code-interpreter:v1.1.0"},
+			{EnvKey: "SKILLSYNC_MODE", Label: "技能同步模式", Placeholder: "http / hostpath"},
+			{EnvKey: "SKILLSYNC_HOST_ROOT", Label: "宿主机技能根目录", Placeholder: "/var/lib/agent-skills"},
 			// SANDBOX_TIMEOUT_MINUTES 语义升级（sandbox-pool-opensandbox-design §4.4）：
 			// 「创建时一次性超时」→「生命周期 TTL（随 turn 续期刷新）」，基线默认 60 → 30
 			{EnvKey: "SANDBOX_TIMEOUT_MINUTES", Label: "生命周期 TTL(分钟)", Placeholder: "30"},
