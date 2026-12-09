@@ -120,7 +120,13 @@ public class ConfirmContextStore {
     public void put(String sessionId, List<Map<String, Object>> toolCalls,
                     String replyId, String runtimeSessionId, String runtimeUserId,
                     List<String> skills) {
-        put(LOCAL_KEY, sessionId, toolCalls, replyId, runtimeSessionId, runtimeUserId, null, skills);
+        put(LOCAL_KEY, sessionId, toolCalls, replyId, runtimeSessionId, runtimeUserId, null, skills, null);
+    }
+
+    public void put(String sessionId, List<Map<String, Object>> toolCalls,
+                    String replyId, String runtimeSessionId, String runtimeUserId,
+                    List<String> skills, String systemPrompt) {
+        put(LOCAL_KEY, sessionId, toolCalls, replyId, runtimeSessionId, runtimeUserId, null, skills, systemPrompt);
     }
 
     /** 兼容重载：远程行写入（skills 恒 null——远程确认链路没有本轮技能名单） */
@@ -143,6 +149,13 @@ public class ConfirmContextStore {
     public int put(String confirmKey, String sessionId, List<Map<String, Object>> toolCalls,
                    String replyId, String runtimeSessionId, String runtimeUserId,
                    String remoteTaskJson, List<String> skills) {
+        return put(confirmKey, sessionId, toolCalls, replyId, runtimeSessionId, runtimeUserId,
+            remoteTaskJson, skills, null);
+    }
+
+    public int put(String confirmKey, String sessionId, List<Map<String, Object>> toolCalls,
+                   String replyId, String runtimeSessionId, String runtimeUserId,
+                   String remoteTaskJson, List<String> skills, String systemPrompt) {
         var key = normalizedKey(confirmKey);
         log.debug("[HITL-DB] put: sessionId={}, confirmKey={}, replyId={}, toolCount={}, runtimeSid={}, runtimeUid={}, skills={}",
             sessionId, key, replyId, toolCalls.size(), runtimeSessionId, runtimeUserId, skills);
@@ -150,8 +163,8 @@ public class ConfirmContextStore {
              var stmt = conn.prepareStatement("""
                  INSERT INTO __TBL_confirm_context__
                    (session_id, confirm_key, tool_calls_json, remote_task, reply_id,
-                    runtime_session_id, runtime_user_id, skills_json, created_at, consumed)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(3), 0)
+                    runtime_session_id, runtime_user_id, skills_json, system_prompt, created_at, consumed)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), 0)
                  ON DUPLICATE KEY UPDATE
                    tool_calls_json = VALUES(tool_calls_json),
                    remote_task = VALUES(remote_task),
@@ -159,6 +172,7 @@ public class ConfirmContextStore {
                    runtime_session_id = VALUES(runtime_session_id),
                    runtime_user_id = VALUES(runtime_user_id),
                    skills_json = VALUES(skills_json),
+                   system_prompt = VALUES(system_prompt),
                    created_at = NOW(3),
                    consumed = 0
                  """.replace("__TBL_confirm_context__", tableNames.confirmContext()))) {
@@ -170,6 +184,7 @@ public class ConfirmContextStore {
             stmt.setString(6, runtimeSessionId);
             stmt.setString(7, runtimeUserId);
             stmt.setString(8, skillsJson(skills));
+            stmt.setString(9, systemPrompt);
             return stmt.executeUpdate();
         } catch (Exception e) {
             log.error("ConfirmContextStore: put failed for {}: {}", sessionId, e.getMessage());
@@ -251,7 +266,7 @@ public class ConfirmContextStore {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(
                  "SELECT tool_calls_json, remote_task, reply_id, runtime_session_id, runtime_user_id, "
-                     + "skills_json, created_at FROM " + tableNames.confirmContext() + " "
+                     + "skills_json, system_prompt, created_at FROM " + tableNames.confirmContext() + " "
                      + "WHERE session_id = ? AND confirm_key = ?")) {
             stmt.setString(1, sessionId);
             stmt.setString(2, key);
@@ -265,7 +280,8 @@ public class ConfirmContextStore {
                 createdAt(rs).toInstant(),
                 rs.getString("runtime_session_id"),
                 rs.getString("runtime_user_id"),
-                toSkills(rs.getString("skills_json")));
+                toSkills(rs.getString("skills_json")),
+                rs.getString("system_prompt"));
         } catch (AgentRuntimeService.ConfirmContextNotFoundException e) {
             throw e;
         } catch (Exception e) {
@@ -292,7 +308,7 @@ public class ConfirmContextStore {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
                  SELECT session_id, confirm_key, tool_calls_json, remote_task, reply_id,
-                        runtime_session_id, runtime_user_id, skills_json, created_at
+                        runtime_session_id, runtime_user_id, skills_json, system_prompt, created_at
                  FROM __TBL_confirm_context__
                  WHERE (session_id = ?
                         OR RIGHT(session_id, CHAR_LENGTH(?) + 1) = CONCAT(':', ?)
@@ -354,7 +370,7 @@ public class ConfirmContextStore {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
                  SELECT session_id, confirm_key, tool_calls_json, remote_task, reply_id,
-                        runtime_session_id, runtime_user_id, skills_json, created_at
+                        runtime_session_id, runtime_user_id, skills_json, system_prompt, created_at
                  FROM __TBL_confirm_context__
                  WHERE session_id = ? AND confirm_key = ? AND consumed = 1
                  ORDER BY created_at DESC
@@ -387,7 +403,7 @@ public class ConfirmContextStore {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
                  SELECT session_id, confirm_key, tool_calls_json, remote_task, reply_id,
-                        runtime_session_id, runtime_user_id, skills_json, created_at
+                        runtime_session_id, runtime_user_id, skills_json, system_prompt, created_at
                  FROM __TBL_confirm_context__
                  WHERE (session_id = ?
                         OR RIGHT(session_id, CHAR_LENGTH(?) + 1) = CONCAT(':', ?)
@@ -473,7 +489,7 @@ public class ConfirmContextStore {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
                  SELECT session_id, confirm_key, tool_calls_json, remote_task, reply_id,
-                        runtime_session_id, runtime_user_id, skills_json, created_at
+                        runtime_session_id, runtime_user_id, skills_json, system_prompt, created_at
                  FROM __TBL_confirm_context__
                  WHERE (session_id = ?
                         OR RIGHT(session_id, CHAR_LENGTH(?) + 1) = CONCAT(':', ?)
@@ -508,7 +524,7 @@ public class ConfirmContextStore {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
                  SELECT session_id, confirm_key, tool_calls_json, remote_task, reply_id,
-                        runtime_session_id, runtime_user_id, skills_json, created_at
+                        runtime_session_id, runtime_user_id, skills_json, system_prompt, created_at
                  FROM __TBL_confirm_context__
                  WHERE confirm_key <> 'local'
                    AND consumed = 0
@@ -537,7 +553,8 @@ public class ConfirmContextStore {
             rs.getString("runtime_session_id"),
             rs.getString("runtime_user_id"),
             fromRemoteTaskJson(rs.getString("remote_task")),
-            toSkills(rs.getString("skills_json")));
+            toSkills(rs.getString("skills_json")),
+            rs.getString("system_prompt"));
     }
 
     /** confirm_key 规范化：null/空白回落 'local'（兼容重载语义） */
@@ -681,12 +698,17 @@ public class ConfirmContextStore {
         Instant createdAt,
         String runtimeSessionId,
         String runtimeUserId,
-        List<String> skills
+        List<String> skills,
+        String systemPrompt
     ) {
-        /** 兼容构造（存量调用/测试：无 skills 声明） */
         public StoredRow(List<ToolUseBlock> toolCalls, String replyId, Instant createdAt,
                          String runtimeSessionId, String runtimeUserId) {
-            this(toolCalls, replyId, createdAt, runtimeSessionId, runtimeUserId, null);
+            this(toolCalls, replyId, createdAt, runtimeSessionId, runtimeUserId, null, null);
+        }
+
+        public StoredRow(List<ToolUseBlock> toolCalls, String replyId, Instant createdAt,
+                         String runtimeSessionId, String runtimeUserId, List<String> skills) {
+            this(toolCalls, replyId, createdAt, runtimeSessionId, runtimeUserId, skills, null);
         }
     }
 
@@ -707,21 +729,28 @@ public class ConfirmContextStore {
         String runtimeSessionId,
         String runtimeUserId,
         Map<String, Object> remoteTask,
-        List<String> skills
+        List<String> skills,
+        String systemPrompt
     ) {
-        /** 兼容构造（存量调用/测试：本地行形态） */
         public PendingConfirm(String replyId, List<ToolUseBlock> toolCalls, Instant createdAt,
                               String runtimeSessionId, String runtimeUserId) {
-            this(null, LOCAL_KEY, replyId, toolCalls, createdAt, runtimeSessionId, runtimeUserId, null, null);
+            this(null, LOCAL_KEY, replyId, toolCalls, createdAt, runtimeSessionId, runtimeUserId, null, null, null);
         }
 
-        /** 兼容构造（存量调用/测试：无 skills 声明） */
         public PendingConfirm(String sessionId, String confirmKey, String replyId,
                               List<ToolUseBlock> toolCalls, Instant createdAt,
                               String runtimeSessionId, String runtimeUserId,
                               Map<String, Object> remoteTask) {
             this(sessionId, confirmKey, replyId, toolCalls, createdAt,
-                runtimeSessionId, runtimeUserId, remoteTask, null);
+                runtimeSessionId, runtimeUserId, remoteTask, null, null);
+        }
+
+        public PendingConfirm(String sessionId, String confirmKey, String replyId,
+                              List<ToolUseBlock> toolCalls, Instant createdAt,
+                              String runtimeSessionId, String runtimeUserId,
+                              Map<String, Object> remoteTask, List<String> skills) {
+            this(sessionId, confirmKey, replyId, toolCalls, createdAt,
+                runtimeSessionId, runtimeUserId, remoteTask, skills, null);
         }
 
         /** 是否远程确认行（消费路由判据：行含 remote_task 锚点即远程） */

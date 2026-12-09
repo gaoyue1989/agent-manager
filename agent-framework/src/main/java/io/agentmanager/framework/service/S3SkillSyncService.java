@@ -12,7 +12,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -61,6 +63,7 @@ public class S3SkillSyncService {
     private final AtomicBoolean bootstrapped = new AtomicBoolean(false);
     private final ReentrantLock localSyncLock = new ReentrantLock();
     private volatile ScheduledExecutorService pollExecutor;
+    private volatile java.util.function.Supplier<Set<String>> disabledSkillsSupplier;
 
     @Autowired
     public S3SkillSyncService(
@@ -113,6 +116,10 @@ public class S3SkillSyncService {
         this.bundleServiceProvider = bundleServiceProvider;
     }
 
+    public void setDisabledSkillsSupplier(java.util.function.Supplier<Set<String>> supplier) {
+        this.disabledSkillsSupplier = supplier;
+    }
+
     public void syncOnStartup() {
         if (!bootstrapped.compareAndSet(false, true)) {
             return;
@@ -121,6 +128,7 @@ public class S3SkillSyncService {
             cleanupStaleSyncDirs();
             long rev = seedPackageSkillsIfNewVersion();
             syncFromS3ToLocal(rev, false);
+            publishManifestFailSoft(rev);
             startBackgroundPolling();
             log.info("S3SkillSyncService startup sync complete (syncKey={}, revision={})",
                 storageProps.syncKey(), rev);
@@ -202,6 +210,119 @@ public class S3SkillSyncService {
         return appliedRevision.get();
     }
 
+    public record BatchSkillEntry(String canonicalName, Path extractedSkillRoot, List<String> dirsToReplace) {
+    }
+
+    public long uploadSkillsBatch(List<BatchSkillEntry> entries) throws IOException {
+        if (entries == null || entries.isEmpty()) {
+            return appliedRevision.get();
+        }
+        var affected = new LinkedHashSet<String>();
+        for (var entry : entries) {
+            affected.add(entry.canonicalName());
+            if (entry.dirsToReplace() != null) {
+                affected.addAll(entry.dirsToReplace());
+            }
+        }
+        long newRev = withRowLockAndRollback(affected, state -> {
+            for (var entry : entries) {
+                Set<String> uploaded = s3Store.uploadSkillDir(entry.canonicalName(), entry.extractedSkillRoot());
+                s3Store.deleteStaleSkillFiles(entry.canonicalName(), uploaded);
+                if (entry.dirsToReplace() != null) {
+                    for (String dir : entry.dirsToReplace()) {
+                        if (!entry.canonicalName().equals(dir)) {
+                            s3Store.deleteSkillDir(dir);
+                        }
+                    }
+                }
+                state.deletedSkills.remove(entry.canonicalName());
+                if (entry.dirsToReplace() != null) {
+                    for (String dir : entry.dirsToReplace()) {
+                        state.deletedSkills.remove(dir);
+                    }
+                }
+            }
+            state.skillRevision += 1;
+            return state.skillRevision;
+        });
+        syncPostCommitFailSoft(newRev);
+        publishManifestFailSoft(newRev);
+        return newRev;
+    }
+
+    public long bumpRevisionAndPublishManifest() throws IOException {
+        long newRev = withRowLock(state -> {
+            state.skillRevision += 1;
+            return state.skillRevision;
+        });
+        syncPostCommitFailSoft(newRev);
+        publishManifestFailSoft(newRev);
+        return newRev;
+    }
+
+    public void publishManifest(long revision) throws IOException {
+        if (!Files.isDirectory(skillsDir)) {
+            return;
+        }
+        Set<String> disabled = Set.of();
+        var supplier = this.disabledSkillsSupplier;
+        if (supplier != null) {
+            try {
+                var s = supplier.get();
+                if (s != null) {
+                    disabled = s;
+                }
+            } catch (Exception e) {
+                log.warn("S3SkillSyncService failed to read disabled skills: {}", e.getMessage());
+            }
+        }
+        var dirs = new ArrayList<>(listNonHiddenSubdirs(skillsDir));
+        java.util.Collections.sort(dirs);
+        var manifestSkills = new ArrayList<Map<String, Object>>();
+        for (String dirName : dirs) {
+            if (S3SkillStore.isReservedTopLevel(dirName)) {
+                continue;
+            }
+            Path dir = skillsDir.resolve(dirName);
+            if (!Files.isDirectory(dir)) {
+                continue;
+            }
+            String canonical = SkillZipSupport.canonicalSkillName(dir);
+            if (canonical == null || canonical.isBlank()) {
+                canonical = dirName;
+            }
+            if (disabled.contains(canonical) || disabled.contains(dirName)) {
+                continue;
+            }
+            var artifact = S3SkillStore.packDeterministicSkillDir(dir);
+            if (!s3Store.bundleExists(artifact.sha256())) {
+                s3Store.putBundle(artifact.sha256(), artifact.tarGzBytes());
+            }
+            var item = new LinkedHashMap<String, Object>();
+            item.put("name", canonical);
+            item.put("dir", dirName);
+            item.put("sha256", artifact.sha256());
+            item.put("size", artifact.size());
+            manifestSkills.add(item);
+        }
+        var manifest = new LinkedHashMap<String, Object>();
+        manifest.put("schemaVersion", 1);
+        manifest.put("serviceName", s3Store.serviceName());
+        manifest.put("version", revision);
+        manifest.put("updatedAt", java.time.Instant.now().toString());
+        manifest.put("skills", manifestSkills);
+        byte[] json = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest);
+        s3Store.putManifest(json);
+    }
+
+    private void publishManifestFailSoft(long revision) {
+        try {
+            publishManifest(revision);
+        } catch (IOException e) {
+            log.warn("S3SkillSyncService publishManifest failed for revision {}: {}", revision, e.getMessage());
+        }
+    }
+
     public void uploadSkill(String canonicalName, Path extractedSkillRoot, List<String> dirsToReplace) throws IOException {
         var affected = new LinkedHashSet<String>();
         affected.add(canonicalName);
@@ -228,6 +349,7 @@ public class S3SkillSyncService {
             return state.skillRevision;
         });
         syncPostCommitFailSoft(newRev);
+        publishManifestFailSoft(newRev);
     }
 
     public void deleteSkill(String dirName, String canonicalName) throws IOException {
@@ -253,6 +375,7 @@ public class S3SkillSyncService {
             return state.skillRevision;
         });
         syncPostCommitFailSoft(newRev);
+        publishManifestFailSoft(newRev);
     }
 
     public void writeSkillContent(String dirName, String content) throws IOException {
@@ -262,6 +385,7 @@ public class S3SkillSyncService {
             return state.skillRevision;
         });
         syncPostCommitFailSoft(newRev);
+        publishManifestFailSoft(newRev);
     }
 
     private void syncPostCommitFailSoft(long newRev) {
