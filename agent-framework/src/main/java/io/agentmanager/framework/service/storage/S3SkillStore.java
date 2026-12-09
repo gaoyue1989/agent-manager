@@ -126,6 +126,7 @@ public class S3SkillStore {
     }
 
     public Set<String> uploadSkillDir(String skillDirName, Path localDir) throws IOException {
+        requireNonReservedSkillName(skillDirName);
         if (!Files.isDirectory(localDir)) {
             throw new IOException("Local skill dir does not exist: " + localDir);
         }
@@ -172,6 +173,7 @@ public class S3SkillStore {
     }
 
     public void deleteStaleSkillFiles(String skillDirName, Set<String> keepRelPaths) throws IOException {
+        requireNonReservedSkillName(skillDirName);
         String dirPrefix = objectPrefix(skillDirName + "/");
         for (String rel : listRelativeKeys(dirPrefix)) {
             if (keepRelPaths.contains(rel)) {
@@ -187,6 +189,7 @@ public class S3SkillStore {
     }
 
     public void putSkillFile(String skillDirName, String relPath, byte[] bytes) throws IOException {
+        requireNonReservedSkillName(skillDirName);
         String key = objectPrefix(skillDirName + "/" + relPath.replace('\\', '/'));
         try (var in = new java.io.ByteArrayInputStream(bytes)) {
             client.putObject(PutObjectArgs.builder()
@@ -201,6 +204,7 @@ public class S3SkillStore {
     }
 
     public void deleteSkillDir(String skillDirName) throws IOException {
+        requireNonReservedSkillName(skillDirName);
         String dirPrefix = objectPrefix(skillDirName + "/");
         for (String rel : listRelativeKeys(dirPrefix)) {
             String key = dirPrefix + rel;
@@ -418,6 +422,12 @@ public class S3SkillStore {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private static void requireNonReservedSkillName(String skillDirName) {
+        if (isReservedTopLevel(skillDirName)) {
+            throw new IllegalArgumentException("Reserved skill name is not allowed: " + skillDirName);
         }
     }
 

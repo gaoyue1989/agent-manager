@@ -136,31 +136,68 @@ func loadS3Config(getenv func(string) string) (s3Config, error) {
 }
 
 type s3Daemon struct {
-	cfg    s3Config
-	client *s3Client
-	log    *log.Logger
-	etags  map[string]string
+	cfg      s3Config
+	client   *s3Client
+	log      *log.Logger
+	etags    map[string]string
+	versions map[string]int64
+	jitter   time.Duration
+	failures int
 }
 
 func newS3Daemon(cfg s3Config, logger *log.Logger) *s3Daemon {
 	return &s3Daemon{
-		cfg:    cfg,
-		client: newS3Client(cfg.endpoint, cfg.bucket, cfg.region, cfg.accessKey, cfg.secretKey, cfg.timeout),
-		log:    logger,
-		etags:  make(map[string]string),
+		cfg:      cfg,
+		client:   newS3Client(cfg.endpoint, cfg.bucket, cfg.region, cfg.accessKey, cfg.secretKey, cfg.timeout),
+		log:      logger,
+		etags:    make(map[string]string),
+		versions: make(map[string]int64),
+		jitter:   pollJitter(cfg.interval),
+	}
+}
+
+func (d *s3Daemon) nextBackoff() time.Duration {
+	base := d.cfg.interval
+	if base <= 0 {
+		base = defaultS3Interval
+	}
+	wait := base
+	for i := 1; i < d.failures && wait < backoffInitial*4; i++ {
+		wait *= 2
+	}
+	if wait > backoffInitial*4 {
+		wait = backoffInitial * 4
+	}
+	return wait
+}
+
+func (d *s3Daemon) sleep(ctx context.Context, dur time.Duration) {
+	if dur <= 0 {
+		return
+	}
+	timer := time.NewTimer(dur)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
 	}
 }
 
 func (d *s3Daemon) loop(ctx context.Context) {
-	for {
-		if err := d.syncOnce(ctx); err != nil {
-			d.log.Printf("s3 sync cycle error: %v", err)
-		}
-		select {
-		case <-ctx.Done():
+	for ctx.Err() == nil {
+		d.sleep(ctx, randomBelow(d.jitter))
+		if ctx.Err() != nil {
 			return
-		case <-time.After(d.cfg.interval):
 		}
+		if err := d.syncOnce(ctx); err != nil {
+			d.failures++
+			wait := d.nextBackoff()
+			d.log.Printf("s3 sync cycle error (failures=%d, backoff=%s): %v", d.failures, wait, err)
+			d.sleep(ctx, wait)
+			continue
+		}
+		d.failures = 0
+		d.sleep(ctx, d.cfg.interval)
 	}
 }
 
@@ -173,8 +210,10 @@ func (d *s3Daemon) syncOnce(ctx context.Context) error {
 		return err
 	}
 	manifests := discoverManifests(d.cfg.prefix, keys)
+	seen := make(map[string]bool, len(manifests))
 	var firstErr error
 	for _, svc := range manifests {
+		seen[svc.serviceName] = true
 		if err := d.syncService(ctx, svc.serviceName, svc.manifestKey); err != nil {
 			d.log.Printf("sync service %s failed: %v", svc.serviceName, err)
 			if firstErr == nil {
@@ -182,7 +221,80 @@ func (d *s3Daemon) syncOnce(ctx context.Context) error {
 			}
 		}
 	}
+	d.cleanupRemovedServices(seen)
 	return firstErr
+}
+
+func (d *s3Daemon) cleanupRemovedServices(seen map[string]bool) {
+	for svc := range d.etags {
+		if !seen[svc] {
+			delete(d.etags, svc)
+			delete(d.versions, svc)
+			d.removeServiceDir(svc)
+		}
+	}
+	for svc := range d.versions {
+		if !seen[svc] {
+			delete(d.versions, svc)
+			d.removeServiceDir(svc)
+		}
+	}
+	d.pruneOrphanServiceDirs(d.cfg.hostRoot, "", seen, 0)
+}
+
+func (d *s3Daemon) removeServiceDir(serviceName string) {
+	cleanRoot := filepath.Clean(d.cfg.hostRoot)
+	target := filepath.Join(cleanRoot, filepath.FromSlash(serviceName))
+	if !strings.HasPrefix(target, cleanRoot+string(os.PathSeparator)) {
+		return
+	}
+	_ = os.RemoveAll(target)
+	parent := filepath.Dir(target)
+	for parent != cleanRoot && strings.HasPrefix(parent, cleanRoot+string(os.PathSeparator)) {
+		entries, err := os.ReadDir(parent)
+		if err != nil || len(entries) > 0 {
+			break
+		}
+		_ = os.Remove(parent)
+		parent = filepath.Dir(parent)
+	}
+}
+
+func (d *s3Daemon) pruneOrphanServiceDirs(dir, rel string, seen map[string]bool, depth int) {
+	if depth > 4 {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		childRel := e.Name()
+		if rel != "" {
+			childRel = rel + "/" + e.Name()
+		}
+		childPath := filepath.Join(dir, e.Name())
+		if isManagedServiceDir(childPath) {
+			if !seen[childRel] {
+				d.removeServiceDir(childRel)
+			}
+			continue
+		}
+		d.pruneOrphanServiceDirs(childPath, childRel, seen, depth+1)
+	}
+}
+
+func isManagedServiceDir(dir string) bool {
+	if _, err := os.Lstat(filepath.Join(dir, currentLink)); err == nil {
+		return true
+	}
+	if st, err := os.Stat(filepath.Join(dir, objectsDirName)); err == nil && st.IsDir() {
+		return true
+	}
+	return false
 }
 
 type discoveredService struct {
@@ -199,7 +311,7 @@ func discoverManifests(prefix string, keys []string) []discoveredService {
 		}
 		rel := strings.TrimPrefix(key, prefix)
 		svc := strings.TrimSuffix(rel, suffix)
-		if !isSafeSingleSegment(svc) {
+		if !isSafeRelativeServicePath(svc) {
 			continue
 		}
 		out = append(out, discoveredService{serviceName: svc, manifestKey: key})
@@ -211,7 +323,16 @@ func discoverManifests(prefix string, keys []string) []discoveredService {
 }
 
 func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey string) error {
-	prevETag := d.etags[serviceName]
+	serviceRoot := filepath.Join(d.cfg.hostRoot, filepath.FromSlash(serviceName))
+	currentPath := filepath.Join(serviceRoot, currentLink)
+	currentHealthy := false
+	if st, err := os.Stat(currentPath); err == nil && st.IsDir() {
+		currentHealthy = true
+	}
+	prevETag := ""
+	if currentHealthy {
+		prevETag = d.etags[serviceName]
+	}
 	data, etag, notModified, err := d.client.getObject(ctx, manifestKey, prevETag, maxManifestBytes)
 	if err != nil {
 		return err
@@ -226,7 +347,21 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 	if manifest.SchemaVersion != 1 {
 		return fmt.Errorf("unsupported manifest schemaVersion=%d", manifest.SchemaVersion)
 	}
-	serviceRoot := filepath.Join(d.cfg.hostRoot, serviceName)
+	if currentHealthy {
+		currentVer, hasVer := d.versions[serviceName]
+		if !hasVer {
+			if target, err := os.Readlink(currentPath); err == nil {
+				if parsed := parseVersionNum(target); parsed >= 0 {
+					currentVer = parsed
+					hasVer = true
+				}
+			}
+		}
+		if hasVer && manifest.Version < currentVer {
+			d.log.Printf("ignoring regressed manifest service=%s incoming=%d current=%d", serviceName, manifest.Version, currentVer)
+			return nil
+		}
+	}
 	objectsRoot := filepath.Join(serviceRoot, objectsDirName)
 	if err := os.MkdirAll(objectsRoot, 0o755); err != nil {
 		return err
@@ -253,7 +388,7 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 			return fmt.Errorf("sha256 mismatch for %s: expected %s got %s", bundleKey, skill.Sha256, gotSHA)
 		}
 		stagingObj := filepath.Join(objectsRoot, fmt.Sprintf(".staging-%s-%d", skill.Sha256[:12], time.Now().UnixNano()))
-		if err := extractTarGz(bundleBytes, stagingObj); err != nil {
+		if err := extractTarGz(bundleBytes, stagingObj, d.cfg.maxBundleBytes); err != nil {
 			_ = os.RemoveAll(stagingObj)
 			return fmt.Errorf("extract bundle %s: %w", bundleKey, err)
 		}
@@ -267,8 +402,9 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 
 	verName := fmt.Sprintf("%s%d", versionPrefix, manifest.Version)
 	verPath := filepath.Join(serviceRoot, verName)
-	currentPath := filepath.Join(serviceRoot, currentLink)
-	if existingTarget, err := os.Readlink(currentPath); err == nil && existingTarget == verName {
+	existingTarget, readlinkErr := os.Readlink(currentPath)
+	_, verStatErr := os.Stat(verPath)
+	if (readlinkErr == nil && existingTarget == verName) || verStatErr == nil {
 		verName = fmt.Sprintf("%s%d-%d", versionPrefix, manifest.Version, time.Now().UnixNano())
 		verPath = filepath.Join(serviceRoot, verName)
 	}
@@ -284,9 +420,6 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 			return fmt.Errorf("symlink %s -> %s: %w", linkPath, relTarget, err)
 		}
 	}
-	if _, err := os.Stat(verPath); err == nil {
-		_ = os.RemoveAll(verPath)
-	}
 	if err := os.Rename(stagingVer, verPath); err != nil {
 		_ = os.RemoveAll(stagingVer)
 		return err
@@ -301,6 +434,7 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 		return err
 	}
 	d.etags[serviceName] = etag
+	d.versions[serviceName] = manifest.Version
 	d.log.Printf("synced service=%s version=%d skills=%d target=%s", serviceName, manifest.Version, len(manifest.Skills), verName)
 	d.gcService(serviceRoot, verName)
 	return nil
@@ -381,7 +515,7 @@ func (d *s3Daemon) gcService(serviceRoot, activeVerName string) {
 	}
 }
 
-func extractTarGz(raw []byte, destDir string) error {
+func extractTarGz(raw []byte, destDir string, maxTotalBytes int64) error {
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return err
 	}
@@ -392,6 +526,7 @@ func extractTarGz(raw []byte, destDir string) error {
 	defer gz.Close()
 	tr := tar.NewReader(gz)
 	cleanRoot := filepath.Clean(destDir)
+	var totalWritten int64
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -428,9 +563,23 @@ func extractTarGz(raw []byte, destDir string) error {
 			if err != nil {
 				return err
 			}
-			if _, err := io.Copy(f, tr); err != nil {
+			var reader io.Reader = tr
+			if maxTotalBytes > 0 {
+				remaining := maxTotalBytes - totalWritten
+				if remaining < 0 {
+					remaining = 0
+				}
+				reader = io.LimitReader(tr, remaining+1)
+			}
+			n, err := io.Copy(f, reader)
+			if err != nil {
 				f.Close()
 				return err
+			}
+			totalWritten += n
+			if maxTotalBytes > 0 && totalWritten > maxTotalBytes {
+				f.Close()
+				return fmt.Errorf("bundle decompressed size exceeds limit %d bytes", maxTotalBytes)
 			}
 			if err := f.Close(); err != nil {
 				return err
@@ -447,6 +596,22 @@ func isSafeSingleSegment(s string) bool {
 		return false
 	}
 	return !strings.ContainsAny(s, "/\\")
+}
+
+func isSafeRelativeServicePath(s string) bool {
+	if s == "" || strings.HasPrefix(s, "/") || strings.HasSuffix(s, "/") {
+		return false
+	}
+	parts := strings.Split(s, "/")
+	if len(parts) == 0 || len(parts) > 4 {
+		return false
+	}
+	for _, p := range parts {
+		if !isSafeSingleSegment(p) || p == bundlesObjectDir || p == manifestObjectName {
+			return false
+		}
+	}
+	return true
 }
 
 func isValidSHA256(s string) bool {

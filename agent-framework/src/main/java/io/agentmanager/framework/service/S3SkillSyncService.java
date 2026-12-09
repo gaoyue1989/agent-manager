@@ -59,11 +59,18 @@ public class S3SkillSyncService {
     private final Path stagingDir;
     private final Path tmpRoot;
     private final ObjectProvider<SkillBundleService> bundleServiceProvider;
+    @FunctionalInterface
+    public interface DisabledSkillsSupplier {
+        Set<String> get() throws IOException;
+    }
+
     private final AtomicLong appliedRevision = new AtomicLong(-1L);
+    private final AtomicLong publishedManifestRevision = new AtomicLong(-1L);
+    private final AtomicBoolean manifestDirty = new AtomicBoolean(false);
     private final AtomicBoolean bootstrapped = new AtomicBoolean(false);
     private final ReentrantLock localSyncLock = new ReentrantLock();
     private volatile ScheduledExecutorService pollExecutor;
-    private volatile java.util.function.Supplier<Set<String>> disabledSkillsSupplier;
+    private volatile DisabledSkillsSupplier disabledSkillsSupplier;
 
     @Autowired
     public S3SkillSyncService(
@@ -116,8 +123,12 @@ public class S3SkillSyncService {
         this.bundleServiceProvider = bundleServiceProvider;
     }
 
-    public void setDisabledSkillsSupplier(java.util.function.Supplier<Set<String>> supplier) {
+    public void setDisabledSkillsSupplier(DisabledSkillsSupplier supplier) {
         this.disabledSkillsSupplier = supplier;
+    }
+
+    public void markManifestDirty() {
+        manifestDirty.set(true);
     }
 
     public void syncOnStartup() {
@@ -197,6 +208,12 @@ public class S3SkillSyncService {
                 syncFromS3ToLocal(remoteRev);
                 log.info("S3SkillSyncService synced skills to revision {}", remoteRev);
             }
+            if (manifestDirty.get()) {
+                long currentRev = appliedRevision.get();
+                if (currentRev >= remoteRev && currentRev >= 0) {
+                    reconcileDirtyManifest(currentRev);
+                }
+            }
         } catch (Exception e) {
             log.warn("S3SkillSyncService poll failed (keeping current revision {}): {}",
                 appliedRevision.get(), e.getMessage());
@@ -245,8 +262,7 @@ public class S3SkillSyncService {
             state.skillRevision += 1;
             return state.skillRevision;
         });
-        syncPostCommitFailSoft(newRev);
-        publishManifestFailSoft(newRev);
+        syncAndPublishPostCommit(newRev);
         return newRev;
     }
 
@@ -255,70 +271,133 @@ public class S3SkillSyncService {
             state.skillRevision += 1;
             return state.skillRevision;
         });
-        syncPostCommitFailSoft(newRev);
-        publishManifestFailSoft(newRev);
+        syncAndPublishPostCommit(newRev);
         return newRev;
     }
 
-    public void publishManifest(long revision) throws IOException {
-        if (!Files.isDirectory(skillsDir)) {
+    private void syncAndPublishPostCommit(long newRev) {
+        if (syncPostCommitFailSoft(newRev)) {
+            publishManifestFailSoft(newRev);
+        } else {
+            manifestDirty.set(true);
+        }
+    }
+
+    private void reconcileDirtyManifest(long currentRev) throws IOException {
+        if (dataSource != null) {
+            withRowLock(state -> {
+                long applied = appliedRevision.get();
+                if (applied >= 0 && applied < state.skillRevision) {
+                    return state.skillRevision;
+                }
+                if (publishedManifestRevision.get() >= state.skillRevision) {
+                    state.skillRevision += 1;
+                    appliedRevision.accumulateAndGet(state.skillRevision, Math::max);
+                }
+                publishManifestLocked(state.skillRevision);
+                publishedManifestRevision.accumulateAndGet(state.skillRevision, Math::max);
+                manifestDirty.set(false);
+                return state.skillRevision;
+            });
             return;
         }
-        Set<String> disabled = Set.of();
-        var supplier = this.disabledSkillsSupplier;
-        if (supplier != null) {
-            try {
-                var s = supplier.get();
-                if (s != null) {
-                    disabled = s;
+        publishManifestLocked(currentRev);
+        publishedManifestRevision.accumulateAndGet(currentRev, Math::max);
+        manifestDirty.set(false);
+    }
+
+    public void publishManifest(long revision) throws IOException {
+        if (dataSource != null) {
+            withRowLock(state -> {
+                if (revision < state.skillRevision) {
+                    log.info("S3SkillSyncService skipping stale manifest publish (requested={}, current={})",
+                        revision, state.skillRevision);
+                    return state.skillRevision;
                 }
-            } catch (Exception e) {
-                log.warn("S3SkillSyncService failed to read disabled skills: {}", e.getMessage());
-            }
+                long applied = appliedRevision.get();
+                if (applied >= 0 && applied < state.skillRevision) {
+                    manifestDirty.set(true);
+                    return state.skillRevision;
+                }
+                publishManifestLocked(state.skillRevision);
+                publishedManifestRevision.accumulateAndGet(state.skillRevision, Math::max);
+                manifestDirty.set(false);
+                return state.skillRevision;
+            });
+            return;
         }
-        var dirs = new ArrayList<>(listNonHiddenSubdirs(skillsDir));
-        java.util.Collections.sort(dirs);
-        var manifestSkills = new ArrayList<Map<String, Object>>();
-        for (String dirName : dirs) {
-            if (S3SkillStore.isReservedTopLevel(dirName)) {
-                continue;
+        publishManifestLocked(revision);
+        publishedManifestRevision.accumulateAndGet(revision, Math::max);
+        manifestDirty.set(false);
+    }
+
+    private void publishManifestLocked(long revision) throws IOException {
+        localSyncLock.lock();
+        try {
+            if (!Files.isDirectory(skillsDir)) {
+                return;
             }
-            Path dir = skillsDir.resolve(dirName);
-            if (!Files.isDirectory(dir)) {
-                continue;
+            Set<String> disabled = Set.of();
+            var supplier = this.disabledSkillsSupplier;
+            if (supplier != null) {
+                try {
+                    var s = supplier.get();
+                    if (s != null) {
+                        disabled = s;
+                    }
+                } catch (IOException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new IOException("Failed to read disabled skills: " + e.getMessage(), e);
+                }
             }
-            String canonical = SkillZipSupport.canonicalSkillName(dir);
-            if (canonical == null || canonical.isBlank()) {
-                canonical = dirName;
+            var dirs = new ArrayList<>(listNonHiddenSubdirs(skillsDir));
+            java.util.Collections.sort(dirs);
+            var manifestSkills = new ArrayList<Map<String, Object>>();
+            for (String dirName : dirs) {
+                if (S3SkillStore.isReservedTopLevel(dirName)) {
+                    continue;
+                }
+                Path dir = skillsDir.resolve(dirName);
+                if (!Files.isDirectory(dir)) {
+                    continue;
+                }
+                String canonical = SkillZipSupport.canonicalSkillName(dir);
+                if (canonical == null || canonical.isBlank()) {
+                    canonical = dirName;
+                }
+                if (disabled.contains(canonical) || disabled.contains(dirName)) {
+                    continue;
+                }
+                var artifact = S3SkillStore.packDeterministicSkillDir(dir);
+                if (!s3Store.bundleExists(artifact.sha256())) {
+                    s3Store.putBundle(artifact.sha256(), artifact.tarGzBytes());
+                }
+                var item = new LinkedHashMap<String, Object>();
+                item.put("name", canonical);
+                item.put("dir", dirName);
+                item.put("sha256", artifact.sha256());
+                item.put("size", artifact.size());
+                manifestSkills.add(item);
             }
-            if (disabled.contains(canonical) || disabled.contains(dirName)) {
-                continue;
-            }
-            var artifact = S3SkillStore.packDeterministicSkillDir(dir);
-            if (!s3Store.bundleExists(artifact.sha256())) {
-                s3Store.putBundle(artifact.sha256(), artifact.tarGzBytes());
-            }
-            var item = new LinkedHashMap<String, Object>();
-            item.put("name", canonical);
-            item.put("dir", dirName);
-            item.put("sha256", artifact.sha256());
-            item.put("size", artifact.size());
-            manifestSkills.add(item);
+            var manifest = new LinkedHashMap<String, Object>();
+            manifest.put("schemaVersion", 1);
+            manifest.put("serviceName", s3Store.serviceName());
+            manifest.put("version", revision);
+            manifest.put("updatedAt", java.time.Instant.now().toString());
+            manifest.put("skills", manifestSkills);
+            byte[] json = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest);
+            s3Store.putManifest(json);
+        } finally {
+            localSyncLock.unlock();
         }
-        var manifest = new LinkedHashMap<String, Object>();
-        manifest.put("schemaVersion", 1);
-        manifest.put("serviceName", s3Store.serviceName());
-        manifest.put("version", revision);
-        manifest.put("updatedAt", java.time.Instant.now().toString());
-        manifest.put("skills", manifestSkills);
-        byte[] json = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest);
-        s3Store.putManifest(json);
     }
 
     private void publishManifestFailSoft(long revision) {
         try {
             publishManifest(revision);
-        } catch (IOException e) {
+        } catch (Exception e) {
+            manifestDirty.set(true);
             log.warn("S3SkillSyncService publishManifest failed for revision {}: {}", revision, e.getMessage());
         }
     }
@@ -348,8 +427,7 @@ public class S3SkillSyncService {
             state.skillRevision += 1;
             return state.skillRevision;
         });
-        syncPostCommitFailSoft(newRev);
-        publishManifestFailSoft(newRev);
+        syncAndPublishPostCommit(newRev);
     }
 
     public void deleteSkill(String dirName, String canonicalName) throws IOException {
@@ -374,8 +452,7 @@ public class S3SkillSyncService {
             state.skillRevision += 1;
             return state.skillRevision;
         });
-        syncPostCommitFailSoft(newRev);
-        publishManifestFailSoft(newRev);
+        syncAndPublishPostCommit(newRev);
     }
 
     public void writeSkillContent(String dirName, String content) throws IOException {
@@ -384,16 +461,17 @@ public class S3SkillSyncService {
             state.skillRevision += 1;
             return state.skillRevision;
         });
-        syncPostCommitFailSoft(newRev);
-        publishManifestFailSoft(newRev);
+        syncAndPublishPostCommit(newRev);
     }
 
-    private void syncPostCommitFailSoft(long newRev) {
+    private boolean syncPostCommitFailSoft(long newRev) {
         try {
             syncFromS3ToLocal(newRev);
+            return appliedRevision.get() >= newRev;
         } catch (IOException e) {
             log.warn("Post-commit local skill sync failed for revision {} (will converge on next poll): {}",
                 newRev, e.getMessage());
+            return false;
         }
     }
 
@@ -637,6 +715,8 @@ public class S3SkillSyncService {
                 }
                 Path snapshotRoot = null;
                 var existedBefore = new java.util.LinkedHashMap<String, Boolean>();
+                boolean actionStarted = false;
+                try {
                 if (affectedDirs != null && !affectedDirs.isEmpty()) {
                     if (tmpRoot != null) {
                         Files.createDirectories(tmpRoot);
@@ -652,7 +732,7 @@ public class S3SkillSyncService {
                         existedBefore.put(dir, existed);
                     }
                 }
-                try {
+                actionStarted = true;
                 long result = action.run(state);
                 try (PreparedStatement upd = conn.prepareStatement(
                         "UPDATE " + table
@@ -666,7 +746,7 @@ public class S3SkillSyncService {
                 conn.commit();
                 return result;
                 } catch (Exception txErr) {
-                    if (snapshotRoot != null) {
+                    if (actionStarted && snapshotRoot != null) {
                         for (var entry : existedBefore.entrySet()) {
                             String dir = entry.getKey();
                             try {

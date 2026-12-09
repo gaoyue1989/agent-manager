@@ -52,6 +52,10 @@ spec:
         - name: skills-syncd
           image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag }}
           imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           env:
             - name: SKILLSYNC_MODE
               value: "s3-daemonset"
@@ -79,23 +83,17 @@ spec:
             - name: SKILLSYNC_GC_KEEP_VERSIONS
               value: {{ .Values.gcKeepVersions | quote }}
             {{- end }}
-            {{- if .Values.s3.existingSecret }}
+            {{- $s3SecretName := .Values.s3.existingSecret | default (printf "%s-s3" (include "skills-syncd.fullname" .)) }}
             - name: SKILLSYNC_S3_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.s3.existingSecret }}
+                  name: {{ $s3SecretName }}
                   key: {{ .Values.s3.accessKeySecretKey | default "accessKey" }}
             - name: SKILLSYNC_S3_SECRET_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.s3.existingSecret }}
+                  name: {{ $s3SecretName }}
                   key: {{ .Values.s3.secretKeySecretKey | default "secretKey" }}
-            {{- else }}
-            - name: SKILLSYNC_S3_ACCESS_KEY
-              value: {{ .Values.s3.accessKey | quote }}
-            - name: SKILLSYNC_S3_SECRET_KEY
-              value: {{ .Values.s3.secretKey | quote }}
-            {{- end }}
           volumeMounts:
             - name: agent-skills-host
               mountPath: {{ $hostRoot }}

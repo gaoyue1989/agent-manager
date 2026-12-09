@@ -34,7 +34,7 @@ public final class PathSafe {
         s = s.trim();
         s = s.replaceAll("\\s+", " ");
         if (s.isEmpty() || s.matches("^_+$")) return "unknown";
-        if (s.length() > 64) s = s.substring(0, 64);
+        if (s.length() > 128) s = s.substring(0, 128);
         return s;
     }
 }

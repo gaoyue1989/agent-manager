@@ -47,7 +47,7 @@ public final class TurnFinalizer {
                                   String sessionId, AtomicBoolean turnEnded,
                                   Runnable postCloseCleanup) {
         boolean claimedRelease = lease.beginRelease();
-        if (!claimedRelease && lease.isForceReleasingByOtherThread()) {
+        if (!claimedRelease && (lease.isForceReleasingByOtherThread() || lease.isReleasingByOtherThread())) {
             return false;
         }
         if (!turnEnded.compareAndSet(false, true)) {
@@ -85,7 +85,7 @@ public final class TurnFinalizer {
      */
     public static void endTurn(SessionEventBus eventBus, TurnLeaseGuard lease, String sessionId) {
         boolean claimedRelease = lease.beginRelease();
-        if (!claimedRelease && lease.isForceReleasingByOtherThread()) {
+        if (!claimedRelease && (lease.isForceReleasingByOtherThread() || lease.isReleasingByOtherThread())) {
             return;
         }
         try {

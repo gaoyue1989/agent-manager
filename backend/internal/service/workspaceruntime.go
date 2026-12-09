@@ -42,6 +42,11 @@ var l3DerivedKeys = map[string]bool{
 	"AGENT_REDIS_PREFIX":  true,
 }
 
+var platformOnlyTemplateKeys = map[string]bool{
+	"SKILLSYNC_MODE":      true,
+	"SKILLSYNC_HOST_ROOT": true,
+}
+
 // runtimeKeyMeta 键空间元数据（分类与敏感标记的事实源）。
 type runtimeKeyMeta struct {
 	Sensitive bool
@@ -56,7 +61,7 @@ func buildRuntimeDefaultKeys() map[string]runtimeKeyMeta {
 	out := map[string]runtimeKeyMeta{}
 	for _, g := range platformconfig.Template() {
 		for _, f := range g.Fields {
-			if l3DerivedKeys[f.EnvKey] {
+			if l3DerivedKeys[f.EnvKey] || platformOnlyTemplateKeys[f.EnvKey] {
 				continue
 			}
 			out[f.EnvKey] = runtimeKeyMeta{Sensitive: f.Sensitive, Category: g.Name}
@@ -271,7 +276,14 @@ type RuntimeGroupFieldView struct {
 func templateGroupFields(group string) []platformconfig.Field {
 	for _, g := range platformconfig.Template() {
 		if g.Name == group {
-			return g.Fields
+			out := make([]platformconfig.Field, 0, len(g.Fields))
+			for _, f := range g.Fields {
+				if platformOnlyTemplateKeys[f.EnvKey] {
+					continue
+				}
+				out = append(out, f)
+			}
+			return out
 		}
 	}
 	return nil

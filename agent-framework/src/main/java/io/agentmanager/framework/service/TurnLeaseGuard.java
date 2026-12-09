@@ -77,6 +77,7 @@ public final class TurnLeaseGuard implements TurnLease {
     private final long maxLifetimeNanos;
     private volatile Runnable onForceRelease;
     private volatile Thread forceReleasingThread;
+    private volatile Thread releasingThread;
 
     /** 丢锁终态帧的一次性闸门（见 {@link #tryMarkLostNotified()}） */
     private final AtomicBoolean lostNotified = new AtomicBoolean(false);
@@ -138,6 +139,11 @@ public final class TurnLeaseGuard implements TurnLease {
             && forceReleasingThread != Thread.currentThread();
     }
 
+    public boolean isReleasingByOtherThread() {
+        return lifecycleState.get() == LifecycleState.RELEASING
+            && releasingThread != Thread.currentThread();
+    }
+
     public String lostReason() {
         return lifecycleState.get() == LifecycleState.FORCE_RELEASING
             ? "max_lifetime_exceeded"
@@ -159,6 +165,7 @@ public final class TurnLeaseGuard implements TurnLease {
             return false;
         }
         if (lifecycleState.compareAndSet(LifecycleState.ACTIVE, LifecycleState.RELEASING)) {
+            releasingThread = Thread.currentThread();
             renewer.shutdown();
             return true;
         }
@@ -170,6 +177,7 @@ public final class TurnLeaseGuard implements TurnLease {
             s -> (s == LifecycleState.ACTIVE || s == LifecycleState.RELEASING)
                 ? LifecycleState.RELEASED : s);
         if (prev == LifecycleState.ACTIVE || prev == LifecycleState.RELEASING) {
+            releasingThread = null;
             renewer.shutdownNow();
             store.release(sessionId, token);
             log.info("Turn lease released: sid={}", sessionId);

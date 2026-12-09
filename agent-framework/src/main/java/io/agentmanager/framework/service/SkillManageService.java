@@ -87,7 +87,7 @@ public class SkillManageService {
         this.dataSource = dataSource;
         this.s3SkillSyncService = s3SkillSyncService;
         if (this.s3SkillSyncService != null) {
-            this.s3SkillSyncService.setDisabledSkillsSupplier(this::getDisabledSet);
+            this.s3SkillSyncService.setDisabledSkillsSupplier(this::loadDisabledSetStrict);
         }
         String slug = oafConfig != null ? oafConfig.slug() : null;
         this.agentSlug = (slug != null && !slug.isBlank()) ? slug.trim() : "default";
@@ -203,6 +203,9 @@ public class SkillManageService {
                 if (skillName == null || skillName.isBlank()) {
                     throw new IllegalArgumentException("无效的 Skill 名称: " + zip.fileName());
                 }
+                if (io.agentmanager.framework.service.storage.S3SkillStore.isReservedTopLevel(skillName)) {
+                    throw new IllegalArgumentException("保留的 Skill 名称不可使用: " + skillName);
+                }
                 if (!seenNames.add(skillName)) {
                     throw new IllegalArgumentException("批量上传包含重复的 Skill 名称: " + skillName);
                 }
@@ -286,6 +289,10 @@ public class SkillManageService {
             if (skillName == null || skillName.isBlank()) {
                 SkillZipSupport.deleteRecursive(tmpDir);
                 throw new IllegalArgumentException("无效的 Skill 名称");
+            }
+            if (io.agentmanager.framework.service.storage.S3SkillStore.isReservedTopLevel(skillName)) {
+                SkillZipSupport.deleteRecursive(tmpDir);
+                throw new IllegalArgumentException("保留的 Skill 名称不可使用: " + skillName);
             }
 
             var targetDir = skillsDir.resolve(skillName);
@@ -440,6 +447,7 @@ public class SkillManageService {
                 try {
                     s3SkillSyncService.bumpRevisionAndPublishManifest();
                 } catch (IOException e) {
+                    s3SkillSyncService.markManifestDirty();
                     log.warn("Skill '{}' toggled in DB, but failed to bump S3 revision/manifest: {}", name, e.getMessage());
                 }
             }
@@ -576,6 +584,26 @@ public class SkillManageService {
     }
 
     // ========== 启停状态持久化 ==========
+
+    Set<String> loadDisabledSetStrict() throws IOException {
+        if ((isS3Mode() || !isSkillsDirWritable()) && dataSource != null) {
+            var out = new HashSet<String>();
+            try (Connection conn = dataSource.getConnection();
+                 PreparedStatement ps = conn.prepareStatement(
+                     "SELECT skill_name FROM " + tableNames.skillState() + " WHERE agent_slug = ? AND disabled = TRUE")) {
+                ps.setString(1, agentSlug);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(rs.getString(1));
+                    }
+                }
+                return normalizeToCanonicalNames(out);
+            } catch (Exception e) {
+                throw new IOException("Failed to load disabled skills from DB: " + e.getMessage(), e);
+            }
+        }
+        return loadDisabledSet();
+    }
 
     private Set<String> loadDisabledSetFromDb() {
         var out = new HashSet<String>();

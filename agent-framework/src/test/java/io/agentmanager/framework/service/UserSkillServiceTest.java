@@ -1274,7 +1274,7 @@ class UserSkillServiceTest {
         assertFalse(UserSkillService.isValidUserId("../u"));
         assertFalse(UserSkillService.isValidUserId("u/../x"));
         assertFalse(UserSkillService.isValidUserId(".hidden"));
-        assertFalse(UserSkillService.isValidUserId("x".repeat(65)));
+        assertFalse(UserSkillService.isValidUserId("x".repeat(129)));
 
         assertTrue(UserSkillService.isValidSkillFilePath("scripts/hello.sh"));
         assertFalse(UserSkillService.isValidSkillFilePath("../escape.sh"));
