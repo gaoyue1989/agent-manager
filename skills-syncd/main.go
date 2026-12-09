@@ -105,6 +105,9 @@ func main() {
 }
 
 func run() int {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(envMode)), modeS3DaemonSet) {
+		return runS3DaemonSet()
+	}
 	cfg, err := loadConfig(os.Getenv)
 	logger, logErr := newLogger(cfg.logPath)
 	if logErr != nil {
@@ -125,6 +128,24 @@ func run() int {
 		return 1
 	}
 	logger.Printf("starting build=%s base=%s store=%s interval=%s timeout=%s maxBundleBytes=%d", buildSHA, cfg.baseURL, cfg.storeDir, cfg.interval, cfg.timeout, cfg.maxBundleBytes)
+	d.loop(context.Background())
+	return 0
+}
+
+func runS3DaemonSet() int {
+	cfg, err := loadS3Config(os.Getenv)
+	logger, logErr := newLogger(cfg.logPath)
+	if logErr != nil {
+		fmt.Fprintf(os.Stderr, "skills-syncd: log target %q: %v\n", cfg.logPath, logErr)
+		return 1
+	}
+	if err != nil {
+		logger.Printf("invalid s3 configuration: %v", err)
+		return 1
+	}
+	d := newS3Daemon(cfg, logger)
+	logger.Printf("starting mode=%s build=%s endpoint=%s bucket=%s prefix=%s hostRoot=%s interval=%s",
+		modeS3DaemonSet, buildSHA, cfg.endpoint, cfg.bucket, cfg.prefix, cfg.hostRoot, cfg.interval)
 	d.loop(context.Background())
 	return 0
 }
