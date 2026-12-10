@@ -1,0 +1,22 @@
+CREATE TABLE IF NOT EXISTS ${table_prefix}guard_judge_log (
+  id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+  session_id      VARCHAR(255) NOT NULL,
+  turn_id         VARCHAR(64)  NOT NULL DEFAULT '',
+  mode            VARCHAR(16)  NOT NULL,
+  model           VARCHAR(64)  NOT NULL,
+  verdict         VARCHAR(32)  NOT NULL,
+  confidence      DOUBLE       NOT NULL DEFAULT 0,
+  suggested_tool  VARCHAR(128) NOT NULL DEFAULT '',
+  nudge_triggered TINYINT(1)   NOT NULL DEFAULT 0,
+  error_fail_open TINYINT(1)   NOT NULL DEFAULT 0,
+  latency_ms      INT          NOT NULL DEFAULT 0,
+  probs_json      TEXT         NULL,
+  request_json    MEDIUMTEXT   NULL,
+  reason          VARCHAR(255) NOT NULL DEFAULT '',
+  human_label     VARCHAR(32)  NULL,
+  created_at      TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_created_cover (created_at, model, mode, verdict, nudge_triggered, error_fail_open, latency_ms),
+  INDEX idx_model_created_cover (model, created_at, mode, verdict, nudge_triggered, error_fail_open, latency_ms),
+  INDEX idx_verdict_id (verdict, id),
+  INDEX idx_session_id (session_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

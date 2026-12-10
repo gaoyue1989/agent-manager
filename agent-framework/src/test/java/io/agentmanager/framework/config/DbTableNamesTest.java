@@ -48,6 +48,7 @@ class DbTableNamesTest {
         assertEquals("confirm_context", names.confirmContext());
         assertEquals("turn_lease", names.turnLease());
         assertEquals("tool_audit_log", names.toolAuditLog());
+        assertEquals("guard_judge_log", names.guardJudgeLog());
         assertEquals("file_asset", names.fileAsset());
         assertEquals("model_config", names.modelConfig());
         assertEquals("ui_context", names.uiContext());
@@ -139,6 +140,12 @@ class DbTableNamesTest {
         new AgentStateReader(ds, names).loadFragments("s1");
         new MySqlTaskStore(ds, names).get("s1");
         new ToolAuditStore(ds, 30, names).deleteBefore(java.time.Instant.now());
+        var guardStore = new io.agentmanager.framework.guard.GuardJudgeLogStore(ds, 14, names);
+        try {
+            guardStore.deleteBefore(java.time.Instant.now());
+        } finally {
+            guardStore.shutdown();
+        }
         var s3Props = new SkillStorageProperties("s3", "", "v1", "", "", "", "b", "p", 0L, "merge");
         var s3Sync = new io.agentmanager.framework.service.S3SkillSyncService(
             mock(io.agentmanager.framework.service.storage.S3SkillStore.class),
@@ -167,6 +174,7 @@ class DbTableNamesTest {
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_sandbox_user")));
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_agent_state")));
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_tool_audit_log")));
+        assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_guard_judge_log")));
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_global_skill_sync")));
     }
 
@@ -178,7 +186,7 @@ class DbTableNamesTest {
             "confirm_context", "turn_lease", "tool_audit_log", "file_asset",
             "model_config", "ui_context", "turn_intent", "turn_stop",
             "sandbox_user", "sandbox_binding", "remote_task_registry",
-            "session_context", "skill_state", "global_skill_sync"
+            "session_context", "skill_state", "global_skill_sync", "guard_judge_log"
         );
         var pat = Pattern.compile("(?:\\b(?:FROM|INTO|UPDATE|JOIN|TABLE)\\s+`?|TABLE_NAME\\s*=\\s*['\"])(" + String.join("|", tables) + ")\\b",
             Pattern.CASE_INSENSITIVE);
