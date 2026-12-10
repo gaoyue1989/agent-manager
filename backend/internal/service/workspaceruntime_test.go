@@ -30,12 +30,17 @@ func TestRuntimeDefaultsKeySpace(t *testing.T) {
 	core, done := newRuntimeCore(t)
 	defer done()
 
-	if got := len(runtimeDefaultKeys); got != 42 {
-		t.Fatalf("runtime default key space = %d, want 42 (34 template + 8 export)", got)
+	if got := len(runtimeDefaultKeys); got != 40 {
+		t.Fatalf("runtime default key space = %d, want 40 (32 template + 8 export)", got)
 	}
-	for _, k := range []string{"SKILLSYNC_MODE", "SKILLSYNC_HOST_ROOT"} {
+	for _, k := range []string{"SKILLSYNC_MODE", "SKILLSYNC_HOST_ROOT", "SANDBOX_TASK_EXECUTOR_IMAGE", "SANDBOX_EXECD_IMAGE"} {
 		if _, ok := runtimeDefaultKeys[k]; ok {
 			t.Fatalf("platform-only key %q must be excluded from workspace runtime defaults", k)
+		}
+	}
+	for _, f := range templateGroupFields("sandbox") {
+		if f.EnvKey == "SANDBOX_TASK_EXECUTOR_IMAGE" || f.EnvKey == "SANDBOX_EXECD_IMAGE" || f.EnvKey == "SKILLSYNC_MODE" || f.EnvKey == "SKILLSYNC_HOST_ROOT" {
+			t.Fatalf("platform-only key %q must be excluded from sandbox group fields", f.EnvKey)
 		}
 	}
 	for _, k := range []string{"CHECKPOINT_JDBC_URL", "AGENT_REDIS_PREFIX"} {
@@ -242,8 +247,8 @@ func TestRuntimeTemplateGroup(t *testing.T) {
 		t.Fatalf("llm fields = %d, want 10", len(llm))
 	}
 	sbx, err := core.GetRuntimeTemplateGroup(1, "sandbox")
-	if err != nil || len(sbx) != 12 {
-		t.Fatalf("sandbox fields = %d err=%v, want 12", len(sbx), err)
+	if err != nil || len(sbx) != 10 {
+		t.Fatalf("sandbox fields = %d err=%v, want 10", len(sbx), err)
 	}
 	if _, err := core.UpdateRuntimeTemplateGroup(1, "ops", "llm", map[string]string{
 		"LLM_BASE_URL": "https://llm.example.com/v1",

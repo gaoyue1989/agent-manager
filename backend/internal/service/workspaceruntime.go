@@ -43,8 +43,10 @@ var l3DerivedKeys = map[string]bool{
 }
 
 var platformOnlyTemplateKeys = map[string]bool{
-	"SKILLSYNC_MODE":      true,
-	"SKILLSYNC_HOST_ROOT": true,
+	"SKILLSYNC_MODE":              true,
+	"SKILLSYNC_HOST_ROOT":         true,
+	"SANDBOX_TASK_EXECUTOR_IMAGE": true,
+	"SANDBOX_EXECD_IMAGE":         true,
 }
 
 // runtimeKeyMeta 键空间元数据（分类与敏感标记的事实源）。
@@ -61,7 +63,7 @@ func buildRuntimeDefaultKeys() map[string]runtimeKeyMeta {
 	out := map[string]runtimeKeyMeta{}
 	for _, g := range platformconfig.Template() {
 		for _, f := range g.Fields {
-			if l3DerivedKeys[f.EnvKey] || platformOnlyTemplateKeys[f.EnvKey] {
+			if l3DerivedKeys[f.EnvKey] || f.PlatformOnly || platformOnlyTemplateKeys[f.EnvKey] {
 				continue
 			}
 			out[f.EnvKey] = runtimeKeyMeta{Sensitive: f.Sensitive, Category: g.Name}
@@ -278,7 +280,7 @@ func templateGroupFields(group string) []platformconfig.Field {
 		if g.Name == group {
 			out := make([]platformconfig.Field, 0, len(g.Fields))
 			for _, f := range g.Fields {
-				if platformOnlyTemplateKeys[f.EnvKey] {
+				if f.PlatformOnly || platformOnlyTemplateKeys[f.EnvKey] {
 					continue
 				}
 				out = append(out, f)
