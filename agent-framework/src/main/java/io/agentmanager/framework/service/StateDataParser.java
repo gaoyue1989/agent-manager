@@ -348,55 +348,143 @@ public final class StateDataParser {
      * 值限定为「≥8 位凭据字符集且非纯数字」——纯数字的用量统计（totalTokens 等）不遮。
      * 引号包在 group(4)（首尾各一，可缺）：替换时整体吞掉，遮掩值统一为裸标记。
      */
-    private static final int MASK_BOUNDARY_PADDING = 256;
+    private static final java.util.regex.Pattern SENSITIVE_KEY_WORD = java.util.regex.Pattern.compile(
+        "(?i)(?:password|passwd|pwd|secret|token|credential|authorization|api[_-]?key"
+            + "|access[_-]?key|private[_-]?key|密钥|密码)");
 
-    private static final java.util.regex.Pattern SENSITIVE_KV = java.util.regex.Pattern.compile(
-        "(?i)(?<![A-Za-z0-9_])([\"'\\w-]{0,48}(?:password|passwd|pwd|secret|token|credential|authorization|api[_-]?key"
-            + "|access[_-]?key|private[_-]?key|密钥|密码)[\"'\\w-]{0,48}\\s*[:：=]\\s*)"
-            + "([\"']?)"
-            + "([A-Za-z0-9_\\-./+=]{8,})"
-            + "([\"']?)");
-
-    /** 平台 token 形态：tp- 前缀 + ≥16 位随机串 */
-    private static final java.util.regex.Pattern PLATFORM_TOKEN =
-        java.util.regex.Pattern.compile("tp-[A-Za-z0-9]{16,}");
-
-    /** Bearer 凭据形态 */
-    private static final java.util.regex.Pattern BEARER_TOKEN =
-        java.util.regex.Pattern.compile("(?i)(bearer\\s+)[A-Za-z0-9._\\-]{16,}");
-
-    /**
-     * 遮掩工具结果文本中的敏感值（密钥键值对、平台 token、Bearer 凭据）。
-     * 纯数字值（token 用量统计等）不遮，避免破坏 usage 类正常输出。
-     */
     public static String maskSensitiveText(String text) {
-        if (text == null || text.isEmpty()) {
-            return text;
-        }
-        var out = SENSITIVE_KV.matcher(text).replaceAll(m -> {
-            var value = m.group(3);
-            boolean allDigits = !value.isEmpty()
-                && value.chars().allMatch(Character::isDigit);
-            // 引号（group 2/4）随值一并吞掉：遮掩值统一为裸标记，JSON 风格输出更整洁
-            return allDigits ? m.group() : m.group(1) + MASKED;
-        });
-        out = PLATFORM_TOKEN.matcher(out).replaceAll(MASKED);
-        out = BEARER_TOKEN.matcher(out).replaceAll(mr -> mr.group(1) + MASKED);
-        return out;
+        return maskSensitiveTextInternal(text, 0);
     }
 
     public static String maskSensitiveTextBounded(String text, int maxChars) {
+        return maskSensitiveTextInternal(text, maxChars);
+    }
+
+    private static String maskSensitiveTextInternal(String text, int maxChars) {
         if (text == null || text.isEmpty()) {
             return text;
         }
-        if (maxChars <= 0) {
-            return maskSensitiveText(text);
+        int n = text.length();
+        int cap = maxChars > 0 ? Math.min(n, maxChars) : n;
+        var out = new StringBuilder(cap);
+        int lastCopied = 0;
+        int i = 0;
+        while (i < n) {
+            if (maxChars > 0 && out.length() + (i - lastCopied) >= maxChars) {
+                int need = maxChars - out.length();
+                if (need > 0) {
+                    out.append(text, lastCopied, lastCopied + need);
+                }
+                return out.toString();
+            }
+            char c = text.charAt(i);
+            if (c == ':' || c == '：' || c == '=') {
+                int keyEnd = i;
+                while (keyEnd > lastCopied && Character.isWhitespace(text.charAt(keyEnd - 1))) {
+                    keyEnd--;
+                }
+                int keyStart = keyEnd;
+                while (keyStart > lastCopied && isSensitiveKeyChar(text.charAt(keyStart - 1))) {
+                    keyStart--;
+                }
+                if (keyStart < keyEnd && SENSITIVE_KEY_WORD.matcher(text.subSequence(keyStart, keyEnd)).find()) {
+                    int valPrefixEnd = i + 1;
+                    while (valPrefixEnd < n && Character.isWhitespace(text.charAt(valPrefixEnd))) {
+                        valPrefixEnd++;
+                    }
+                    int valStart = valPrefixEnd;
+                    if (valStart < n && (text.charAt(valStart) == '"' || text.charAt(valStart) == '\'')) {
+                        valStart++;
+                    }
+                    int valEnd = valStart;
+                    boolean allDigits = true;
+                    while (valEnd < n && isSensitiveValueChar(text.charAt(valEnd))) {
+                        if (!Character.isDigit(text.charAt(valEnd))) {
+                            allDigits = false;
+                        }
+                        valEnd++;
+                    }
+                    if (valEnd - valStart >= 8 && !allDigits) {
+                        int afterVal = valEnd;
+                        if (afterVal < n && (text.charAt(afterVal) == '"' || text.charAt(afterVal) == '\'')) {
+                            afterVal++;
+                        }
+                        out.append(text, lastCopied, valPrefixEnd);
+                        out.append(MASKED);
+                        lastCopied = afterVal;
+                        i = afterVal;
+                        if (maxChars > 0 && out.length() >= maxChars) {
+                            out.setLength(maxChars);
+                            return out.toString();
+                        }
+                        continue;
+                    }
+                }
+            }
+            if (c == 't' && i + 18 < n && text.charAt(i + 1) == 'p' && text.charAt(i + 2) == '-') {
+                int end = i + 3;
+                while (end < n && isAsciiAlphaNum(text.charAt(end))) {
+                    end++;
+                }
+                if (end - (i + 3) >= 16) {
+                    out.append(text, lastCopied, i);
+                    out.append(MASKED);
+                    lastCopied = end;
+                    i = end;
+                    if (maxChars > 0 && out.length() >= maxChars) {
+                        out.setLength(maxChars);
+                        return out.toString();
+                    }
+                    continue;
+                }
+            }
+            if ((c == 'b' || c == 'B') && i + 22 < n && text.regionMatches(true, i, "bearer", 0, 6)) {
+                int wsEnd = i + 6;
+                while (wsEnd < n && Character.isWhitespace(text.charAt(wsEnd))) {
+                    wsEnd++;
+                }
+                if (wsEnd > i + 6) {
+                    int tokEnd = wsEnd;
+                    while (tokEnd < n && isBearerValueChar(text.charAt(tokEnd))) {
+                        tokEnd++;
+                    }
+                    if (tokEnd - wsEnd >= 16) {
+                        out.append(text, lastCopied, wsEnd);
+                        out.append(MASKED);
+                        lastCopied = tokEnd;
+                        i = tokEnd;
+                        if (maxChars > 0 && out.length() >= maxChars) {
+                            out.setLength(maxChars);
+                            return out.toString();
+                        }
+                        continue;
+                    }
+                }
+            }
+            i++;
         }
-        String window = text.length() > maxChars + MASK_BOUNDARY_PADDING
-            ? text.substring(0, maxChars + MASK_BOUNDARY_PADDING)
-            : text;
-        String masked = maskSensitiveText(window);
-        return masked.length() > maxChars ? masked.substring(0, maxChars) : masked;
+        out.append(text, lastCopied, n);
+        if (maxChars > 0 && out.length() > maxChars) {
+            out.setLength(maxChars);
+        }
+        return out.toString();
+    }
+
+    private static boolean isSensitiveKeyChar(char c) {
+        return isAsciiAlphaNum(c) || c == '_' || c == '-' || c == '"' || c == '\''
+            || (c >= '\u4e00' && c <= '\u9fff');
+    }
+
+    private static boolean isSensitiveValueChar(char c) {
+        return isAsciiAlphaNum(c) || c == '_' || c == '-' || c == '.' || c == '/' || c == '+' || c == '=';
+    }
+
+    private static boolean isBearerValueChar(char c) {
+        return isAsciiAlphaNum(c) || c == '.' || c == '_' || c == '-';
+    }
+
+    private static boolean isAsciiAlphaNum(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
     }
 
     /**
