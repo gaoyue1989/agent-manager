@@ -1,20 +1,25 @@
 package io.agentmanager.framework.guard;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import io.agentmanager.framework.config.GuardConfig;
+import io.agentmanager.framework.service.LLMLogger;
 import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentEvent;
@@ -32,6 +37,12 @@ import reactor.core.publisher.Mono;
 
 class MissingToolCallGuardMiddlewareTest {
 
+    private static GuardConfig.MissingToolGuardConfig config(String mode) {
+        return new GuardConfig.MissingToolGuardConfig(
+            true, mode, "https://api.siliconflow.cn/v1/systemone", "key", "Kev-4b",
+            5000L, 0.75, 0.65, 0.30, 2, false, 400, 16, 14);
+    }
+
     private static ReasoningInput sampleInput() {
         Msg userMsg = Msg.builder()
             .role(MsgRole.USER)
@@ -45,19 +56,23 @@ class MissingToolCallGuardMiddlewareTest {
     }
 
     @Test
-    void enforcesNudgeWhenJudgeDetectsMissingToolCall() {
-        GuardConfig.MissingToolGuardConfig cfg = new GuardConfig.MissingToolGuardConfig(
-            true, "enforce", "mimo-v2.6-flash", 2000L, 64, 0.75, 2, false, 400, 16);
+    void enforcesNudgeAndRecordsAuditAndLlmLogWhenJudgeDetectsMissingToolCall() {
         MissingToolJudgeClient judgeClient = mock(MissingToolJudgeClient.class);
         when(judgeClient.evaluate(any())).thenReturn(Mono.just(
-            new MissingToolJudgeClient.JudgeResult("MISSING_TOOL_CALL", 0.92, "query_logs", "承诺查日志但未调工具", 85L, "mimo-v2.6-flash", false)
+            new MissingToolJudgeClient.JudgeResult(
+                "MISSING_TOOL_CALL", 0.92, "query_logs", "promised_without_execution", 85L, "Kev-4b", false,
+                Map.of("missing_tool_call", 0.92, "needs_user_clarification", 0.05))
         ));
 
+        GuardJudgeLogStore logStore = mock(GuardJudgeLogStore.class);
+        LLMLogger llmLogger = new LLMLogger();
+        SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
         Agent agent = mock(Agent.class);
         when(agent.getName()).thenReturn("release-agent");
         RuntimeContext ctx = RuntimeContext.builder().sessionId("sid-1").build();
 
-        MissingToolCallGuardMiddleware mw = new MissingToolCallGuardMiddleware(cfg, judgeClient, new SimpleMeterRegistry());
+        MissingToolCallGuardMiddleware mw = new MissingToolCallGuardMiddleware(
+            config("enforce"), judgeClient, meterRegistry, logStore, llmLogger, null);
         AtomicInteger reasoningRounds = new AtomicInteger(0);
 
         List<AgentEvent> events = mw.onReasoning(agent, ctx, sampleInput(), in -> {
@@ -71,13 +86,22 @@ class MissingToolCallGuardMiddlewareTest {
         assertEquals(2, reasoningRounds.get());
         assertNotNull(events);
         assertTrue(events.stream().anyMatch(e -> e instanceof ToolCallStartEvent tc && "query_logs".equals(tc.getToolCallName())));
+
+        ArgumentCaptor<GuardJudgeLogStore.GuardJudgeRecord> cap = ArgumentCaptor.forClass(GuardJudgeLogStore.GuardJudgeRecord.class);
+        verify(logStore).record(cap.capture());
+        assertEquals("sid-1", cap.getValue().sessionId());
+        assertEquals("enforce", cap.getValue().mode());
+        assertEquals("MISSING_TOOL_CALL", cap.getValue().verdict());
+        assertTrue(cap.getValue().nudgeTriggered());
+        assertEquals(1, llmLogger.getCalls("sid-1").size());
+        assertEquals("missing_tool_guard", llmLogger.getCalls("sid-1").get(0).request().get("caller"));
+        assertNotNull(meterRegistry.find("agent.guard.missing_tool.judge.latency").timer());
     }
 
     @Test
     void enforcesRuleNudgeOnPseudoToolCallWithoutCallingJudge() {
-        GuardConfig.MissingToolGuardConfig cfg = new GuardConfig.MissingToolGuardConfig(
-            true, "enforce", "mimo-v2.6-flash", 2000L, 64, 0.75, 2, false, 400, 16);
-        MissingToolCallGuardMiddleware mw = new MissingToolCallGuardMiddleware(cfg, null, new SimpleMeterRegistry());
+        MissingToolCallGuardMiddleware mw = new MissingToolCallGuardMiddleware(
+            config("enforce"), null, new SimpleMeterRegistry());
         Agent agent = mock(Agent.class);
         when(agent.getName()).thenReturn("release-agent");
         RuntimeContext ctx = RuntimeContext.builder().sessionId("sid-2").build();
@@ -97,15 +121,24 @@ class MissingToolCallGuardMiddlewareTest {
     }
 
     @Test
-    void shadowModeDoesNotBlockStreamEvenWhenJudgeIsSlow() {
-        GuardConfig.MissingToolGuardConfig cfg = new GuardConfig.MissingToolGuardConfig(true, "shadow", "mimo-v2.6-flash", 5000L, 128, 0.75, 2, false, 400, 16);
+    void shadowModeDoesNotBlockStreamAndRecordsLogAsynchronously() throws Exception {
+        CountDownLatch recorded = new CountDownLatch(1);
         MissingToolJudgeClient judgeClient = mock(MissingToolJudgeClient.class);
         when(judgeClient.evaluate(any())).thenReturn(
-            Mono.delay(Duration.ofMillis(800))
-                .map(t -> new MissingToolJudgeClient.JudgeResult("MISSING_TOOL_CALL", 0.9, "query_logs", "slow", 800L, "mimo-v2.6-flash", false))
+            Mono.delay(Duration.ofMillis(150))
+                .map(t -> new MissingToolJudgeClient.JudgeResult(
+                    "MISSING_TOOL_CALL", 0.9, "query_logs", "slow", 150L, "Kev-4b", false,
+                    Map.of("missing_tool_call", 0.9)))
         );
+        GuardJudgeLogStore logStore = mock(GuardJudgeLogStore.class);
+        org.mockito.Mockito.doAnswer(inv -> {
+            recorded.countDown();
+            return null;
+        }).when(logStore).record(any());
+        LLMLogger llmLogger = new LLMLogger();
 
-        MissingToolCallGuardMiddleware mw = new MissingToolCallGuardMiddleware(cfg, judgeClient, new SimpleMeterRegistry());
+        MissingToolCallGuardMiddleware mw = new MissingToolCallGuardMiddleware(
+            config("shadow"), judgeClient, new SimpleMeterRegistry(), logStore, llmLogger, null);
         long startMs = System.currentTimeMillis();
         List<AgentEvent> events = mw.onReasoning(null, RuntimeContext.builder().sessionId("sid-3").build(), sampleInput(), in ->
             Flux.just(new TextBlockDeltaEvent("r1", "b1", "好的，我来帮你查一下。"))
@@ -114,19 +147,8 @@ class MissingToolCallGuardMiddlewareTest {
 
         assertNotNull(events);
         assertEquals(1, events.size());
-        assertTrue(elapsedMs < 300L, "Shadow mode must not block stream; elapsed=" + elapsedMs + "ms");
-    }
-
-    @Test
-    void judgeJsonParserHandlesFencedJsonAndInvalidJsonFailOpen() {
-        MissingToolJudgeClient.JudgeResult ok = MissingToolJudgeClient.parseJudgeJson(
-            "```json\n{\"verdict\":\"MISSING_TOOL_CALL\",\"confidence\":0.88,\"suggested_tool\":\"query_logs\",\"reason\":\"未调用\"}\n```",
-            42L, "mimo-v2.6-flash");
-        assertTrue(ok.isMissingToolCall(0.75));
-        assertEquals("query_logs", ok.suggestedTool());
-
-        MissingToolJudgeClient.JudgeResult bad = MissingToolJudgeClient.parseJudgeJson("not valid json", 10L, "mimo-v2.6-flash");
-        assertTrue(bad.errorFailOpen());
-        assertFalse(bad.isMissingToolCall(0.75));
+        assertTrue(elapsedMs < 120L, "Shadow mode must not block stream; elapsed=" + elapsedMs + "ms");
+        assertTrue(recorded.await(2, TimeUnit.SECONDS));
+        assertEquals(1, llmLogger.getCalls("sid-3").size());
     }
 }
