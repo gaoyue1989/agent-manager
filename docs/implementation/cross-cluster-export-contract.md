@@ -371,13 +371,13 @@ values/manifest 下载成功 → `log.Printf("[export_download] order=%d user=%s
 
 ## 6. charts/oaf-agent（U4，设计 §6）
 
-chart 0.2.0（2026-12-02 生产化改造）起：不建库、不创建 ServiceAccount、不含 router 子路径模式、只挂已存在 PVC。包内容与技能的可修改性有两种二选一的形态——S3 技能托管（`skillsStorage.type=s3`，#931）与已存在 PVC（`persistence.existingClaim`），同时开启被渲染期校验拒绝。values 契约、外部 nginx 接管约定与部署步骤的唯一信息源是 chart 自带的 [README.md](../../charts/oaf-agent/README.md)，本节只列实施口径。
+chart 0.2.0（2026-12-02 生产化改造）起：不建库、不创建 ServiceAccount、不含 router 子路径模式、只挂已存在 PVC。包内容与技能的可修改性仅 S3 技能托管（`skillsStorage.type=s3`，#931）一种形态：`/config/skills` 挂可写 emptyDir、S3 为事实源；已存在 PVC（`persistence.existingClaim`）形态自 2026-12-07（06a25752）起主容器 `/config` 只读挂载、系统技能严格不可变（运行时管理 API 返回 403 read_only）。两形态仍互斥、同开被渲染期校验拒绝。values 契约、外部 nginx 接管约定与部署步骤的唯一信息源是 chart 自带的 [README.md](../../charts/oaf-agent/README.md)，本节只列实施口径。
 
 ### 6.1 文件清单
 
 ```
 charts/oaf-agent/
-├── Chart.yaml               # name: oaf-agent, version: 0.2.0, appVersion: "0.2.0", type: application（形态对齐 charts/oaf-platform/Chart.yaml）
+├── Chart.yaml               # name: oaf-agent, type: application；版本随窗口演进，以 charts/oaf-agent/Chart.yaml 为准（当前 0.2.3，appVersion 固定 "0.2.0"）
 ├── values.yaml              # L0 默认（§6.2）
 ├── ci-values.yaml           # CI 渲染全量对象用的占位必填值（§6.4）
 ├── .helmignore              # 常规
@@ -400,7 +400,7 @@ charts/oaf-agent/
 values 键、必填性与守卫清单以 chart README「values 必填项」为准（单一信息源，此处不复述）。实施口径补充三点：
 
 - `fullnameOverride` 上限 55 字符：现存最长且受 K8s 对象名 63 上限约束的派生名是 Service `{fullname}-blocked`（0.1.0 的 52 由已移除的 `{fullname}-mysql-init` 推出；K8s 并不限制 Deployment 名长度）。
-- `AGENT_WORKSPACE_DIR` 自 0.2.0 起必填且不得位于 `configInjection.dir` 之下：`/config` 挂 PVC 后可写，运行时对该变量的缺省回落会把工作区缓存写进包目录。
+- `AGENT_WORKSPACE_DIR` 自 0.2.0 起必填且不得位于 `configInjection.dir` 之下：运行时对该变量的缺省回落是包目录 configDir；且非 S3 模式（含 PVC）主容器 `/config` 自 2026-12-07（06a25752）只读挂载，越界写入直接报 read-only 而非静默落包；S3 模式 `/config` 仍为可写 emptyDir，工作区落包目录会污染包内容（约束由渲染期校验强制：_helpers.tpl 必填 + 越界 fail，现行有效）。
 - S3 技能托管与 PVC 模式互斥：S3 模式下 `/config/skills` 只是 S3 的本地缓存（业务 Pod 零 PVC），包目录再挂 PVC 会形成第二个技能事实源。导出侧只写 `skillsStorage`，`persistence.*` 由生产覆盖文件提供——开启了 S3 的服务不得再配 PVC（卷布局与 env 要求见 chart README「持久化」）。
 
 自包含红线（设计 §6）：模板**不得出现** `platform-data`、`platform-router`、`platform_config`、平台 backend 地址；namespace 一律 `.Release.Namespace`（不硬编码，oaf-platform 先例 `_helpers.tpl:3-5` 的 oaf.namespace 语义）。
