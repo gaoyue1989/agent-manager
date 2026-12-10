@@ -181,6 +181,60 @@ class SessionContextStoreTest {
     }
 
     @Test
+    void upsertExistingKeyIsExemptFromEntryLimitAtCap() throws Exception {
+        var capped = new SessionContextStore(dataSource, 30_000);
+        ownedBy("u-1");
+        var flags = rowFlags(51);
+        when(entryRows.next()).thenReturn(flags[0], java.util.Arrays.copyOfRange(flags, 1, flags.length));
+        when(entryRows.getString(1)).thenReturn("headline", "o");
+
+        var outcome = capped.upsert("s-1", "u-1", "headline", null, "abc");
+
+        assertEquals(new UpsertOutcome.Accepted("headline", "headline", 3, 3, 30_000, false), outcome);
+        verify(write).executeUpdate();
+        verify(conn).commit();
+        verify(conn, never()).rollback();
+    }
+
+    @Test
+    void upsertRejectsANewKeyOnceEntryLimitIsReached() throws Exception {
+        var capped = new SessionContextStore(dataSource, 30_000);
+        ownedBy("u-1");
+        var flags = rowFlags(50);
+        when(entryRows.next()).thenReturn(flags[0], java.util.Arrays.copyOfRange(flags, 1, flags.length));
+        when(entryRows.getString(1)).thenReturn("o");
+
+        var outcome = capped.upsert("s-1", "u-1", "headline", null, "abc");
+
+        assertEquals(new UpsertOutcome.EntryLimitExceeded(
+            SessionContextStore.DEFAULT_MAX_ENTRIES + 1, SessionContextStore.DEFAULT_MAX_ENTRIES), outcome);
+        verify(conn).rollback();
+        verifyNoInteractions(write);
+    }
+
+    @Test
+    void upsertAllowsTheFiftiethNewKeyAtTheLimitBoundary() throws Exception {
+        var capped = new SessionContextStore(dataSource, 30_000);
+        ownedBy("u-1");
+        var flags = rowFlags(49);
+        when(entryRows.next()).thenReturn(flags[0], java.util.Arrays.copyOfRange(flags, 1, flags.length));
+        when(entryRows.getString(1)).thenReturn("o");
+
+        var outcome = capped.upsert("s-1", "u-1", "headline", null, "abc");
+
+        assertEquals(new UpsertOutcome.Accepted("headline", "headline", 3, 3, 30_000, true), outcome);
+        verify(conn).commit();
+        verify(conn, never()).rollback();
+    }
+
+    private static Boolean[] rowFlags(int rowCount) {
+        var flags = new Boolean[rowCount + 1];
+        java.util.Arrays.fill(flags, true);
+        flags[rowCount] = false;
+        return flags;
+    }
+
+    @Test
     void upsertValidatesInputBeforeOpeningConnection() {
         assertThrows(IllegalArgumentException.class,
             () -> store.upsert("s-1", "u-1", "bad key!", null, "abc"));

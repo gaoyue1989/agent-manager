@@ -173,6 +173,30 @@ class AgentRuntimeServiceHitlTest {
         assertNull(captor.getValue().get(io.agentmanager.framework.mcp.ChatRequestHeaders.class));
     }
 
+    @Test
+    void resumeWithConfirmEventsCarriesSnapshotSystemPromptInMetadata() {
+        // per-turn systemPrompt 链路·恢复段：挂起快照的 systemPrompt 经 buildResumeMsg 写回
+        // 恢复消息 metadata（TurnSystemPromptMiddleware 从末条 USER 消息提取）——不回填则
+        // 恢复轮静默丢失本轮指令（挂起前 ChatStreamController 门控放行的原文不续用）
+        var row = new ConfirmContextStore.StoredRow(
+            List.of(toolUseBlock("call-1")), "reply-1", Instant.now(), null, null, null,
+            "focus on approval flow");
+        when(confirmContextStore.consume(anyString())).thenReturn(row);
+        when(agent.streamEvents(anyList(), any(RuntimeContext.class))).thenReturn(Flux.empty());
+
+        service.resumeWithConfirmEvents(SID, null,
+            List.of(Map.of("tool_call_id", "call-1", "confirmed", true)), null)
+            .collectList().block();
+
+        @SuppressWarnings("unchecked")
+        var captor = org.mockito.ArgumentCaptor.forClass((Class<List<Msg>>) (Class<?>) List.class);
+        verify(agent).streamEvents(captor.capture(), any(RuntimeContext.class));
+        assertEquals("focus on approval flow",
+            captor.getValue().get(0).getMetadata()
+                .get(TurnSystemPromptMiddleware.METADATA_SYSTEM_PROMPT_KEY),
+            "恢复消息 metadata 必须携带挂起快照的 systemPrompt 原文");
+    }
+
     // ---------- 6.3 resumeWithConfirm（同步） ----------
 
     @Test
