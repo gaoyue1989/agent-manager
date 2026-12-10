@@ -73,7 +73,7 @@ X-User-Id: u-{uid}__{buddyKey}
 |---|---|---|---|
 | `message` | string | 与 `fileIds` 二选一 | 用户输入文本 |
 | `sessionId` | string | 否 | 会话 ID；不传由框架自动生成，建议上层按 `{buddyKey}-{uuid}` 生成以便追踪 |
-| `systemPrompt` | string | 否 | **本轮动态人设提示词**。最大长度 `65536` 字符；超限直接返回 SSE error 帧 `system_prompt_too_long: ...`。运行时由 `TurnSystemPromptMiddleware` 追加到基础系统提示词之后（位于 `SessionContextInjectionMiddleware` 之前），不修改框架内置系统提示词 |
+| `systemPrompt` | string | 否 | **本轮动态人设提示词**。最大长度 `65536` 字符；超限直接返回 SSE error 帧 `system_prompt_too_long: ...`。运行时由 `TurnSystemPromptMiddleware` 追加到基础系统提示词之后（位于 `SessionContextInjectionMiddleware` 之前），不修改框架内置系统提示词。前置：运行时 env `AGENT_TURN_SYSTEM_PROMPT_ENABLED=true`（默认 `false`，未开启时本字段被忽略并打 WARN；HITL 快照继承同依赖此开关） |
 | `skills` | string[] | 否 | 本轮允许激活的技能白名单；未传表示不限，传空数组 `[]` 表示禁用所有技能 |
 | `tools` | string[] | 否 | 本轮允许调用的工具白名单；未传表示全部内置工具与 MCP 工具可用 |
 | `fileIds` | string[] | 否 | 先通过 `POST /files/upload` 上传得到的附件 ID 列表 |
@@ -107,7 +107,7 @@ X-User-Id: u-{uid}__{buddyKey}
 
 ```json
 {
-  "decisions": [
+  "results": [
     {
       "tool_call_id": "call_01",
       "confirmed": true
@@ -115,6 +115,8 @@ X-User-Id: u-{uid}__{buddyKey}
   ]
 }
 ```
+
+- **决策项字段**：`tool_call_id`（必填）+ `confirmed`（布尔）；可选 `accept_rule`（缺省 `false`，表示按普通工具确认处理而非接受规则）。注意请求体顶层键是 `results`（不是 `decisions`）。
 
 - **自动继承语义**：恢复流无需上层重复传入 `systemPrompt` 或 `skills`，框架会自动从 `confirm_context` 还原；若恢复过程中触发**嵌套第二次 HITL 挂起**，`systemPrompt` 与 `skills` 同样自动延续快照。
 
@@ -136,7 +138,7 @@ X-User-Id: u-{uid}__{buddyKey}
 
 - **Content-Type**：`multipart/form-data`
 - **表单字段**：`files`（可重复上传多个 `.zip` 文件）
-- **限制**：单次最多 **20** 个 zip 包，单个 zip 最大 **20 MB**；任意一个 zip 校验失败则整体回滚（all-or-nothing），返回 `400`。
+- **限制**：单次最多 **20** 个 zip 包（超限 `400 too_many_files`），单个 zip 最大 **20 MB**（超限 `413 file_too_large`）；zip 结构非法 `400`，任意一个失败整体回滚（all-or-nothing）。
 - **事务与发布行为**：
   1. 校验全部 zip 内包含合法 `SKILL.md` 及元数据；
   2. 写入每个技能目录至 S3 `oaf-skills/{serviceName}/{skillName}/`；
@@ -277,13 +279,15 @@ s3://{bucket}/oaf-skills/{serviceName}/
 |---|---|---|---|
 | `X-User-Id` 格式非法 | HTTP 400 | 不匹配 `^u-\d+(__[a-z0-9][a-z0-9_-]{0,63})?$` | 检查 `buddyKey` 是否为小写字母/数字/`_`/`-` 且长度 `<= 64` |
 | `systemPrompt` 超长 | SSE `error` / HTTP 400 | `system_prompt_too_long` | 截断或精简至 `<= 65536` 字符 |
-| 批量上传超限或包损坏 | HTTP 400 | 文件数 > 20 / 单包 > 20MB / 缺少 `SKILL.md` | 校验 zip 结构后整批重试 |
+| 批量上传文件数超限或包损坏 | HTTP 400 | 文件数 > 20 `too_many_files` / zip 结构非法缺少 `SKILL.md` | 校验 zip 结构后整批重试 |
+| 批量上传单包超限 | HTTP 413 | 单包 > 20MB `file_too_large` | 压缩或拆分超限 zip 后重试 |
 | 跨会话/跨伙伴访问 | HTTP 403 | 会话归属不匹配 | 确认 `sessionId` 与 `X-User-Id` 严格绑定 |
 | HITL 恢复上下文不存在 | HTTP 404 | `ConfirmContextNotFound` | 检查是否已消费或超时过期 |
 
 ### 10.2 上层联调 Checklist
 
 - [ ] 所有请求统一携带 `X-User-Id: u-{uid}__{buddyKey}`，确认同用户不同伙伴会话列表完全隔离
+- [ ] 确认运行时已设 `AGENT_TURN_SYSTEM_PROMPT_ENABLED=true`，否则 `systemPrompt` 静默不生效
 - [ ] 对话请求携带 `systemPrompt` 与 `skills`，验证回复遵循伙伴人设且仅加载白名单技能
 - [ ] 触发 HITL 审批后调用 `/threads/{sid}/confirm-stream`，验证恢复流保持原人设与技能白名单
 - [ ] 调用 `POST /skills/batch` 上传 2+ 个含脚本/二进制资源的技能 zip，验证 S3 生成 `_bundles/{sha256}.tar.gz` 与 `_manifest.json`
