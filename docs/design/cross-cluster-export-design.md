@@ -110,7 +110,7 @@
 > - 不建库：移除 `mysql-init-job.yaml`，checkpoint 库由运维在部署前建好；
 > - 不含 router 子路径模式：`ingress.enabled=false` 时不渲染 Ingress，子路径路由由生产环境单独配置的 nginx 直连 Service 承接；
 > - 不创建 ServiceAccount：业务 Pod 落 namespace default SA，Pod 级 `automountServiceAccountToken: false` 不变；
-> - 只挂已存在 PVC（chart 不创建 PV/PVC）：`persistence.existingClaim` 以两个 subPath 把 `/config` 与 `/data/files` 可写挂进 Pod，包目录为空才播种，之后 PVC 为准——`/config` 可原位修改（skills 下一轮生效，AGENTS.md / mcp-configs 改后 `POST /admin/reload`）；
+> - 只挂已存在 PVC（chart 不创建 PV/PVC）：`persistence.existingClaim` 以两个 subPath 把 `/config` 与 `/data/files` 可写挂进 Pod，包目录为空才播种，之后 PVC 为准——`/config` 可原位修改（skills 下一轮生效，AGENTS.md / mcp-configs 改后 `POST /admin/reload`）。**2026-12-07（chart 0.2.3，06a25752）修正：`/config` 主容器已只读（PVC 与 emptyDir 非 s3 模式均 `readOnly: true`），上述「可原位修改 / `POST /admin/reload`」表述不再成立——技能运行期可变仅 `skillsStorage.type=s3` 形态（`/config/skills` 可写 emptyDir）**；
 > - 与 S3 技能托管（[s3-skill-storage-design-261202.md](s3-skill-storage-design-261202.md)，#931）二选一：`skillsStorage.type=s3` 以 S3 为技能事实源、业务 Pod 零 PVC，与 `persistence.existingClaim` 同时设置被渲染期校验拒绝；导出 values 自带 `skillsStorage.*`，生产覆盖文件只给未开 S3 的服务配 PVC；
 > - 新增 `nodeSelector`、`podSecurityContext` 透传。
 >

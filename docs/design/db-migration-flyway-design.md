@@ -64,6 +64,8 @@
 > 2026-12-02 起迁移目录三段式：V1..V21 冻结于 db/migration，V22 起新增迁移统一放 db/migration-common（SQL 用
 > ${table_prefix} 占位），前缀隔离模式另走 db/migration-prefixed 基线（baselineVersion=0），
 > 见 db-table-prefix-isolation-design-261202.md。
+> 例外：仅无前缀模式需要的迁移可落 db/migration（如 V25），同版本在 db/migration-common 配 ${table_prefix}
+> 变体（如 V26）供前缀模式执行；非前缀模式两目录都在 locations 内，成对迁移靠 IF 守卫幂等。
 
 ### 3.3 升级路径
 
@@ -127,7 +129,7 @@ OR SUBSTRING_INDEX(a.session_id, ':', -1) = su.session_id   -- 规范形态 {use
 
 ## 7. 后续演进纪律（开发规范）
 
-1. **表结构/数据演进一律新增 V 文件**（V21 及此前位于 `agent-framework/src/main/resources/db/migration/`；V22 起新增迁移放 `agent-framework/src/main/resources/db/migration-common/`，SQL 用 ${table_prefix} 占位），命名带来源提交 hash 便于考古；**禁止**回到 Store 构造器手工 DDL、禁止修改已合并的 V 文件（checksum 校验会拒绝启动）。
+1. **表结构/数据演进一律新增 V 文件**（V21 及此前位于 `agent-framework/src/main/resources/db/migration/`；V22 起新增迁移放 `agent-framework/src/main/resources/db/migration-common/`，SQL 用 ${table_prefix} 占位），命名带来源提交 hash 便于考古；**禁止**回到 Store 构造器手工 DDL、禁止修改已合并的 V 文件（checksum 校验会拒绝启动）。例外：仅无前缀模式需要的迁移可落 db/migration（如 V25），同版本在 db/migration-common 配 ${table_prefix} 变体（如 V26）供前缀模式执行；非前缀模式两目录都在 locations 内，成对迁移靠 IF 守卫幂等。
 2. **Expand-Contract**：每个版本只做加法（加表、加列、回填），删列/改列/改名延后一个版本，代码在一个发布周期内兼容新旧两种数据形态。
 3. **"新机制只写新数据"的改动，必须同版本配套回填迁移**——本设计 §1.1 的根因正是 DDL 有自动兜底而数据没有。
 4. **读侧兜底保留**：`/threads` 这类"重建视角"查询对未登记数据做降级合并（本 PR 的双向匹配），作为迁移遗漏时的最后防线。

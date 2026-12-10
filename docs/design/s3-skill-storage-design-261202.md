@@ -26,6 +26,7 @@
 | `SKILL_STORAGE_S3_ACCESS_KEY` | 复用 `FILE_STORAGE_S3_ACCESS_KEY` | Access Key |
 | `SKILL_STORAGE_S3_SECRET_KEY` | 复用 `FILE_STORAGE_S3_SECRET_KEY` | Secret Key |
 | `SKILL_STORAGE_S3_BUCKET` | 复用 `FILE_STORAGE_S3_BUCKET` | Bucket 名 |
+| `SKILL_STORAGE_S3_REGION` | 空（复用 `FILE_STORAGE_S3_REGION`） | S3 region（显式配置时写入客户端） |
 | `SKILL_STORAGE_S3_PREFIX` | 无（`s3` 模式必填） | S3 对象前缀（按服务唯一隔离，如 `oaf-skills/{k8sName}`；为空时启动 fail-fast） |
 | `SKILL_SYNC_INTERVAL_MS` | `5000` | MySQL `skill_revision` 轮询间隔（ms）；`<= 0` 时关闭后台轮询并记录 warn 日志 |
 | `SKILL_UPGRADE_POLICY` | `merge` | `merge`（策略 B，默认）或 `overwrite`（策略 A） |
@@ -63,6 +64,8 @@ CREATE TABLE IF NOT EXISTS ${table_prefix}global_skill_sync (
 - `isReadOnly()` 返回 `false`；`loadDisabledSet()` / `toggleSkill()` 强制走 MySQL `skill_state` 表（绕过 `isSkillsDirWritable()`）。
 - 临时解压目录落 `{workspaceBase}/tmp/skill-upload-*`（避开业务 Pod `/tmp` 不可写）。
 - `uploadSkill` / `deleteSkill` / `writeSkillContent` 均在 MySQL `FOR UPDATE` 事务内完成 S3 写入/删除、`deleted_skills_json` 维护（删除加入墓碑，上传移出墓碑）、`skill_revision + 1`，提交后立即同步本副本本地目录并失效 `SkillBundleService` 版本缓存。
+
+> **补记（2026-12-07 起）**：新增 `POST /skills/batch` 批量上传（一次性行锁 + revision、`_bundles/{sha256}.tar.gz` 确定性归档、原子 `_manifest.json` 发布）；toggle/delete 后 manifest 重发 fail-soft（失败标 dirty 由轮询对账）；`SKILL_STORAGE_S3_REGION` 可配；FILE/SKILL S3 前缀重叠启动 fail-fast（`S3StoragePrefixGuard`）；`_manifest.json` 契约见 `docs/buddy-service-integration.md` §5.4。
 
 ### 4.3 多副本轮询同步（`S3SkillSyncService` 独立单线程调度器）
 由 `S3SkillSyncService` 内部独立 daemon 单线程 `ScheduledExecutorService`（不占用 Spring 2 线程 `@Scheduled` 池；`SKILL_SYNC_INTERVAL_MS <= 0` 时记录 warn 并关闭后台轮询；停机时 `shutdown()` + 5s `awaitTermination`）定时主键点查 `skill_revision`；若 `dbRevision > appliedRevision`，从 S3 拉取到 `skillsDir` 内同卷隐藏目录 `.sync-{rev}-{rand}`（确保与目标目录同挂载点、`ATOMIC_MOVE` 原子替换成立且不丢失 `mtime = dbRevision * 1000L`；`PackageSourceFingerprint` 与 `SkillZipSupport` 均跳过顶层 `.` 隐藏目录），还原 `+x` 后短写锁内原子替换非隐藏技能子目录，更新 `appliedRevision` 并失效 `SkillBundleService` 缓存。`MinioClient` 显式配置 connect=10s / write=30s / read=30s 超时；轮询捕获 `Throwable` 防止 `Error` 静默终止调度，异常 fail-soft 保留当前已生效目录。

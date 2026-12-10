@@ -1,7 +1,8 @@
 # 模型循环输出与工具调用缺失防护设计
 
 - 日期：2026-12-01
-- 状态：**方案设计 / 待 `mimo-v2.6-flash` 效果验证**
+- 状态：**已实施（三守卫中间件装配于 `HarnessAgentFactory` 中间件链）**
+- 现状核对：本文为 2026-12-01 方案设计快照；`ModelOutputLoopGuardMiddleware` / `MissingToolCallGuardMiddleware` / `ToolCallLoopGuardMiddleware` 已装配进 `HarnessAgentFactory`，配置经 `GuardConfig` 装配（env `AGENT_*_GUARD_*`）——**loop 守卫默认开启（enabled=true / mode=enforce），missing-tool 守卫默认关闭（enabled=false，`mimo-v2.6-flash` 效果验证未完成前不放开）**，以下「方案设计」段落按编制时点快照阅读
 - 适用范围：`agent-framework`（AgentScope Java `2.0.4` / `HarnessAgentFactory` 中间件链）
 - 关联组件：`SessionModelMiddleware`、`FallbackModelWrapper`、`ToolCallValidationMiddleware`、`ModelCatalog`、`OtelTracingMiddleware`
 
