@@ -74,6 +74,9 @@ public class SessionCleanupService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SessionContextStore sessionContextStore;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private io.agentmanager.framework.guard.GuardJudgeLogStore guardJudgeLogStore;
+
     public SessionCleanupService(DataSource dataSource,
                                  SessionManager sessionManager,
                                  TurnLeaseStore turnLeaseStore,
@@ -118,6 +121,9 @@ public class SessionCleanupService {
             turnStopStore.deleteBefore(Instant.now().minus(1, ChronoUnit.DAYS));
         }
         toolAuditStore.deleteBefore(Instant.now().minus(toolAuditStore.retentionDays(), ChronoUnit.DAYS));
+        if (guardJudgeLogStore != null) {
+            guardJudgeLogStore.deleteBefore(Instant.now().minus(guardJudgeLogStore.retentionDays(), ChronoUnit.DAYS));
+        }
         int retentionDays = sessionRetentionDays();
         int stateCleaned = 0;
         int fsCleaned = 0;

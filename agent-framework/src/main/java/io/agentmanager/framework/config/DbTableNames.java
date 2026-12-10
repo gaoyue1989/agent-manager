@@ -16,6 +16,7 @@ public final class DbTableNames {
     public static final String LOGICAL_CONFIRM_CONTEXT = "confirm_context";
     public static final String LOGICAL_TURN_LEASE = "turn_lease";
     public static final String LOGICAL_TOOL_AUDIT_LOG = "tool_audit_log";
+    public static final String LOGICAL_GUARD_JUDGE_LOG = "guard_judge_log";
     public static final String LOGICAL_FILE_ASSET = "file_asset";
     public static final String LOGICAL_MODEL_CONFIG = "model_config";
     public static final String LOGICAL_UI_CONTEXT = "ui_context";
@@ -42,6 +43,7 @@ public final class DbTableNames {
             Map.entry(LOGICAL_CONFIRM_CONTEXT, prefix + LOGICAL_CONFIRM_CONTEXT),
             Map.entry(LOGICAL_TURN_LEASE, prefix + LOGICAL_TURN_LEASE),
             Map.entry(LOGICAL_TOOL_AUDIT_LOG, prefix + LOGICAL_TOOL_AUDIT_LOG),
+            Map.entry(LOGICAL_GUARD_JUDGE_LOG, prefix + LOGICAL_GUARD_JUDGE_LOG),
             Map.entry(LOGICAL_FILE_ASSET, prefix + LOGICAL_FILE_ASSET),
             Map.entry(LOGICAL_MODEL_CONFIG, prefix + LOGICAL_MODEL_CONFIG),
             Map.entry(LOGICAL_UI_CONTEXT, prefix + LOGICAL_UI_CONTEXT),
@@ -118,6 +120,10 @@ public final class DbTableNames {
 
     public String toolAuditLog() {
         return prefix + LOGICAL_TOOL_AUDIT_LOG;
+    }
+
+    public String guardJudgeLog() {
+        return prefix + LOGICAL_GUARD_JUDGE_LOG;
     }
 
     public String fileAsset() {

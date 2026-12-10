@@ -10,7 +10,8 @@ type Field struct {
 	Required    bool   `json:"required"`              // 清除该键时拒绝（防误清，非全局完整性检查）
 	Sensitive   bool   `json:"sensitive"`             // true → 平台级渲染进 Secret / 服务级路由进服务 Secret；页面掩码
 	Multiline   bool   `json:"multiline"`             // JDBC URL 等长值用 textarea
-	Placeholder string `json:"placeholder,omitempty"` // 页面占位提示（不作为值）
+	Placeholder  string `json:"placeholder,omitempty"` // 页面占位提示（不作为值）
+	PlatformOnly bool   `json:"-"`
 }
 
 // Group 配置分组（页面 section 与 Secret 范畴）。
@@ -64,10 +65,10 @@ var template = []Group{
 			{EnvKey: "OPENSANDBOX_SERVER_URL", Label: "Server 地址", Required: true, Placeholder: "host:8090"},
 			{EnvKey: "OPENSANDBOX_API_KEY", Label: "API Key", Sensitive: true},
 			{EnvKey: "SANDBOX_IMAGE", Label: "沙箱镜像", Placeholder: "opensandbox/code-interpreter:v1.1.0"},
-			{EnvKey: "SANDBOX_TASK_EXECUTOR_IMAGE", Label: "沙箱 Task Executor 镜像", Placeholder: "docker.io/opensandbox/task-executor:release-1.1.0"},
-			{EnvKey: "SANDBOX_EXECD_IMAGE", Label: "沙箱 Execd 镜像", Placeholder: "docker.io/opensandbox/execd:release-1.1.0"},
-			{EnvKey: "SKILLSYNC_MODE", Label: "技能同步模式", Placeholder: "http / hostpath"},
-			{EnvKey: "SKILLSYNC_HOST_ROOT", Label: "宿主机技能根目录", Placeholder: "/var/lib/agent-skills"},
+			{EnvKey: "SANDBOX_TASK_EXECUTOR_IMAGE", Label: "沙箱 Task Executor 镜像", Placeholder: "docker.io/opensandbox/task-executor:release-1.1.0", PlatformOnly: true},
+			{EnvKey: "SANDBOX_EXECD_IMAGE", Label: "沙箱 Execd 镜像", Placeholder: "docker.io/opensandbox/execd:release-1.1.0", PlatformOnly: true},
+			{EnvKey: "SKILLSYNC_MODE", Label: "技能同步模式", Placeholder: "http / hostpath", PlatformOnly: true},
+			{EnvKey: "SKILLSYNC_HOST_ROOT", Label: "宿主机技能根目录", Placeholder: "/var/lib/agent-skills", PlatformOnly: true},
 			// SANDBOX_TIMEOUT_MINUTES 语义升级（sandbox-pool-opensandbox-design §4.4）：
 			// 「创建时一次性超时」→「生命周期 TTL（随 turn 续期刷新）」，基线默认 60 → 30
 			{EnvKey: "SANDBOX_TIMEOUT_MINUTES", Label: "生命周期 TTL(分钟)", Placeholder: "30"},

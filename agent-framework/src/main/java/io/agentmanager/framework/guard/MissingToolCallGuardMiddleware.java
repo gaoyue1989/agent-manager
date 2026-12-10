@@ -1,8 +1,11 @@
 package io.agentmanager.framework.guard;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -11,8 +14,12 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import io.agentmanager.framework.config.GuardConfig;
+import io.agentmanager.framework.service.LLMLogger;
 import io.agentmanager.framework.service.PresetAnswerMiddleware;
+import io.agentmanager.framework.service.SessionKeyResolver;
 import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentEvent;
@@ -52,18 +59,37 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
         Pattern.CASE_INSENSITIVE
     );
 
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
     private final GuardConfig.MissingToolGuardConfig config;
     private final MissingToolJudgeClient judgeClient;
     private final MeterRegistry meterRegistry;
+    private final GuardJudgeLogStore guardJudgeLogStore;
+    private final LLMLogger llmLogger;
+    private final SessionKeyResolver sessionKeyResolver;
 
     public MissingToolCallGuardMiddleware(
         GuardConfig.MissingToolGuardConfig config,
         MissingToolJudgeClient judgeClient,
         MeterRegistry meterRegistry
     ) {
+        this(config, judgeClient, meterRegistry, null, null, null);
+    }
+
+    public MissingToolCallGuardMiddleware(
+        GuardConfig.MissingToolGuardConfig config,
+        MissingToolJudgeClient judgeClient,
+        MeterRegistry meterRegistry,
+        GuardJudgeLogStore guardJudgeLogStore,
+        LLMLogger llmLogger,
+        SessionKeyResolver sessionKeyResolver
+    ) {
         this.config = config != null ? config : GuardConfig.MissingToolGuardConfig.defaults();
         this.judgeClient = judgeClient;
         this.meterRegistry = meterRegistry;
+        this.guardJudgeLogStore = guardJudgeLogStore;
+        this.llmLogger = llmLogger;
+        this.sessionKeyResolver = sessionKeyResolver;
     }
 
     @Override
@@ -162,15 +188,16 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
             MissingToolJudgeClient.JudgeRequest judgeReq = buildJudgeRequest(input, replyText);
             return judgeClient.evaluate(judgeReq)
                 .flatMapMany(result -> {
-                    recordJudgeMetric(result);
-                    String sid = ctx != null ? ctx.getSessionId() : null;
-                    if (result.isMissingToolCall(config.minConfidence())) {
+                    boolean nudgeTriggered = result.isMissingToolCall(config.minConfidence());
+                    recordJudgeOutcome(ctx, "enforce", judgeReq, result, nudgeTriggered);
+                    String sid = resolveSessionId(ctx);
+                    if (nudgeTriggered) {
                         log.warn("[missing-tool-guard][enforce] judge detected missing tool call (sid={}, model={}, confidence={}, suggested={}, latency={}ms, reason={})",
-                            sid, result.judgeModel(), result.confidence(), result.suggestedTool(), result.latencyMs(), result.reason());
+                            sid, result.model(), result.confidence(), result.suggestedTool(), result.latencyMs(), result.reason());
                         return executeNudge(agent, ctx, input, next, mode, nudgeState, replyText, "llm_judge", result.suggestedTool());
                     }
                     log.debug("[missing-tool-guard][enforce] judge passed (sid={}, model={}, verdict={}, confidence={}, latency={}ms)",
-                        sid, result.judgeModel(), result.verdict(), result.confidence(), result.latencyMs());
+                        sid, result.model(), result.verdict(), result.confidence(), result.latencyMs());
                     return Flux.empty();
                 });
         }));
@@ -183,7 +210,7 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
         String replyText,
         int replyLen
     ) {
-        String sid = ctx != null ? ctx.getSessionId() : null;
+        String sid = resolveSessionId(ctx);
         String ruleHit = checkDeterministicRules(agent, ctx, input, replyText, replyLen);
         if (ruleHit != null) {
             recordLayerMetric(ruleHit, "shadow_hit");
@@ -197,13 +224,13 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
         judgeClient.evaluate(judgeReq)
             .onErrorResume(err -> Mono.empty())
             .subscribe(result -> {
-                recordJudgeMetric(result);
+                recordJudgeOutcome(ctx, "shadow", judgeReq, result, false);
                 if (result.isMissingToolCall(config.minConfidence())) {
                     log.warn("[missing-tool-guard][shadow] judge hit (sid={}, model={}, confidence={}, suggested={}, latency={}ms, reason={})",
-                        sid, result.judgeModel(), result.confidence(), result.suggestedTool(), result.latencyMs(), result.reason());
+                        sid, result.model(), result.confidence(), result.suggestedTool(), result.latencyMs(), result.reason());
                 } else {
                     log.debug("[missing-tool-guard][shadow] judge completed (sid={}, model={}, verdict={}, confidence={}, latency={}ms)",
-                        sid, result.judgeModel(), result.verdict(), result.confidence(), result.latencyMs());
+                        sid, result.model(), result.verdict(), result.confidence(), result.latencyMs());
                 }
             });
     }
@@ -421,13 +448,97 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
         }
     }
 
+    private void recordJudgeOutcome(
+        RuntimeContext ctx,
+        String mode,
+        MissingToolJudgeClient.JudgeRequest req,
+        MissingToolJudgeClient.JudgeResult result,
+        boolean nudgeTriggered
+    ) {
+        recordJudgeMetric(result);
+        String sid = resolveSessionId(ctx);
+        String model = result.model() != null ? result.model() : "";
+        if (llmLogger != null && sid != null && !sid.isBlank()) {
+            Map<String, Object> reqInfo = new LinkedHashMap<>();
+            reqInfo.put("caller", "missing_tool_guard");
+            reqInfo.put("mode", mode);
+            reqInfo.put("model", model);
+            reqInfo.put("user_goal", req.userGoal());
+            reqInfo.put("assistant_reply", req.assistantReply());
+            reqInfo.put("available_tools_count", req.availableTools() != null ? req.availableTools().size() : 0);
+
+            Map<String, Object> respInfo = new LinkedHashMap<>();
+            respInfo.put("verdict", result.verdict());
+            respInfo.put("confidence", result.confidence());
+            respInfo.put("suggested_tool", result.suggestedTool());
+            respInfo.put("nudge_triggered", nudgeTriggered);
+            respInfo.put("error_fail_open", result.errorFailOpen());
+            respInfo.put("latency_ms", result.latencyMs());
+            respInfo.put("reason", result.reason());
+            respInfo.put("probs", result.probs());
+            llmLogger.logCall(sid, reqInfo, respInfo);
+        }
+        if (guardJudgeLogStore != null) {
+            guardJudgeLogStore.record(new GuardJudgeLogStore.GuardJudgeRecord(
+                sid != null ? sid : "",
+                "",
+                mode,
+                model,
+                result.verdict() != null ? result.verdict() : "COMPLETED",
+                result.confidence(),
+                result.suggestedTool() != null ? result.suggestedTool() : "",
+                nudgeTriggered,
+                result.errorFailOpen(),
+                (int) Math.min(Integer.MAX_VALUE, Math.max(0L, result.latencyMs())),
+                toJsonQuietly(result.probs()),
+                toJsonQuietly(req),
+                result.reason() != null ? result.reason() : "",
+                Instant.now()
+            ));
+        }
+    }
+
+    private String resolveSessionId(RuntimeContext ctx) {
+        if (ctx == null) {
+            return null;
+        }
+        if (sessionKeyResolver != null) {
+            String resolved = sessionKeyResolver.canonicalSessionId(ctx);
+            if (resolved != null && !resolved.isBlank()) {
+                return resolved;
+            }
+        }
+        return ctx.getSessionId();
+    }
+
+    private static String toJsonQuietly(Object obj) {
+        if (obj == null) {
+            return null;
+        }
+        try {
+            return OBJECT_MAPPER.writeValueAsString(obj);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private void recordJudgeMetric(MissingToolJudgeClient.JudgeResult result) {
         if (meterRegistry != null) {
+            String model = result.model() != null && !result.model().isBlank() ? result.model() : "unknown";
+            String verdict = result.verdict() != null ? result.verdict() : "unknown";
+            String outcome = result.errorFailOpen()
+                ? "fail_open"
+                : ("MISSING_TOOL_CALL".equalsIgnoreCase(verdict) ? "missing" : "completed");
             meterRegistry.counter(
                 "agent.guard.missing_tool.judge",
-                "verdict", result.verdict() != null ? result.verdict() : "unknown",
-                "model", result.judgeModel() != null ? result.judgeModel() : "unknown"
+                "verdict", verdict,
+                "model", model
             ).increment();
+            meterRegistry.timer(
+                "agent.guard.missing_tool.judge.latency",
+                "model", model,
+                "outcome", outcome
+            ).record(Math.max(0L, result.latencyMs()), TimeUnit.MILLISECONDS);
         }
     }
 

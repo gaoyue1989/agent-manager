@@ -297,14 +297,18 @@ agent:
     missing-tool:
       enabled: ${AGENT_GUARD_MISSING_TOOL_ENABLED:false}
       mode: ${AGENT_GUARD_MISSING_TOOL_MODE:shadow}
-      model-id: ${AGENT_GUARD_MISSING_TOOL_MODEL_ID:mimo-v2.6-flash}
+      endpoint: ${AGENT_GUARD_MISSING_TOOL_ENDPOINT:https://api.siliconflow.cn/v1/systemone}
+      api-key: ${AGENT_GUARD_MISSING_TOOL_API_KEY:}
+      model-id: ${AGENT_GUARD_MISSING_TOOL_MODEL_ID:Kev-4b}
       timeout-ms: ${AGENT_GUARD_MISSING_TOOL_TIMEOUT_MS:5000}
-      max-tokens: ${AGENT_GUARD_MISSING_TOOL_MAX_TOKENS:128}
       min-confidence: ${AGENT_GUARD_MISSING_TOOL_MIN_CONFIDENCE:0.75}
+      clarify-suppress-threshold: ${AGENT_GUARD_MISSING_TOOL_CLARIFY_SUPPRESS_THRESHOLD:0.65}
+      choice-min-confidence: ${AGENT_GUARD_MISSING_TOOL_CHOICE_MIN_CONFIDENCE:0.30}
       max-nudges: ${AGENT_GUARD_MISSING_TOOL_MAX_NUDGES:2}
       judge-all-no-tool-turns: ${AGENT_GUARD_MISSING_TOOL_JUDGE_ALL:false}
       short-reply-max-chars: ${AGENT_GUARD_MISSING_TOOL_SHORT_REPLY_MAX_CHARS:400}
       max-concurrent-judges: ${AGENT_GUARD_MISSING_TOOL_MAX_CONCURRENT_JUDGES:16}
+      log-retention-days: ${AGENT_GUARD_MISSING_TOOL_LOG_RETENTION_DAYS:14}
   harness:
     # ReAct 推理
     max-iters: ${AGENT_REACT_MAX_ITERS:20}
