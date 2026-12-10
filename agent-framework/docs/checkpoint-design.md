@@ -2,10 +2,10 @@
 
 **版本:** v2.1.0 (Java)
 **日期:** 2026-08-06
-**复核日期:** 2026-10-01
+**复核日期:** 2026-12-11
 
 > **现状核对（2026-09-26）**：本篇被 docs/README.md 列为 **schema 权威**，但头部日期停在 2026-08-06，
-> 且 SDK 已从 2.0.0 升到 **2.0.3**——带来 `agent_state` 的 `version` 列与 CAS 乐观锁语义（见 §10，
+> 且 SDK 已从 2.0.0 升到 **2.0.4**——带来 `agent_state` 的 `version` 列与 CAS 乐观锁语义（见 §10，
 > 另见 [history-agentstate-design.md](history-agentstate-design.md) §10）。
 > 本版订正组件版本、补齐 §5.1 的 version/CAS 说明、补全 §4.1 尾注漏掉的三张表。
 > **权威范围**：§5 的表结构为权威；§2.3 组件树为快照，最新以 [../AGENTS.md](../AGENTS.md) 为准。
@@ -20,10 +20,10 @@ Agent Framework 使用 **AgentScope MySQL 扩展**实现会话持久化。通过
 
 | 组件 | 版本 | 用途 |
 |------|------|------|
-| agentscope-extensions-mysql | 2.0.3 | MysqlDistributedStore (MysqlAgentStateStore + JdbcStore) |
-| agentscope-harness | 2.0.3 | HarnessAgent + Workspace + Filesystem |
-| agentscope-core | 2.0.3 | RuntimeContext / AgentState |
-| agentscope-extensions-model-openai | 2.0.3 | OpenAI 兼容 LLM |
+| agentscope-extensions-mysql | 2.0.4 | MysqlDistributedStore (MysqlAgentStateStore + JdbcStore) |
+| agentscope-harness | 2.0.4 | HarnessAgent + Workspace + Filesystem |
+| agentscope-core | 2.0.4 | RuntimeContext / AgentState |
+| agentscope-extensions-model-openai | 2.0.4 | OpenAI 兼容 LLM |
 | MySQL Connector/J | 8.x | JDBC 驱动 |
 | HikariCP | 5.x | 连接池 |
 
@@ -184,21 +184,26 @@ CREATE TABLE IF NOT EXISTS agent_state (
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 ```
 
-> ⚠️ **上表是 2.0.0 时的 DDL 快照。** agentscope **2.0.3** 的 `MysqlAgentStateStore` 改用
-> `namespace_path` / `item_key` / `version` 三列并启用**乐观锁 CAS** 写入。
+> ⚠️ **上表是 2.0.0 时的 DDL 快照。** agentscope **2.0.x** 的 `MysqlAgentStateStore` 在保留
+> `session_id` / `state_key` / `item_index` 结构的基础上新增 `version BIGINT NOT NULL DEFAULT 0`
+> 列并启用**乐观锁 CAS**（`UPDATE … AND version = ?`）写入；列名并非
+> `namespace_path` / `item_key`（那是 `agent_fs` / JdbcStore 的列）。
 > 实际表结构由 SDK 在 `createIfNotExist=true` 时自建，**以 `DESCRIBE agent_state` 的实际输出为准**。
 > CAS 与 `conflictPolicy` 的行为分析见 [history-agentstate-design.md](history-agentstate-design.md) §10。
 
 ```sql
 CREATE TABLE IF NOT EXISTS agent_fs (
-    namespace  VARCHAR(255) NOT NULL,
-    path       VARCHAR(512) NOT NULL,
-    content    LONGBLOB,
-    metadata   TEXT,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (namespace, path)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    namespace_path VARCHAR(512) NOT NULL,
+    item_key       VARCHAR(255) NOT NULL,
+    value_json     LONGTEXT NOT NULL,
+    version        BIGINT NOT NULL,
+    updated_at     BIGINT NOT NULL,
+    PRIMARY KEY (namespace_path, item_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
+
+> ⚠️ 上表以 SDK `MysqlJdbcStoreDialect` 自建 DDL 为准（框架 `JdbcStore.initializeSchema(true)` 建
+> `agent_fs`），**以 `DESCRIBE agent_fs` 的实际输出为准**。
 
 **内置路由规则**（框架自动将以下路径路由到 `agent_fs`）:
 

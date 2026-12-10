@@ -1,6 +1,6 @@
 # 会话管理 API 对接规范
 
-> 版本：v1.2 | 更新：2026-10-01
+> 版本：v1.3 | 更新：2026-12-09
 >
 > **现状核对（2026-10-01，master `4a4dea8`）**：本版增量——ASKING 拒绝机制更新为 `/chat` 入口
 > 预检 `turn_pending_confirm`（2026-09-27 起）；`/subscribe` 明确不读 `Last-Event-ID`；

@@ -271,7 +271,7 @@ K8s Pod 内连接容器外 MySQL 需使用 Docker 网关 IP `172.20.0.1` 代替 
 | `AGENT_CLEANUP_TURN_LEASE_TTL_SECONDS` | int | `60` | `turn_lease` 租约 TTL（秒） |
 | `AGENT_CLEANUP_TURN_LEASE_RENEW_SECONDS` | int | `20` | turn 续租间隔（秒） |
 | `AGENT_CLEANUP_AUDIT_RETENTION_DAYS` | int | `30` | `tool_audit_log` 保留天数 |
-| `AGENT_CLEANUP_SESSION_RETENTION_DAYS` | int | `7` | `agent_state` / `agent_fs` 保留天数 |
+| `AGENT_CLEANUP_SESSION_RETENTION_DAYS` | int | `30` | `agent_state` / `agent_fs` 保留天数（2026-12-07 起默认 30，原 7） |
 | `AGENT_CLEANUP_SKILL_CACHE_GC_ENABLED` | bool | `true` | 本地技能同步缓存定时 GC 开关 |
 | `AGENT_CLEANUP_SKILL_CACHE_RETENTION_DAYS` | int | `2` | 技能缓存文件保留天数 |
 | `AGENT_CLEANUP_SKILL_CACHE_MAX_TOTAL_MB` | int | `5120` | 技能缓存目录总容量上限（MiB） |
@@ -332,10 +332,10 @@ K8s Pod 内连接容器外 MySQL 需使用 Docker 网关 IP `172.20.0.1` 代替 
 | `AGENT_MEMORY_FLUSH_THROTTLE_MINUTES` | int | `10` | 记忆 flush 节流（分钟） |
 | `AGENT_MEMORY_CONSOLIDATION_MAX_TOKENS` | int | `8000` | 记忆整合单次处理上限（tokens） |
 | `AGENT_MEMORY_CONSOLIDATION_MIN_GAP_MINUTES` | int | `60` | 两次整合最小间隔（分钟） |
-| `AGENT_COMPACTION_TRIGGER_MESSAGES` | int | `30` | 上下文压缩触发条数（与 token 阈值任一命中即压缩，0 = 关闭消息数触发） |
-| `AGENT_COMPACTION_TRIGGER_TOKENS` | int | `80000` | 上下文压缩 token 估算阈值：`>0` 固定阈值；`0` = 动态（模型上下文窗口 - `AGENT_COMPACTION_RESERVED_TOKENS`，模型未上报窗口时回退 160k） |
-| `AGENT_COMPACTION_RESERVED_TOKENS` | int | `20000` | 动态 token 触发时预留给压缩请求（摘要 prompt + 输出）的窗口，仅 `AGENT_COMPACTION_TRIGGER_TOKENS=0` 生效 |
-| `AGENT_COMPACTION_KEEP_MESSAGES` | int | `10` | 压缩后保留条数 |
+| `AGENT_COMPACTION_TRIGGER_MESSAGES` | int | `30` | ⚠️ 2026-12-04 自适应压缩改造后不再被消费（两条压缩路径均硬编码 `triggerMessages=0`，消息数触发永久关闭），保留仅为兼容存量 env |
+| `AGENT_COMPACTION_TRIGGER_TOKENS` | int | `80000` | ⚠️ 不再被消费。实际压缩触发由 AdaptiveCompactionMiddleware 按轮动态推导：`T3 = min(⌊0.72·U⌋, softCap)`，`U = max(W − 输出/思考预留 − System+Tools 开销, 6000)`，W=会话模型窗口（未配兜底 128,000）；可调上限经 `AGENT_COMPACTION_SOFT_CAP_TOKENS`（默认 240000） |
+| `AGENT_COMPACTION_RESERVED_TOKENS` | int | `20000` | ⚠️ 不再被消费（仅传入永不触发的 SDK 内置 emergencyCompact 兜底配置）；自适应路径的输出预留由 computePlan 按 maxTokens/窗口比例推导 |
+| `AGENT_COMPACTION_KEEP_MESSAGES` | int | `10` | ⚠️ 不再被消费；自适应压缩保留条数硬编码 10，且保留尾实际按 keepTokens（≈15%×T3 经 CJK 换算缩放）截断（机制详见 [adaptive-compaction-optimization.md](../../docs/implementation/adaptive-compaction-optimization.md) §3） |
 | `AGENT_COMPACTION_FLUSH_BEFORE_COMPACT` | bool | `true` | 压缩前先刷写记忆（记忆关闭时失效） |
 | `AGENT_COMPACTION_OFFLOAD_BEFORE_COMPACT` | bool | `true` | 压缩前先落盘会话 |
 | `AGENT_DB_POOL_MAX_SIZE` | int | `10` | HikariCP 最大连接数 |
@@ -562,9 +562,9 @@ LLM 推理 → 选择工具 (如 get_weather)
 | PUT | `/skills/{name}/toggle` | 启停切换 |
 | GET/PUT | `/skills/{name}/content` | 读 / 写 SKILL.md |
 | GET | `/skills/{name}/download` | 下载 Skill 整目录为 zip |
-| GET | `/skills/users`、`/skills/users/{userId}` | 用户个人技能（L4）索引 / 列表 |
-| GET/PUT/DELETE | `/skills/users/{userId}/{name}` | 读 / 写 / 删个人技能（删除写 tombstone） |
-| POST | `/skills/users/{userId}/{name}/sync-from-package` | 包内基线下发为个人版 |
+| GET | `/skills/users` | 当前用户（X-User-Id 头）个人技能（L4）索引（含 skills 与 tombstones） |
+| GET/PUT/DELETE | `/skills/users/{name}` | 读 / 写 / 删个人技能（用户身份取 X-User-Id 请求头，缺失/非法→400；删除写 tombstone） |
+| POST | `/skills/users/{name}/sync-from-package` | 包内基线下发为个人版 |
 | GET | `/mcp` | MCP 服务器列表 |
 | GET | `/tools?includeInternal=true` | 工具列表（MCP + 自定义 + SDK 内置三段） |
 | GET | `/mcp/{server}/resources`、`/mcp/{server}/resources/ui` | MCP 资源 / ui:// 资源 |

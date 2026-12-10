@@ -85,7 +85,7 @@ OAF 服务发布平台（v2）：上传符合规范的 **OAF 配置包**，经 K
 
 ### 数据库演进（Flyway，红线）
 
-**agent-framework 的表结构/数据演进一律新增 Flyway 迁移文件**（`agent-framework/src/main/resources/db/migration/V<N>__<描述>.sql`，启动自动执行、存量库自动基线），**禁止**在 Store 构造器或请求路径里手工 DDL（该模式已移除），禁止修改已合并的 V 文件（checksum 校验会拒绝启动）；"新机制只写新数据"的改动必须同版本配套存量回填迁移（见 docs/design/db-migration-flyway-design.md §7）。
+**agent-framework 的表结构/数据演进一律新增 Flyway 迁移文件**（V21 及此前在 `agent-framework/src/main/resources/db/migration/`；V22 起新增迁移放 `agent-framework/src/main/resources/db/migration-common/`、SQL 用 ${table_prefix} 占位，仅无前缀需要的迁移落 db/migration 并在 migration-common 配前缀变体，启动自动执行、存量库自动基线，目录约定见 docs/design/db-migration-flyway-design.md §7），**禁止**在 Store 构造器或请求路径里手工 DDL（该模式已移除），禁止修改已合并的 V 文件（checksum 校验会拒绝启动）；"新机制只写新数据"的改动必须同版本配套存量回填迁移（见 docs/design/db-migration-flyway-design.md §7）。
 
 ---
 
@@ -116,8 +116,8 @@ OAF 服务发布平台（v2）：上传符合规范的 **OAF 配置包**，经 K
 ├── frontend/           # Next.js 控制台（JWT 登录/用户侧工作空间/运维侧治理/发布助手对话）
 ├── agent-framework/    # 业务 Agent 运行时（Java）→ agent-framework/AGENTS.md
 ├── release-agent/      # 智能发布助手 OAF 包源文件
-├── manifests/          # 平台自举清单（platform/platform-router/platform-ingress/frontend.yaml + ci/ CI overlay）
-├── charts/             # Helm Charts：oaf-platform（离线部署）+ oaf-agent（跨集群导出交付）
+├── manifests/          # 平台自举清单（platform/platform-router/platform-ingress/frontend.yaml + skills-syncd-daemonset.yaml + ci/ CI overlay）
+├── charts/             # Helm Charts：oaf-platform（离线部署）+ oaf-agent（跨集群导出交付）+ skills-syncd（技能增量同步 DaemonSet，直连 S3/MinIO）
 ├── e2e/                # 全流程回归脚本（console-split 按模块套件 + 存量 A~E 场景）→ e2e 内 package.json
 ├── demo/               # 演示工程：order-fulfillment（多 Agent 协同）与 browser-takeover（浏览器人工接管）
 ├── scripts/            # 辅助脚本（每日更新日志 gen-daily-changelog.sh）

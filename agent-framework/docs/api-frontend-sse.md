@@ -38,7 +38,7 @@
 6. [Agent 信息接口](#6-agent-信息接口)
 7. [工具与 MCP 接口](#7-工具与-mcp-接口)
 8. [Skill 管理与 /引用接口](#8-skill-管理与-引用接口)
-9. [SSE 事件词表（完整）](#9-sse-事件词表完整)
+9. [SSE 事件词表（常用）](#9-sse-事件词表常用)
 10. [模型管理接口](#10-模型管理接口)
 11. [运维接口（OAF 热加载）](#11-运维接口oaf-热加载)
 12. [错误处理](#12-错误处理)
@@ -113,18 +113,24 @@ Accept: text/event-stream
   "userId": "alice",
   "sessionId": "my-session-1",
   "fileIds": [],
-  "skills": ["refund"]
+  "skills": ["refund"],
+  "tools": ["query", "get_order"],
+  "presetTurn": { "question": "总结今天的头条", "answer": "今天共有三条要闻：……" },
+  "systemPrompt": "你是发布评审专家"
 }
 ```
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `message` | String | ⚠️ | 用户消息内容（`message` 与 `fileIds` 至少填一项） |
+| `message` | String | ⚠️ | 用户消息内容（`message`、`fileIds`、`presetTurn` 至少提供其一） |
 | `userId` | String | ❌ | 用户标识，默认 `debug-user`（`X-User-Id` Header 优先） |
 | `sessionId` | String | ❌ | 会话 ID（不传则自动生成 UUID） |
 | `model` | String | ❌ | 会话级模型选择（`model_config.id`）。`""`/`"system"` 清除覆盖回默认；未知或已停用 → error 帧 `unknown_model` / `model_disabled` |
 | `fileIds` | Array\<String\> | ⚠️ | 上传文件 ID 列表 |
 | `skills` | Array\<String\> | ❌ | 本轮可用技能白名单（**缺省 = 全部**；`[]` = 无技能；仅本轮生效，不落库、不跨轮沿用；白名单外技能不进 `<available_skills>`、不可 `load_skill_through_path` 加载、`/Skill` 不注入；未知技能名忽略、已禁用技能剔除） |
+| `tools` | Array\<String\> | ❌ | 本轮可用工具白名单（缺省 = 全部；`[]` = 仅内置；仅本轮生效、不落库；作用域限 MCP+自定义工具，内置工具恒可见；名单可用裸名或 `mcp__{server}__{tool}`，可传清单见 GET /tools 的 sessionTools） |
+| `presetTurn` | Object（{question, answer}） | ❌ | 预置一问一答轮：question/answer 原样写入会话历史、不触达真实模型；与 message/fileIds 互斥（冲突报 `preset_turn_conflict`；question/answer 缺失报 `preset_turn_invalid`） |
+| `systemPrompt` | String | ❌ | 本轮 system prompt 覆盖（仅 `AGENT_TURN_SYSTEM_PROMPT_ENABLED=true` 时生效，关闭时忽略；超长报 `system_prompt_too_long`） |
 
 **新会话 SSE 响应示例（2026-11-11 起每帧带 `session_id`；末帧 AGENT_END 带 turn 级汇总）：**
 
@@ -1133,7 +1139,7 @@ GET /skills/manage
 | 端点 | 方法 | 说明 | 响应 |
 |------|------|------|------|
 | `/skills/manage` | GET | 全部技能（含禁用项，多一个 `enabled`） | `[{name, description, enabled, ...}]` |
-| `/skills/available` | GET | `@` 补全候选。按 `X-User-Id`（或 `?userId=`）合并该用户 L4 | `[{name, description}]` |
+| `/skills/available` | GET | `/` 补全候选。按 `X-User-Id`（或 `?userId=`）合并该用户 L4 | `[{name, description}]` |
 | `/skills/parse-refs?message=` | GET | 预览消息中的 `/Skill` 解析 | `{skills:[...], count}` |
 | `/skills/upload` | POST | 上传 zip 格式的 Skill 包（multipart `file`，≤20MB） | `{name, message, skill?}` |
 | `/skills/{name}` | DELETE | 删除指定 Skill（校验无 `..` / `/` / `\` 开头 `.`） | `{name, message}` |
@@ -1141,13 +1147,14 @@ GET /skills/manage
 | `/skills/{name}/content` | GET | 读取 SKILL.md 内容 | `{name, content}` |
 | `/skills/{name}/content` | PUT | 修改 SKILL.md 内容，body `{content}`（≤100KB） | `{name, message}` |
 | `/skills/{name}/download` | GET | 下载技能整目录为 zip（`{name}.zip`，含 scripts 等资源） | `application/zip` 附件 |
+| `/skills/batch` | POST | 批量上传 zip 技能包（multipart `files`，≤20 个、单包 ≤20MB，整批原子校验；S3 模式递增 revision 原子发布 `_manifest.json`） | `{names, count, revision}` |
 
 **用户个人技能（L4）：** 用户身份取网关注入的 `X-User-Id` 请求头（缺失/非法 400），URL 不携带 userId。
 
 | 端点 | 方法 | 说明 | 响应 |
 |------|------|------|------|
 | `/skills/users` | GET | 当前用户的 L4 技能（每项含 `description`/`enabled`/`updatedAt`） | `{userId, skills, tombstones}` |
-| `/skills/users/{name}` | GET | 读单个个人技能。query `file` 默认 `SKILL.md`（只读） | `{userId, name, content, source, hasUserOverride, version, files, userOverrideExists}` |
+| `/skills/users/{name}` | GET | 读单个个人技能。query `file` 默认 `SKILL.md`（只读） | `{userId, name, file, content, source, hasUserOverride, version, files, userOverrideExists}` |
 | `/skills/users/{name}/download` | GET | 下载技能整目录为 zip（`{name}.zip`） | `application/zip` 附件 |
 | `/skills/users/{name}` | PUT | 写个人技能，body `{content}`（≤1MB；自动清除禁用标记） | `{userId, name, action, version, message}` |
 | `/skills/users/{name}/toggle` | PUT | 启停个人技能（禁用写 `/{name}/.disabled`） | `{userId, name, enabled, message}` |
@@ -1157,7 +1164,8 @@ GET /skills/manage
 | `/debug/user-skills` | GET | 全量用户索引（运维/调试） | `{count, users:[...], truncated?}` |
 
 > ⚠️ 路由歧义（框架内已注明）：`GET /skills/users/{name}` 与 `GET /skills/{name}/content`
-> 在 `name == "content"` 时同时匹配，由更具体的 `/skills/{name}/content` 命中。
+> 在 `name == "content"` 时同时匹配，由更具体的 `/skills/{name}/content` 命中；
+> `name` 为 `toggle` 时同理被 `/skills/{name}/toggle` 命中。
 
 **生效范围分档：** 非沙箱档管理面写入**下一轮会话生效**；沙箱档会话读容器内 `/workspace/skills` 副本，
 管理面写入由「会话开始物化 L4」（`WorkspaceReader.materializeUserSkills`）投影进容器，
@@ -1171,14 +1179,14 @@ GET /skills/manage
 
 ---
 
-## 9. SSE 事件词表（完整）
+## 9. SSE 事件词表（常用）
 
 ### 9.1 生命周期事件
 
 | type | 触发时机 | 关键字段 |
 |------|---------|---------|
 | `session_created` | `POST /threads/chat` 未传 sessionId 时自动生成（**仅此端点**） | `session_id` |
-| `AGENT_START` | Agent 执行开始 | `replyId`, `sessionId`, `name`, `role`, `created_at`（**agent 开始处理墙钟时刻**，epoch 毫秒整数，SDK 事件构造时生成、下发时转换；与 AGENT_END 的 elapsed_ms 联合可拆「排队+准备/执行」两段） |
+| `AGENT_START` | Agent 执行开始 | `replyId`, `session_id`, `created_at`（**agent 开始处理墙钟时刻**，epoch 毫秒整数，SDK 事件构造时生成、下发时转换；与 AGENT_END 的 elapsed_ms 联合可拆「排队+准备/执行」两段） |
 | （通用） | 非 delta 事件（里程碑/合成帧） | additive `turnId`：**turn 信封 id**，`GET /subscribe?replyId=` 的过滤口径；delta 帧不注入（token 热路径），可从任一里程碑帧或 `/status.reply_id` 获取 |
 | `AGENT_END` | Agent 执行完成（**流关闭信号**，终态帧） | `replyId`；additive `usage`（`input_tokens`/`cached_tokens`/`output_tokens`/`total_tokens` 本 turn 全部模型调用**求和** + `model_calls`，usage 为 null 的调用计次不计量）与 `elapsed_ms`（agent 执行段耗时，不含排队等租约）——仅 lead 自身 AGENT_END 携带，远程转发的 AGENT_END 不带 |
 | `cancelled` | 用户停止（`POST /threads/{sid}/stop` 生效，排在 `AGENT_END` 前） | `reason:"user_stopped"` |
@@ -1246,11 +1254,12 @@ GET /skills/manage
 
 | type | 触发时机 | 关键字段 |
 |------|---------|---------|
-| `TOOL_CALL_START` | 工具调用开始 | `toolName`, `toolCallId`, `replyId`, `ui`（可选） |
+| `TOOL_CALL_START` | 工具调用开始 | `toolName`, `toolCallId`, `replyId`, `ui`（可选）, `directReturn`（可选，true=结果直返终止本轮） |
 | `TOOL_CALL_DELTA` | 工具参数增量 | `delta`, `toolCallId`, `toolCallName` |
 | `TOOL_CALL_END` | 工具调用参数结束 | `toolCallId`, `toolCallName` |
 | `TOOL_RESULT_START` | 工具结果开始 | `toolCallId`, `toolCallName` |
 | `TOOL_RESULT_TEXT_DELTA` | 工具结果文本增量 | `delta`, `toolCallId`, `toolCallName` |
+| `TOOL_RESULT_DATA_DELTA` | SDK 原生二进制/图片工具结果 | `tool_call_id`, `tool_call_name`, `media_type`, `data`, `url`（snake_case） |
 | `TOOL_RESULT_END` | 工具结果结束 | `state`, `toolCallId`, `toolCallName` |
 | `tool_call_summary` | 正常链路紧随 `TOOL_CALL_END`；HITL 恢复链路紧随 `TOOL_RESULT_END` 兜底补发 | `summary`, `toolCallId`, `toolName` |
 | `tool_result_preview` | 紧随 `TOOL_RESULT_END`，工具结果到齐 | `preview`, `toolCallId`, `toolName` |

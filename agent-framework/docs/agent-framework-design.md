@@ -455,12 +455,13 @@ config/
 
 | 依赖 | 版本 | 用途 |
 |------|------|------|
-| agentscope-harness | 2.0.3 | HarnessAgent + Workspace + Memory + Compaction + Filesystem |
-| agentscope-extensions-model-openai | 2.0.3 | OpenAI 兼容 LLM |
-| agentscope-extensions-mysql | 2.0.3 | MysqlDistributedStore (agent_state + agent_fs) |
-| agentscope-extensions-a2a-server | 2.0.3 | A2A 协议 Server |
-| agentscope-extensions-a2a-client | 2.0.3 | PartParserRouter（a2a-server 为 provided+optional 不传递，必须显式声明） |
-| agentscope-extensions-agent-protocol | 2.0.3 | Agent Protocol 远程子 agent 服务端（POST /tasks 等，默认关闭） |
+| agentscope-harness | 2.0.4 | HarnessAgent + Workspace + Memory + Compaction + Filesystem |
+| agentscope-extensions-model-openai | 2.0.4 | OpenAI 兼容 LLM |
+| agentscope-extensions-mysql | 2.0.4 | MysqlDistributedStore (agent_state + agent_fs) |
+| agentscope-extensions-a2a-server | 2.0.4 | A2A 协议 Server |
+| agentscope-extensions-a2a-client | 2.0.4 | PartParserRouter（a2a-server 为 provided+optional 不传递，必须显式声明） |
+| agentscope-extensions-agent-protocol | 2.0.4 | Agent Protocol 远程子 agent 服务端（POST /tasks 等，默认关闭） |
+| agentscope-extensions-agui | 2.0.4 | AG-UI 协议输出面扩展（只引扩展 jar 不引 spring-boot-starter，复用 converter registry/AguiEvent/AguiEventEncoder，请求链由平台自建） |
 | com.alibaba.opensandbox:sandbox | 1.0.18 | OpenSandbox Java SDK（沙箱模式） |
 | io.minio:minio | 8.5.17 | S3 兼容对象存储 SDK（文件 local/s3 双后端的 s3 档） |
 | org.flywaydb:flyway-core / flyway-mysql | Boot 管理（10.10.x） | DB schema 版本化迁移（db/migration/V*.sql，启动自动执行） |

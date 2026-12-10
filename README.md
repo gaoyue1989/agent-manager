@@ -80,10 +80,10 @@ agent-manager/
 ├── frontend/           # Next.js 控制台（登录 / 用户侧工作空间 / 运维侧治理 / 发布助手对话）
 ├── agent-framework/    # 业务 Agent 运行时（Java，A2A/单次流/Debug Console）
 ├── release-agent/      # 智能发布助手的 OAF 包（mcp-configs → 平台 MCP）
-├── manifests/          # 平台自举清单（ns/PVC/RBAC/MySQL/backend/frontend/router/ingress）
-├── charts/             # Helm Charts：oaf-platform（离线部署）+ oaf-agent（跨集群导出交付）
+├── manifests/          # 平台自举清单（ns/PVC/RBAC/MySQL/backend/frontend/router/ingress + skills-syncd-daemonset）
+├── charts/             # Helm Charts：oaf-platform（离线部署）+ oaf-agent（跨集群导出交付）+ skills-syncd（节点技能同步 DaemonSet，直连 S3/MinIO）
 ├── e2e/                # 回归脚本（console-split 按功能套件 + 存量 A~E 场景）
-├── demo/               # order-fulfillment 多 Agent 协同演示（Agent Protocol 远程子 agent）
+├── demo/               # 演示工程：order-fulfillment（多 Agent 协同）+ browser-takeover（浏览器人工接管）+ copilotkit-agui（minimal/full，AG-UI 前端接入示例）
 └── docs/               # 部署指南 + OAF 规范 + 设计归档（docs/design/）+ 实施记录（docs/implementation/）
 ```
 
@@ -132,7 +132,7 @@ cd frontend && npm run lint && npm run build   # 前端 lint + 构建
 cd agent-framework && mvn test                 # 业务运行时单测
 
 # E2E（需本地 kind 集群且平台已部署）
-cd e2e/console-split && ./run-all.sh           # 控制台十二模块（m0-m11：auth/治理/控制台基础/构建/详情/模型/工具/集成/空间资产/技能/沙箱/工作空间配置）
+cd e2e/console-split && ./run-all.sh           # 控制台十三模块（m0-m12：auth/治理/控制台基础/构建/详情/模型/工具/集成/空间资产/技能/沙箱/工作空间配置/沙箱管理面）
 cd e2e && ./platform-e2e.sh                    # A/B：REST 主链路 + 动作矩阵
 cd e2e/mcpclient && go run . -zip ../fixtures/demo-agent-v1.zip   # C：MCP 全链路
 cd e2e && node ui-e2e.js                       # D：UI 流程
