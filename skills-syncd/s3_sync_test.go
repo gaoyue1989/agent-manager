@@ -388,3 +388,85 @@ func TestS3DaemonRemovedServiceCleanupMultiSegmentAndDecompressLimit(t *testing.
 		t.Fatal("expected decompression limit error")
 	}
 }
+
+func TestS3DaemonFingerprintVersionContractAndIdempotentResync(t *testing.T) {
+	mock := newMockS3Server()
+	srv := httptest.NewServer(mock.handler())
+	defer srv.Close()
+
+	bundleA, shaA := makeSkillBundle(t, map[string]string{"SKILL.md": "skill A v1"})
+	bundleB, shaB := makeSkillBundle(t, map[string]string{"SKILL.md": "skill B v2"})
+	mock.put("oaf-skills/svc-fp/_bundles/"+shaA+".tar.gz", bundleA)
+	mock.put("oaf-skills/svc-fp/_bundles/"+shaB+".tar.gz", bundleB)
+
+	m1, _ := json.Marshal(skillManifest{
+		SchemaVersion: 1,
+		ServiceName:   "svc-fp",
+		Version:       1,
+		Fingerprint:   "da0b7e5b1b56d8e1",
+		UpdatedAt:     "2026-12-10T08:00:00Z",
+		Skills:        []manifestSkill{{Name: "canonical-alpha", Dir: "raw-dir-alpha", Sha256: shaA, Size: int64(len(bundleA))}},
+	})
+	mock.put("oaf-skills/svc-fp/_manifest.json", m1)
+
+	hostRoot := t.TempDir()
+	cfg := s3Config{
+		endpoint:       srv.URL,
+		bucket:         "agent-files",
+		region:         "us-east-1",
+		accessKey:      "ak",
+		secretKey:      "sk",
+		prefix:         "oaf-skills/",
+		hostRoot:       hostRoot,
+		timeout:        defaultTimeout,
+		maxBundleBytes: defaultMaxBundleBytes,
+		gcKeepVersions: 2,
+	}
+	d := newS3Daemon(cfg, log.New(io.Discard, "", 0))
+
+	if err := d.syncOnce(context.Background()); err != nil {
+		t.Fatalf("sync 1 failed: %v", err)
+	}
+	curTarget, err := os.Readlink(filepath.Join(hostRoot, "svc-fp", "CURRENT"))
+	if err != nil || curTarget != "v-da0b7e5b1b56d8e1" {
+		t.Fatalf("expected CURRENT -> v-da0b7e5b1b56d8e1, got %q err=%v", curTarget, err)
+	}
+	data, err := os.ReadFile(filepath.Join(hostRoot, "svc-fp", "CURRENT", "canonical-alpha", "SKILL.md"))
+	if err != nil || string(data) != "skill A v1" {
+		t.Fatalf("expected canonical-alpha/SKILL.md readable, got %q err=%v", string(data), err)
+	}
+
+	m1Republish, _ := json.Marshal(skillManifest{
+		SchemaVersion: 1,
+		ServiceName:   "svc-fp",
+		Version:       2,
+		Fingerprint:   "da0b7e5b1b56d8e1",
+		UpdatedAt:     "2026-12-10T08:05:00Z",
+		Skills:        []manifestSkill{{Name: "canonical-alpha", Dir: "raw-dir-alpha", Sha256: shaA, Size: int64(len(bundleA))}},
+	})
+	mock.put("oaf-skills/svc-fp/_manifest.json", m1Republish)
+	if err := d.syncOnce(context.Background()); err != nil {
+		t.Fatalf("resync with same fingerprint failed: %v", err)
+	}
+	curTarget, err = os.Readlink(filepath.Join(hostRoot, "svc-fp", "CURRENT"))
+	if err != nil || curTarget != "v-da0b7e5b1b56d8e1" {
+		t.Fatalf("expected exact v-da0b7e5b1b56d8e1 without timestamp suffix, got %q err=%v", curTarget, err)
+	}
+
+	m2, _ := json.Marshal(skillManifest{
+		SchemaVersion: 1,
+		ServiceName:   "svc-fp",
+		Version:       3,
+		Fingerprint:   "9f8e7d6c5b4a3210",
+		UpdatedAt:     "2026-12-10T08:10:00Z",
+		Skills:        []manifestSkill{{Name: "beta", Dir: "beta", Sha256: shaB, Size: int64(len(bundleB))}},
+	})
+	mock.put("oaf-skills/svc-fp/_manifest.json", m2)
+	if err := d.syncOnce(context.Background()); err != nil {
+		t.Fatalf("sync 2 failed: %v", err)
+	}
+	curTarget, err = os.Readlink(filepath.Join(hostRoot, "svc-fp", "CURRENT"))
+	if err != nil || curTarget != "v-9f8e7d6c5b4a3210" {
+		t.Fatalf("expected CURRENT -> v-9f8e7d6c5b4a3210, got %q err=%v", curTarget, err)
+	}
+}
