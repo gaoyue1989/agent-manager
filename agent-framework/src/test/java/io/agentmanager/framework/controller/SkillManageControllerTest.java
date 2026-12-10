@@ -1,9 +1,11 @@
 package io.agentmanager.framework.controller;
 
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -11,6 +13,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -110,5 +113,77 @@ class SkillManageControllerTest {
         mvc.perform(put("/skills/demo/toggle"))
             .andExpect(status().isForbidden())
             .andExpect(jsonPath("$.error").value("read_only"));
+    }
+
+    // ========== /config/skills/batch 批量上传契约（挂载于 /skills）==========
+
+    private static org.springframework.mock.web.MockMultipartFile zipPart(String name) {
+        return new org.springframework.mock.web.MockMultipartFile(
+            "files", name, "application/zip", new byte[] {80, 75, 3, 4});
+    }
+
+    @Test
+    void batchUploadShouldReturn403WhenReadOnly() throws Exception {
+        when(manageService.isReadOnly()).thenReturn(true);
+
+        mvc.perform(multipart("/skills/batch").file(zipPart("a.zip")))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.error").value("read_only"));
+    }
+
+    @Test
+    void batchUploadShouldReturn400OverTwentyFiles() throws Exception {
+        when(manageService.isReadOnly()).thenReturn(false);
+        var request = multipart("/skills/batch");
+        for (int i = 0; i < 21; i++) {
+            request.file(zipPart("s" + i + ".zip"));
+        }
+
+        mvc.perform(request)
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value("too_many_files"));
+    }
+
+    @Test
+    void batchUploadShouldReturn400ForNonZipFile() throws Exception {
+        when(manageService.isReadOnly()).thenReturn(false);
+        var notZip = new org.springframework.mock.web.MockMultipartFile(
+            "files", "bundle.tar.gz", "application/gzip", new byte[] {1});
+
+        mvc.perform(multipart("/skills/batch").file(notZip))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value("invalid_format"));
+    }
+
+    @Test
+    void batchUploadShouldReturn413ForOversizedFile() throws Exception {
+        // >20MB 是 413 PAYLOAD_TOO_LARGE（单文件维度）
+        when(manageService.isReadOnly()).thenReturn(false);
+        var big = new org.springframework.mock.web.MockMultipartFile(
+            "files", "big.zip", "application/zip", new byte[] {80, 75, 3, 4}) {
+            @Override
+            public long getSize() {
+                return 21L * 1024 * 1024;
+            }
+        };
+
+        mvc.perform(multipart("/skills/batch").file(big))
+            .andExpect(status().isPayloadTooLarge())
+            .andExpect(jsonPath("$.error").value("file_too_large"));
+    }
+
+    @Test
+    void batchUploadShouldReturnNamesCountRevisionOnSuccess() throws Exception {
+        when(manageService.isReadOnly()).thenReturn(false);
+        when(manageService.uploadSkillsBatch(anyList())).thenReturn(
+            new SkillManageService.BatchUploadResult(List.of("alpha", "beta"), 7L));
+
+        mvc.perform(multipart("/skills/batch")
+                .file(zipPart("alpha.zip")).file(zipPart("beta.zip")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.names[0]").value("alpha"))
+            .andExpect(jsonPath("$.names[1]").value("beta"))
+            .andExpect(jsonPath("$.count").value(2))
+            .andExpect(jsonPath("$.revision").value(7));
     }
 }

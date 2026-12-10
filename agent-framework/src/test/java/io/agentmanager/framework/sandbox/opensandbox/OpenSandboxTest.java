@@ -222,6 +222,26 @@ class OpenSandboxTest {
     }
 
     @Test
+    void stopShouldPassLifecycleSessionIdNotMutableSessionId() throws Exception {
+        // stop() 的 per-call 收尾读 lifecycleSessionId 字段快照（create/resume/wrapReused
+        // 捕获的记账会话键），而非 setSessionId 可变会话键——middleware 换代重绑后记账不得跟着漂移
+        var osb = mockOsb(mockExecution(0, "", ""));
+        var lifecycle = mock(SandboxLifecycleManager.class);
+        var spec = new OpenSandboxFilesystemSpec();
+        spec.setLifecycleManager(lifecycle);
+        var st = state();
+        st.setSandboxId("sb-x");
+        var sandbox = new OpenSandbox(st, osb, options(), null, null, spec,
+            null, null, true, true);
+
+        sandbox.setLifecycleSessionId("orig");
+        sandbox.setSessionId("new");
+        sandbox.stop();
+
+        verify(lifecycle).onCallStop("sb-x", "orig");
+    }
+
+    @Test
     void firstExecShouldInjectRuntimeFilesFromKV() throws Exception {
         var osb = mockOsb(mockExecution(0, "", ""));
         var reader = mock(WorkspaceReader.class);

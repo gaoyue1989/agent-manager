@@ -138,6 +138,32 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
     }
 
     @Test
+    void buildShouldRegisterTurnSystemPromptMiddlewareBeforeSessionContextInjection() throws Exception {
+        // 断链回归锚点（per-turn systemPrompt 链路装配层）：TurnSystemPromptMiddleware 是把
+        // 恢复/本轮消息 metadata.systemPrompt 提取进 RuntimeContext 的唯一入口，漏注册则
+        // 入口门控放行的 per-turn 指令静默丢失（ChatStreamController metadata 写入形同虚设）。
+        // 注册序 = 执行序（agentscope-core 中间件链不按 order() 数值排序），链位置断言钉死
+        // 其先于 SessionContextInjectionMiddleware（会话级注入在后拼接，本轮指令语义不被覆盖）
+        var agent = buildAgent(mock(RemoteConfirmBridge.class), factory ->
+            org.springframework.test.util.ReflectionTestUtils.setField(
+                factory, "sessionContextStore", mock(SessionContextStore.class)));
+
+        var middlewares = middlewaresOf(agent);
+        int turn = -1;
+        int sci = -1;
+        for (int i = 0; i < middlewares.size(); i++) {
+            if (middlewares.get(i) instanceof TurnSystemPromptMiddleware) turn = i;
+            if (middlewares.get(i) instanceof SessionContextInjectionMiddleware) sci = i;
+        }
+        assertTrue(turn >= 0,
+            "TurnSystemPromptMiddleware 必须注册进 builder 链（per-turn systemPrompt 提取唯一入口）");
+        assertTrue(sci >= 0, "前置校验：SessionContextInjectionMiddleware 应在链上（对照面）");
+        assertTrue(turn < sci,
+            "TurnSystemPromptMiddleware 必须先于 SessionContextInjectionMiddleware（实际 turn="
+                + turn + " sci=" + sci + "）");
+    }
+
+    @Test
     void buildShouldNestPresetAnswerInsideSessionModelRoutingAndOutsideLlmLogging() throws Exception {
         var agent = buildAgent(mock(RemoteConfirmBridge.class), factory -> { });
 

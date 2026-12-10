@@ -175,8 +175,14 @@ class ChatStreamControllerTest {
     }
 
     private List<String> collect(String sessionId, String message, String userId, List<String> fileIds) {
+        return collect(sessionId, message, userId, fileIds, null);
+    }
+
+    private List<String> collect(String sessionId, String message, String userId, List<String> fileIds,
+                                 String systemPrompt) {
         var frames = controller.chat(
-                new ChatStreamController.ChatRequest(message, userId, sessionId, fileIds, null, null, null, null), null, null, null)
+                new ChatStreamController.ChatRequest(message, userId, sessionId, fileIds, null, null, null,
+                    null, systemPrompt), null, null, null)
             .collectList().block(Duration.ofSeconds(10));
         return frames == null ? List.of() : frames.stream().map(f -> f.data()).toList();
     }
@@ -568,6 +574,61 @@ class ChatStreamControllerTest {
         assertFalse(captor.getValue().messages().get(0).getMetadata()
                 .containsKey(UploadWorkspaceInjector.METADATA_FILE_IDS),
             "全部被拒不得写 file_ids 键: " + captor.getValue().messages().get(0).getMetadata());
+    }
+
+    @Test
+    void chatShouldRejectOversizedTurnSystemPromptWithSseError() {
+        // 开关先于长度校验（:376 if → :379 else if）：必须先开开关才走到超长分支，
+        // 否则超长也被静默忽略
+        controller.setTurnSystemPromptEnabled(true);
+        var sessionId = "test-user-sysprompt-long";
+
+        var frames = collect(sessionId, "hello", "alice", null, "x".repeat(
+            io.agentmanager.framework.service.TurnSystemPromptMiddleware.MAX_SYSTEM_PROMPT_LENGTH + 1));
+
+        assertTrue(frames.stream().anyMatch(f -> f != null && f.contains("system_prompt_too_long")),
+            "超长 systemPrompt 应回 SSE error 帧: " + frames);
+        verify(chatChannel, never()).dispatchStream(any(InboundMessage.class));
+    }
+
+    @Test
+    void chatShouldIgnoreTurnSystemPromptWhenFeatureDisabled() {
+        // 开关默认关闭（AGENT_TURN_SYSTEM_PROMPT_ENABLED=false）：合法 systemPrompt 静默忽略，
+        // 不写 msg metadata（TurnSystemPromptMiddleware 无从提取）
+        var sessionId = "test-user-sysprompt-off";
+        when(turnLeaseStore.tryAcquire(sessionId)).thenReturn("tok-spo");
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) new AgentEndEvent("reply-spo")));
+
+        collect(sessionId, "hello", "alice", null, "extra instructions");
+
+        var captor = org.mockito.ArgumentCaptor.forClass(InboundMessage.class);
+        verify(chatChannel).dispatchStream(captor.capture());
+        assertFalse(captor.getValue().messages().get(0).getMetadata()
+                .containsKey(io.agentmanager.framework.service.TurnSystemPromptMiddleware.METADATA_SYSTEM_PROMPT_KEY),
+            "开关关闭不得写 systemPrompt metadata: "
+                + captor.getValue().messages().get(0).getMetadata());
+    }
+
+    @Test
+    void chatShouldCarryTurnSystemPromptInMsgMetadataWhenEnabled() {
+        // 开关开启：合法 systemPrompt 随首条用户消息 metadata 下传（TurnSystemPromptMiddleware
+        // 从 msgs 末条向前提取，RuntimeContext → onSystemPrompt 拼接）
+        controller.setTurnSystemPromptEnabled(true);
+        var sessionId = "test-user-sysprompt-on";
+        when(turnLeaseStore.tryAcquire(sessionId)).thenReturn("tok-sp1");
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) new AgentEndEvent("reply-sp1")));
+
+        collect(sessionId, "hello", "alice", null, "focus on tests");
+
+        var captor = org.mockito.ArgumentCaptor.forClass(InboundMessage.class);
+        verify(chatChannel).dispatchStream(captor.capture());
+        assertEquals("focus on tests",
+            captor.getValue().messages().get(0).getMetadata()
+                .get(io.agentmanager.framework.service.TurnSystemPromptMiddleware.METADATA_SYSTEM_PROMPT_KEY),
+            "metadata.systemPrompt 必须携带原文: "
+                + captor.getValue().messages().get(0).getMetadata());
     }
 
     @Test
