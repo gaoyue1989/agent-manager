@@ -219,7 +219,7 @@ curl -sN -X POST "$BASE/threads/chat" \
 │  HarnessAgentRunner  每轮对话                            │
 │    ├── L2 技能仓库：每轮重扫 /config/skills              │
 │    ├── 记忆：MEMORY.md（10 分钟节流 flush）              │
-│    ├── 上下文压缩：30 条触发保留 10 条                    │
+│    ├── 上下文压缩：token 阈值触发保留 10 条              │
 │    └── Turn 租约（MySQL）→ 事件流（Redis Streams）       │
 └─────────────────────────────────────────────────────────┘
         │                                    │
@@ -520,10 +520,10 @@ config:
 | `AGENT_PLUGINS_DIR` | `{AGENT_CONFIG_DIR}/plugins` | 工具插件目录 |
 | `AGENT_MEMORY_ENABLED` | `true` | `false` = 完全关闭记忆（不注册 `memory_*` 工具、不 flush / 整合、沙箱不注入回写） |
 | `AGENT_REACT_MAX_ITERS` | `20` | ReAct 最大轮数，长流程需放宽 |
-| `AGENT_COMPACTION_TRIGGER_MESSAGES` | `30` | 压缩触发条数（与 token 阈值任一命中即压缩） |
-| `AGENT_COMPACTION_TRIGGER_TOKENS` | `80000` | 压缩 token 阈值（`0` = 按模型上下文窗口动态计算） |
-| `AGENT_COMPACTION_RESERVED_TOKENS` | `20000` | 动态模式的预留窗口（仅 `TRIGGER_TOKENS=0` 生效） |
-| `AGENT_COMPACTION_KEEP_MESSAGES` | `10` | 压缩保留条数 |
+| `AGENT_COMPACTION_TRIGGER_MESSAGES` | `30` | 已不生效：压缩触发由模型上下文窗口动态计算（AdaptiveCompactionMiddleware） |
+| `AGENT_COMPACTION_TRIGGER_TOKENS` | `80000` | 已不生效：压缩触发由模型上下文窗口动态计算（AdaptiveCompactionMiddleware） |
+| `AGENT_COMPACTION_RESERVED_TOKENS` | `20000` | 仅传入已停用的 SDK 基础压缩配置，实际动态预留窗口由模型上下文窗口计算 |
+| `AGENT_COMPACTION_KEEP_MESSAGES` | `10` | 已不生效：自适应压缩保留条数硬编码 10 |
 | `FILE_STORAGE_LOCAL_DIR` | `/data/files` | 本地文件存储目录 |
 | `FILE_EXTERNAL_URL_PREFIXES` | 空（禁用） | `present_url` 外部交付白名单，防 SSRF |
 | `AGENT_SESSION_CONTEXT_MAX_TOTAL_CHARS` | `30000` | 单会话 `POST /threads/{sid}/context` 资料总字符上限 |
@@ -892,7 +892,7 @@ POST /admin/reload?scope=auto
 | **多租户 userHeaders** | 按用户注入 header / `_meta` | reload |
 | **技能（Skill）** | `/config/skills` 每轮重扫 | **下一轮对话** |
 | **记忆** | `MEMORY.md` + `memory/`，10 分钟节流 | 自动 |
-| **上下文压缩** | 30 条触发保留 10 条 | 自动 |
+| **上下文压缩** | token 阈值触发（按模型上下文窗口动态计算，软上限 240k）保留 10 条 | 自动 |
 | **用户个人技能（L4）** | 用户级覆盖，跨会话持久 | **下一轮对话** |
 | **沙箱执行** | OpenSandbox 容器内跑 shell / 文件操作 | restart |
 | **自定义工具插件** | Java SPI，jar 放 `plugins/` | **需重启** |

@@ -1,7 +1,7 @@
 -- =============================================================================
 -- agent-framework 全量建表语句（MySQL 8.0）
 -- =============================================================================
--- 来源：db/migration/V1..V18 Flyway 迁移（表结构演进一律走 Flyway，启动自动执行、
+-- 来源：db/migration/V1..V21、V25 Flyway 迁移（表结构演进一律走 Flyway，启动自动执行、
 --       存量库自动 baseline；本文件为快照式全量参考，以迁移脚本为权威）
 -- 生成日期：2026-09-28（对应 commit 60dd006）；2026-10-25 增补 V10 turn_intent、
 --           V11/V12 model_config.is_default/is_fallback（对应 commit e729a67）；
@@ -9,12 +9,15 @@
 --           V14 session_message.trace_id（Monitor 回放 ↔ Jaeger trace，issue #205）；
 --           2026-11-09 增补 V15 沙箱生命周期簿记两表 sandbox_user/sandbox_binding
 --           （sandbox-pool-opensandbox-design PR-D §4.1，docs/design/ 在仓库根目录）；
---           2026-11-22 V18 删除 kv_sync_key（issue #408 跨用户隔离修复）
+--           2026-11-22 V18 删除 kv_sync_key（issue #408 跨用户隔离修复）；
+--           2026-11-25 增补 V19 session_context；2026-11-28 增补 V20 skill_state
+--           （11-29 V21 收紧 skill_name collation）；2026-12-09 增补 V25
+--           confirm_context.system_prompt（per-turn systemPrompt HITL 快照）
 --
 -- 数据库：CHECKPOINT_JDBC_URL 指向的库（默认 agent_manager_test）
 --         CHECKPOINT_DB_NAME 可显式指定 agent_state 所在库名（未设时从 JDBC URL 解析）
 --
--- 表清单（12 张本工程表 + 2 张 SDK 表）：
+-- 表清单（14 张本工程表 + 2 张 SDK 表）：
 --   ① agent_state      SDK MysqlAgentStateStore   —— AgentState（会话状态，权威）
 --   ② agent_fs         SDK JdbcStore              —— 分布式文件系统（工作区文件）
 --   ③ session_user     会话→用户映射 + 标题(remark) + 会话模型(model)
@@ -29,6 +32,8 @@
 --   ⑫ turn_stop        单轮停止请求（跨副本投递，V13）
 --   ⑬ sandbox_user     单用户沙箱配额计数锚（binding_count 不变量，V15）
 --   ⑭ sandbox_binding  沙箱借出簿记（uk_sandbox/uk_session + PENDING 占额行，V15）
+--   ⑮ session_context  会话上下文片段（uk_session_context(session_id, context_key)，V19）
+--   ⑯ skill_state      agent 技能禁用状态（PK(agent_slug, skill_name)，V20/V21）
 --
 -- 非 MySQL：session_event（会话事件）已整体迁至 Redis Streams，不再建表。
 -- 未使用：agentscope-extensions-mysql 的 JdbcRemoteSnapshotClient 快照表

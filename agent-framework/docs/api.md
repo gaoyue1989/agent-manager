@@ -1162,8 +1162,8 @@ curl http://localhost:8100/actuator/health
 
 ## 数据库表（无状态单次流架构）
 
-自建 15 张表，表结构由 **Flyway 迁移**管理（`src/main/resources/db/migration/` V1–V21，启动自动执行，
-存量库自动 baseline；演进一律新增迁移文件，代码内不再手工 DDL）：`confirm_context`（V16 补 `skills` 列）/
+自建 15 张表，表结构由 **Flyway 迁移**管理（`src/main/resources/db/migration/` V1–V21、V25，启动自动执行，
+存量库自动 baseline；演进一律新增迁移文件，代码内不再手工 DDL）：`confirm_context`（V16 补 `skills_json` 列、V25 补 `system_prompt` 列）/
 `turn_lease` / `tool_audit_log`（V17 补 `result_state` 列）/ `ui_context` / `file_asset` /
 `model_config` / `session_user` / `session_message`（V5，消息轨归档；V14 补 `trace_id`）/
 `remote_task_registry`（V8，远程子任务在途登记）/ `turn_intent`（V10，排队 turn 意图）/
@@ -1187,6 +1187,8 @@ HITL 确认上下文（人工确认场景跨副本持久化）。**V7 起多行�
 | `confirm_key` | VARCHAR(191) PK 部分 | `local`（本地行）/ `task:{task_id}`（远程确认行，V7） |
 | `tool_calls_json` | MEDIUMTEXT | 待确认工具调用列表（`[{id, name, input}]`） |
 | `remote_task` | MEDIUMTEXT NULL | 远程行锚点 JSON（`{service, task_id, tool_calls, child_reply_id}`），本地行 NULL（V7） |
+| `skills_json` | MEDIUMTEXT NULL | 挂起轮技能白名单快照（V16）：NULL=未声明、`'[]'`=显式无技能，远程行恒 NULL |
+| `system_prompt` | MEDIUMTEXT NULL | 挂起轮 per-turn systemPrompt 快照（V25），恢复流自动继承（TurnSystemPromptMiddleware） |
 | `reply_id` | VARCHAR(64) | 触发确认的 reply 标识 |
 | `runtime_session_id` | VARCHAR(255) | Channel 流程网关推导的真实 sessionId |
 | `runtime_user_id` | VARCHAR(255) | Channel 流程网关推导的真实 userId |
@@ -1337,9 +1339,10 @@ TTL 7 天（自最后写入起），`AGENT_REDIS_MAX_LEN_PER_STREAM` 默认 25 �
 
 清理参数通过 `CleanupConfig`（环境变量前缀 `AGENT_CLEANUP_*`）配置。
 
-> ⚠️ **`application.yml` 里没有 `agent.cleanup` 段**，这些变量靠 Spring 的 `@ConfigurationProperties`
-> 松弛绑定 + `@DefaultValue` 生效。查默认值请看 `config/AgentManagerProperties.java` 的 `CleanupConfig`，
-> 而不是 `application.yml`。
+> ⚠️ `application.yml` 的 `agent.cleanup` 段只列出部分键（session retention、skill-cache GC/保留期/容量上限、
+> sandbox binding）；其余键（confirm TTL、turn 租约 TTL/续租、audit retention）仍靠 Spring 的
+> `@ConfigurationProperties` 松弛绑定 + `@DefaultValue` 生效。查默认值请看
+> `config/AgentManagerProperties.java` 的 `CleanupConfig`。
 
 | 环境变量 | 默认值 | 说明 |
 |---------|--------|------|
@@ -1347,6 +1350,9 @@ TTL 7 天（自最后写入起），`AGENT_REDIS_MAX_LEN_PER_STREAM` 默认 25 �
 | `AGENT_CLEANUP_TURN_LEASE_TTL_SECONDS` | `60` | turn_lease 租约 TTL（秒） |
 | `AGENT_CLEANUP_TURN_LEASE_RENEW_SECONDS` | `20` | turn 续租间隔（秒） |
 | `AGENT_CLEANUP_AUDIT_RETENTION_DAYS` | `30` | tool_audit_log 保留天数 |
-| `AGENT_CLEANUP_SESSION_RETENTION_DAYS` | `7` | agent_state/agent_fs 保留天数 |
+| `AGENT_CLEANUP_SESSION_RETENTION_DAYS` | `30` | agent_state/agent_fs 保留天数 |
+| `AGENT_CLEANUP_SKILL_CACHE_GC_ENABLED` | `true` | 宿主 `.skills-cache` 过期 scope 目录 GC 开关 |
+| `AGENT_CLEANUP_SKILL_CACHE_RETENTION_DAYS` | `2` | 宿主 `.skills-cache` scope 目录保留天数（`<=0` 关闭） |
+| `AGENT_CLEANUP_SKILL_CACHE_MAX_TOTAL_MB` | `5120` | 宿主 `.skills-cache` 容量上限 MB（`<=0` 关闭） |
 | `AGENT_CLEANUP_SANDBOX_BINDING_RETENTION_DAYS` | `7` | sandbox_binding 过期行与空锚行保留天数（SessionCleanupService 定时清理） |
 | `AGENT_HISTORY_TOOL_OUTPUT_MAX_CHARS` | `8000` | history 工具输出截断上限（`<=0` 不截断） |
