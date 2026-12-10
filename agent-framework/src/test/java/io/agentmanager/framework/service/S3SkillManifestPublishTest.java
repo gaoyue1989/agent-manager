@@ -24,6 +24,7 @@ import org.mockito.ArgumentCaptor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.agentmanager.framework.config.SkillStorageProperties;
+import io.agentmanager.framework.sandbox.opensandbox.PackageSourceFingerprint;
 import io.agentmanager.framework.service.storage.S3SkillStore;
 
 class S3SkillManifestPublishTest {
@@ -80,6 +81,10 @@ class S3SkillManifestPublishTest {
         assertEquals(1, manifest.get("schemaVersion"));
         assertEquals("oaf-release-agent", manifest.get("serviceName"));
         assertEquals(7, ((Number) manifest.get("version")).intValue());
+        assertEquals(
+            PackageSourceFingerprint.digest(skillsDir, List.of("disabled|beta")),
+            manifest.get("fingerprint")
+        );
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> skills = (List<Map<String, Object>>) manifest.get("skills");
         assertEquals(1, skills.size());

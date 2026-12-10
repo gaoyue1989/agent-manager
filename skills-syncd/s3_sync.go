@@ -60,6 +60,7 @@ type skillManifest struct {
 	SchemaVersion int             `json:"schemaVersion"`
 	ServiceName   string          `json:"serviceName"`
 	Version       int64           `json:"version"`
+	Fingerprint   string          `json:"fingerprint,omitempty"`
 	UpdatedAt     string          `json:"updatedAt"`
 	Skills        []manifestSkill `json:"skills"`
 }
@@ -366,13 +367,16 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 	if err := os.MkdirAll(objectsRoot, 0o755); err != nil {
 		return err
 	}
+	expectedLinks := make(map[string]string, len(manifest.Skills))
 	for _, skill := range manifest.Skills {
-		if !isSafeSingleSegment(skill.Dir) {
-			return fmt.Errorf("unsafe skill dir %q", skill.Dir)
+		linkName, err := manifestSkillLinkName(skill)
+		if err != nil {
+			return err
 		}
 		if !isValidSHA256(skill.Sha256) {
-			return fmt.Errorf("invalid sha256 %q for skill %q", skill.Sha256, skill.Dir)
+			return fmt.Errorf("invalid sha256 %q for skill %q", skill.Sha256, linkName)
 		}
+		expectedLinks[linkName] = filepath.Join("..", objectsDirName, skill.Sha256)
 		objDir := filepath.Join(objectsRoot, skill.Sha256)
 		if st, statErr := os.Stat(objDir); statErr == nil && st.IsDir() {
 			continue
@@ -400,11 +404,38 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 		}
 	}
 
+	useFingerprint := isSafeVersionToken(manifest.Fingerprint)
 	verName := fmt.Sprintf("%s%d", versionPrefix, manifest.Version)
+	if useFingerprint {
+		verName = versionPrefix + manifest.Fingerprint
+	}
 	verPath := filepath.Join(serviceRoot, verName)
 	existingTarget, readlinkErr := os.Readlink(currentPath)
-	_, verStatErr := os.Stat(verPath)
-	if (readlinkErr == nil && existingTarget == verName) || verStatErr == nil {
+	verStat, verStatErr := os.Stat(verPath)
+	if useFingerprint && verStatErr == nil && verStat.IsDir() {
+		if !verDirMatchesSkills(verPath, expectedLinks) {
+			if err := reconcileVerDir(verPath, expectedLinks); err != nil {
+				return err
+			}
+		}
+		if readlinkErr != nil || existingTarget != verName {
+			tmpLink := filepath.Join(serviceRoot, currentTmpLink)
+			_ = os.Remove(tmpLink)
+			if err := os.Symlink(verName, tmpLink); err != nil {
+				return err
+			}
+			if err := os.Rename(tmpLink, currentPath); err != nil {
+				_ = os.Remove(tmpLink)
+				return err
+			}
+		}
+		d.etags[serviceName] = etag
+		d.versions[serviceName] = manifest.Version
+		d.log.Printf("synced service=%s version=%d skills=%d target=%s", serviceName, manifest.Version, len(manifest.Skills), verName)
+		d.gcService(serviceRoot, verName)
+		return nil
+	}
+	if !useFingerprint && ((readlinkErr == nil && existingTarget == verName) || verStatErr == nil) {
 		verName = fmt.Sprintf("%s%d-%d", versionPrefix, manifest.Version, time.Now().UnixNano())
 		verPath = filepath.Join(serviceRoot, verName)
 	}
@@ -412,9 +443,8 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 	if err := os.MkdirAll(stagingVer, 0o755); err != nil {
 		return err
 	}
-	for _, skill := range manifest.Skills {
-		relTarget := filepath.Join("..", objectsDirName, skill.Sha256)
-		linkPath := filepath.Join(stagingVer, skill.Dir)
+	for linkName, relTarget := range expectedLinks {
+		linkPath := filepath.Join(stagingVer, linkName)
 		if err := os.Symlink(relTarget, linkPath); err != nil {
 			_ = os.RemoveAll(stagingVer)
 			return fmt.Errorf("symlink %s -> %s: %w", linkPath, relTarget, err)
@@ -637,4 +667,67 @@ func parseVersionNum(name string) int64 {
 		return -1
 	}
 	return n
+}
+
+func isSafeVersionToken(s string) bool {
+	return isSafeSingleSegment(s) && !strings.HasPrefix(s, "ERR-")
+}
+
+func manifestSkillLinkName(skill manifestSkill) (string, error) {
+	if isSafeSingleSegment(skill.Name) {
+		return skill.Name, nil
+	}
+	if isSafeSingleSegment(skill.Dir) {
+		return skill.Dir, nil
+	}
+	return "", fmt.Errorf("unsafe skill name %q / dir %q", skill.Name, skill.Dir)
+}
+
+func verDirMatchesSkills(verPath string, expected map[string]string) bool {
+	entries, err := os.ReadDir(verPath)
+	if err != nil || len(entries) != len(expected) {
+		return false
+	}
+	for _, e := range entries {
+		want, ok := expected[e.Name()]
+		if !ok {
+			return false
+		}
+		got, err := os.Readlink(filepath.Join(verPath, e.Name()))
+		if err != nil || got != want {
+			return false
+		}
+	}
+	return true
+}
+
+func reconcileVerDir(verPath string, expected map[string]string) error {
+	if err := os.MkdirAll(verPath, 0o755); err != nil {
+		return err
+	}
+	for linkName, relTarget := range expected {
+		dst := filepath.Join(verPath, linkName)
+		if got, err := os.Readlink(dst); err == nil && got == relTarget {
+			continue
+		}
+		tmp := filepath.Join(verPath, fmt.Sprintf(".tmp-%s-%d", linkName, time.Now().UnixNano()))
+		_ = os.Remove(tmp)
+		if err := os.Symlink(relTarget, tmp); err != nil {
+			return fmt.Errorf("symlink %s -> %s: %w", tmp, relTarget, err)
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			_ = os.Remove(tmp)
+			return fmt.Errorf("replace symlink %s: %w", dst, err)
+		}
+	}
+	entries, err := os.ReadDir(verPath)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if _, ok := expected[e.Name()]; !ok {
+			_ = os.RemoveAll(filepath.Join(verPath, e.Name()))
+		}
+	}
+	return nil
 }

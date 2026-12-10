@@ -181,6 +181,7 @@ s3://{bucket}/oaf-skills/{serviceName}/
   "schemaVersion": 1,
   "serviceName": "oaf-buddy-runtime",
   "version": 12,
+  "fingerprint": "da0b7e5b1b56d8e1",
   "updatedAt": "2026-12-09T03:00:00Z",
   "skills": [
     {
@@ -201,8 +202,8 @@ s3://{bucket}/oaf-skills/{serviceName}/
   1. 自动列举 `oaf-skills/*/_manifest.json`，无需预配置服务白名单；
   2. 对每个服务的 `_manifest.json` 携带 `If-None-Match: {etag}` 轮询，无变更直接 `304 Not Modified`；
   3. 仅下载本地 `.objects/{sha256}/` 尚未缓存的 bundle，校验 SHA-256 与 ZipSlip 后解压；
-  4. 在 `v-{version}/` 下创建**相对软链接** `{skillName} -> ../.objects/{sha256}`，确保挂载进沙箱容器 `/skills-store` 后路径解析完全有效；
-  5. 原子切换 `CURRENT -> v-{version}`，并自动 GC 历史版本（默认保留最近 2 个版本）与无引用对象。
+  4. 在 `v-{fingerprint}/`（兼容旧版无 `fingerprint` 清单时回退 `v-{version}/`）下创建**相对软链接** `{skillName} -> ../.objects/{sha256}`，确保挂载进沙箱容器 `/skills-store` 后与 `SkillsFarm` 校验口径完全一致；
+  5. 原子切换 `CURRENT -> v-{fingerprint}`，并自动 GC 历史版本（默认保留最近 2 个版本）与无引用对象。
 
 ---
 

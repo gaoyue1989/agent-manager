@@ -39,6 +39,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agentmanager.framework.config.AgentManagerProperties;
 import io.agentmanager.framework.config.DbTableNames;
 import io.agentmanager.framework.config.SkillStorageProperties;
+import io.agentmanager.framework.sandbox.opensandbox.PackageSourceFingerprint;
+import io.agentmanager.framework.sandbox.opensandbox.SkillBundleService;
 import io.agentmanager.framework.sandbox.opensandbox.SkillBundleService;
 import io.agentmanager.framework.service.storage.S3SkillStore;
 import jakarta.annotation.PreDestroy;
@@ -380,10 +382,16 @@ public class S3SkillSyncService {
                 item.put("size", artifact.size());
                 manifestSkills.add(item);
             }
+            var overlay = disabled.stream().sorted().map(n -> "disabled|" + n).toList();
+            String fingerprint = PackageSourceFingerprint.digest(skillsDir, overlay);
             var manifest = new LinkedHashMap<String, Object>();
             manifest.put("schemaVersion", 1);
             manifest.put("serviceName", s3Store.serviceName());
             manifest.put("version", revision);
+            if (fingerprint != null && !fingerprint.isBlank()
+                    && !fingerprint.startsWith(SkillBundleService.ERROR_VERSION_PREFIX)) {
+                manifest.put("fingerprint", fingerprint);
+            }
             manifest.put("updatedAt", java.time.Instant.now().toString());
             manifest.put("skills", manifestSkills);
             byte[] json = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest);
