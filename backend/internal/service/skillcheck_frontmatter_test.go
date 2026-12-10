@@ -37,3 +37,44 @@ func TestSplitSkillFrontmatterIgnoresIndentedDashes(t *testing.T) {
 		t.Fatalf("rewritten body corrupted:\n%s", rewritten)
 	}
 }
+
+func TestParseAndRewriteSkillFrontmatterCRLF(t *testing.T) {
+	raw := "---\r\nname: old\r\ndescription: d\r\n---\r\nbody"
+	name, desc, ok := parseSkillFrontmatter(raw)
+	if !ok || name != "old" || desc != "d" {
+		t.Fatalf("parseSkillFrontmatter(CRLF) = (%q, %q, %v)", name, desc, ok)
+	}
+	out := string(rewriteSkillFrontmatterName([]byte(raw), "new-skill"))
+	want := "---\nname: new-skill\ndescription: d\n---\nbody"
+	if out != want {
+		t.Fatalf("rewrite CRLF = %q, want %q", out, want)
+	}
+	if strings.ContainsRune(out, '\r') {
+		t.Fatalf("rewritten output must not retain \\r: %q", out)
+	}
+}
+
+func TestSplitSkillFrontmatterClosingDashesAtEOF(t *testing.T) {
+	s := "---\nname: a\n---"
+	fm, rest, ok := splitSkillFrontmatter(s)
+	if !ok || fm != "name: a\n" || rest != "" {
+		t.Fatalf("splitSkillFrontmatter(EOF closing ---) = (%q, %q, %v)", fm, rest, ok)
+	}
+	name, _, ok := parseSkillFrontmatter(s)
+	if !ok || name != "a" {
+		t.Fatalf("parseSkillFrontmatter = (%q, %v)", name, ok)
+	}
+	out := string(rewriteSkillFrontmatterName([]byte(s), "new"))
+	if out != "---\nname: new\n---" {
+		t.Fatalf("rewrite = %q, want %q", out, "---\nname: new\n---")
+	}
+	if n, _, ok2 := parseSkillFrontmatter(out); !ok2 || n != "new" {
+		t.Fatalf("rewritten not re-parseable: (%q, %v)", n, ok2)
+	}
+}
+
+func TestParseSkillFrontmatterRejectsLeadingSpaceBeforeOpeningDashes(t *testing.T) {
+	if _, _, ok := parseSkillFrontmatter(" ---\nname: x\n---\n"); ok {
+		t.Fatal("frontmatter with leading space before opening --- must be rejected")
+	}
+}
