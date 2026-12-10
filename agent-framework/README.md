@@ -33,7 +33,7 @@ agent-framework/
 │   │   └── resources/
 │   │       ├── application.yml                  # Spring Boot 配置
 │   │       └── static/debug/                    # 调试页面（拆分架构：index.html + css/js/modules）
-│   └── test/                                    # 254 个测试文件（*Test 240 + *IT 14；2026-11-03 实跑快照 162 类 / 1752 用例已过期，待重跑）
+│   └── test/                                    # 260 个测试文件（*Test 246 + *IT 14；2026-11-03 实跑快照 162 类 / 1752 用例已过期，待重跑）
 ├── example/                                     # 示例包（审批 Demo：HITL + MCP App 卡片）
 ├── docs/                                        # 设计与改进方案（57 份：56 篇 Markdown + schema-full.sql，索引见 docs/README.md）
 └── README.md                                    # 本文件
@@ -156,7 +156,7 @@ config/                                  # AGENT_CONFIG_DIR（默认 /config）
 | GET | `/threads/{sid}/status` | Turn 状态（`working` / `waiting_confirm` / `completed` / `interrupted` / `idle` / `failed`，并附带向后兼容布尔字段 `stopping`） |
 | POST | `/threads/{sid}/stop` | 单轮停止（协作式中断：写 `turn_stop` 栅栏 + Redis Pub/Sub `turn-stop:notify:<agent>` 毫秒级唤醒属主副本，MySQL 1s 轮询兜底；202 受理 / 404 无运行中 turn / 409 HITL 挂起或 `turn_not_ready` / 503 关闭；终态帧 `cancelled`） |
 | PATCH | `/threads/{sid}` | 更新会话（`title` 重命名 + `model` 会话模型切换） |
-| POST | `/threads/chat` | **主对话入口** 单次流 SSE（`{message?, userId?, sessionId?, fileIds?, model?, skills?, tools?, presetTurn?}`；不传 sessionId 自动生成 UUID 并首发 `session_created`；`presetTurn` 支持预设问答直落会话并跳过沙箱配额预检与 `/Skill` 注入） |
+| POST | `/threads/chat` | **主对话入口** 单次流 SSE（`{message?, userId?, sessionId?, fileIds?, model?, skills?, tools?, presetTurn?, systemPrompt?}`；不传 sessionId 自动生成 UUID 并首发 `session_created`；`presetTurn` 支持预设问答直落会话并跳过沙箱配额预检与 `/Skill` 注入；`systemPrompt` 为本轮动态系统提示词（≤65536 字符；`AGENT_TURN_SYSTEM_PROMPT_ENABLED` 默认 false 时忽略）） |
 | POST | `/threads/{sid}/confirm` | HITL 同步确认 |
 | POST | `/threads/{sid}/confirm-stream` | HITL 流式确认（新执行段重新 acquire 租约） |
 | GET/POST | `/models`；GET/PATCH/DELETE `/models/{id}` | 会话模型管理（系统模型 + 托管模型 CRUD；`?all=true` 含禁用；采样参数与方言见 AGENTS.md） |

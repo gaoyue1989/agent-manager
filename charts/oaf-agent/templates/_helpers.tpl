@@ -128,7 +128,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if lt (int .Values.replicas) 1 -}}
 {{- fail (printf "replicas=%v 非法：须 ≥1（缺省 2，多副本横向扩展语义与单集群一致）" .Values.replicas) -}}
 {{- end -}}
-{{/* AGENT_WORKSPACE_DIR 缺省回落到包目录：/config 挂 PVC 后可写，工作区缓存会污染 OAF 包，渲染期直接拒绝 */}}
+{{/* AGENT_WORKSPACE_DIR 缺省回落到包目录：非 S3 模式（含 PVC）主容器 /config 只读挂载，越界写入直接报 read-only；S3 模式可写 emptyDir，工作区缓存会污染 OAF 包——渲染期直接拒绝 */}}
 {{- $workspaceDir := include "oaf-agent.envValue" (dict "key" "AGENT_WORKSPACE_DIR" "env" .Values.env "secretEnv" .Values.secretEnv) -}}
 {{- if not $workspaceDir -}}
 {{- fail "env.AGENT_WORKSPACE_DIR 必填（运行时可写工作目录，如 /workspace）" -}}

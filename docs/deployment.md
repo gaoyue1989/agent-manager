@@ -184,6 +184,8 @@ release-1.1.0（base CRD/RBAC + controller + ingress-gateway + server；workload
 | `OPENSANDBOX_SERVER_URL` | `opensandbox-server.opensandbox-system.svc:80`（backend 代理的事实源，改默认配置不影响已发布服务） |
 | `OPENSANDBOX_API_KEY` | 同 `.env.secrets` 的 `OPENSANDBOX_API_KEY` |
 | `SANDBOX_IMAGE` | 池主容器镜像缺省（创建池「镜像」留空时使用），如 `opensandbox/code-interpreter:v1.1.0` |
+| `SANDBOX_TASK_EXECUTOR_IMAGE` | 池 task-executor init 镜像缺省（建池留空时使用，默认 `docker.io/opensandbox/task-executor:release-1.1.0`） |
+| `SANDBOX_EXECD_IMAGE` | 池 execd 镜像缺省（同上，默认 `docker.io/opensandbox/execd:release-1.1.0`） |
 | `SKILLSYNC_MODE` | 沙箱技能同步模式：`http`（默认，容器内 `skills-syncd` 拉取）或 `hostpath`（只读挂载宿主机 `/var/lib/agent-skills/{k8sName}`，配合节点 DaemonSet 使用，详见 `docs/buddy-service-integration.md`） |
 | `SKILLSYNC_HOST_ROOT` | `hostpath` 模式下宿主机技能根目录（默认 `/var/lib/agent-skills`） |
 | `SANDBOX_TIMEOUT_MINUTES` | 生命周期 TTL（新默认 30，随 turn 续期刷新） |
@@ -276,7 +278,7 @@ docs/design/sandbox-skills-syncd-design-261112.md（排障 runbook 见其 §10.4
    `oaf-{name}-svc.agent-platform.svc`（或集群内网段），否则守护拉取持续退避、store 无库（fail-open）。
 3. **建池**（默认开启）：池名 `{name}-pool`（与服务绑定唯一校验），主镜像填上述 tag。创建池表单
    （或同契约 admin API）可逐项覆盖：主镜像 `image`、两个 initContainer 镜像 `taskExecutorImage` /
-   `execdImage`（留空 = 内置 `release-1.1.0` installer 缺省）、技能同步三键
+   `execdImage`（留空 = 平台默认 `SANDBOX_TASK_EXECUTOR_IMAGE`/`SANDBOX_EXECD_IMAGE`，见 /settings 表 → 仍无则内置 `release-1.1.0` installer 缺省）、技能同步三键
    `skillsync.baseUrl/interval/storeDir`（留空 = `{k8s名}-svc.{ns}.svc` 派生 / `1m` / 不注入即守护
    缺省 `/skills-store`）。建池请求缺省即注入两键并开启 commandWrapper，无需手填；`extraEnv` 仍作
    其余 `SKILLSYNC_*` 键的覆盖通道（只收非空 value）；`disableSyncd: true` 显式关闭（与

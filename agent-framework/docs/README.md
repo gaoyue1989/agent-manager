@@ -20,11 +20,11 @@
 | [api-thread-spec.md](api-thread-spec.md) | 会话 API 对接规范（前端↔后端协议契约，E2E 断言权威；v1.1 补 interrupted 态、合成帧、ASKING 挂起限制；2026-10-01 升 v1.2——ASKING 改 `/chat` 入口预检 `turn_pending_confirm`、`/subscribe` 不读 `Last-Event-ID`、补 `subagent_exposed` 远程转发事件标注等） |
 | [api-frontend-sse.md](api-frontend-sse.md) | 前端对接全量文档 v2.4.0：Durable SSE + HITL + 文件 + Skill 管理 + 模型 + 热加载 + 事件词表（被多处源码 javadoc 引用；本版修目录死锚与续传游标示例） |
 | [checkpoint-design.md](checkpoint-design.md) | Checkpoint 持久化设计：MysqlDistributedStore、agent_state/agent_fs 表结构（schema 权威；已按 agentscope 2.0.3 订正） |
-| [schema-full.sql](schema-full.sql) | **全量建表语句**（快照覆盖至 V15；迁移脚本 `db/migration/` 已演进至 V19：V16 补 `confirm_context.skills`、V17 补 `tool_audit_log.result_state`、V18 删除 `kv_sync_key`、V19 新增 `session_context`，框架自建 14 张表 + SDK 自建 `agent_state`/`agent_fs`，以迁移脚本为权威） |
+| [schema-full.sql](schema-full.sql) | **全量建表语句**（快照覆盖至 V18，但快照不含 `remote_task_registry`（V8 建、在用）、已废弃的 `agui_interrupt` 及 V19+ 各新表，仅作参考；迁移脚本已演进至 V26——`db/migration/` V1–V21 冻结后新增 V25 `confirm_context.system_prompt`，`db/migration-common/` V22 新增 `global_skill_sync`、V23 监控时间索引、V24 清理链路索引、V26 system_prompt 前缀变体，另有 V20 `skill_state`、V21 `skill_name` 改 utf8mb4_bin；框架自建 16 张表 + SDK 自建 `agent_state`/`agent_fs`，以迁移脚本为权威） |
 | [history-agentstate-design.md](history-agentstate-design.md) | History 权威化设计：agent_state 为消息级事实来源（已实施，被源码注释引用） |
 | [tracing-design.md](tracing-design.md) | OTel 链路追踪设计（已实施，被 Makefile/Dockerfile 引用；含 2026-09-26 的模型/工具 IO 内容补录） |
 | [offline-dev-image.md](offline-dev-image.md) | 离线开发镜像 java-dev 手册（被 Dockerfile.dev 引用） |
-| [e2e-ci-plan.md](e2e-ci-plan.md) | GitHub Actions E2E 体系：已实施的 v3 录制回放架构 + **e2e job 共 8 个（核心/多副本/沙箱/协议多副本为必需门禁，协议/工具插件/AG-UI/路由为非必需）与 eval-selftest** + 实施记录与框架缺陷清单 D1–D9 |
+| [e2e-ci-plan.md](e2e-ci-plan.md) | GitHub Actions E2E 体系：已实施的 v3 录制回放架构 + **e2e job 共 9 个（核心/多副本/沙箱/协议多副本为必需门禁，沙箱生命周期/协议/工具插件/AG-UI/路由为非必需）与 eval-selftest** + 实施记录与框架缺陷清单 D1–D9 |
 | [harness-config-analysis.md](harness-config-analysis.md) | Harness 配置化分析：三层配置盘点 + 环境变量绑定证据链（Phase 1 已实施；LLM 装配已收敛到 ChatModelFactory） |
 | [concurrency-benchmark-plan.md](concurrency-benchmark-plan.md) | 并发压测方案与执行结论（被 bench/ 脚本引用，不移动） |
 
@@ -48,6 +48,7 @@
 | [tool-system-improvement-plan.md](tool-system-improvement-plan.md) | 工具体系改进（McpToolRegistrar 原生化），已改进 |
 | [mcp-user-scoped-headers-plan.md](mcp-user-scoped-headers-plan.md) | MCP 多租户按用户调用（userHeaders 声明式配置 + `_meta` 双通道、middleware 单点注入、X-User-Token 延后），**已实施**（PR #9，2026-09-21；含 Q1–Q6 评审决议与 Q4 实施期结论：Channel 链路经 session_user 反查真实 userId） |
 | [mcp-chat-header-forward-design.md](mcp-chat-header-forward-design.md) | Chat 请求 Header 按声明透传至 MCP（`userHeaders.headers` 新增 `reqHeader:<头名>` 取值源；SDK 2.0.3 `InboundMessage.withRuntimeContext` in-band 随行 + middleware 单点合并 + wrapper 常驻化 `_meta` 剥离；捕获名单由包配置驱动），**已实施**（2026-11-02；含 SDK 源码核实 R1–R5、被否方案记录与 §12 实施记录；kind 部署冒烟全链路验证通过） |
+| [mcp-header-arguments-injection-design.md](mcp-header-arguments-injection-design.md) | 上述前置篇的增量修订：userHeaders 新增 arguments 注入通道（`reqHeader:*` → `params.arguments`，schema 门控 + header-win 强制覆盖 + 缺值跳过；存量 HTTP header 通道语义不变），**已实施**（2026-11-10，实施记录见 §11） |
 | [agentscope-features-enable-plan.md](agentscope-features-enable-plan.md) | AgentScope 2.0 五大 Harness 功能启用，已完成 |
 | [debug-page-refactor-plan.md](debug-page-refactor-plan.md) | Debug 页拆分架构重构，已完成 |
 | [event-system-upgrade-plan.md](event-system-upgrade-plan.md) | 事件体系升级（含逐条作废声明），历史快照 |
@@ -56,6 +57,7 @@
 | [hitl-tool-summary-recovery-design.md](hitl-tool-summary-recovery-design.md) | HITL 恢复流工具调用摘要兜底（RESULT_END 按 toolCallId 补发「执行 工具名」），**已实施**（2026-09-25；含方案比较与幂等/回放语义） |
 | [session-model-switch-design.md](session-model-switch-design.md) | 会话模型切换（model_config 托管模型 CRUD + 会话级 model 绑定 + 系统模型管标题/记忆压缩），**已实施**（2026-09-24；含实施记录与两处偏差：`GET /models?all=true`、未引入 env 备选列表） |
 | [model-fallback-design.md](model-fallback-design.md) | LLM 备用切换（`LLM_FALLBACK_MODEL_ID` 引用托管模型；默认模型走 SDK 原生 `.fallbackModel()`，会话自选模型由 `SessionModelMiddleware`+`FallbackModelWrapper` 补齐），**已实施**（2026-09-28；含触发语义、生效范围、Debug 页展示与限制） |
+| [model-reliability-guard-design.md](model-reliability-guard-design.md) | 模型循环输出与工具调用缺失防护（loop / missing-tool 双守卫设计 + `GuardConfig` 配置），**已实施**（三守卫中间件装配 `HarnessAgentFactory`；loop 守卫默认 enforce、missing-tool 守卫默认关——`mimo-v2.6-flash` 效果验证未完成前不放开，见文档头部现状核对） |
 | [tool-plugin-extension-plan.md](tool-plugin-extension-plan.md) | 自定义工具插件化加载（Java SPI + plugins/ 目录），**已实施**（2026-09-25；BFPP 并入 `List<CustomTool>` 注入源，工厂/reload 重建//tools/HITL 零改动共享；2026-09-26 起 `/tools` 新增 `sdkInternal` 段透出 SDK 内置工具注册集，冒烟扩到 30 断言） |
 | [oaf-dynamic-reload-plan.md](oaf-dynamic-reload-plan.md) | OAF 包动态加载 + MCP 动态 reload，**M1/M2 已实施，部署环境 E2E 验证通过**（2026-09-25；含实施差异记录：CustomTool 标记接口消环、ObjectProvider 惰性注入、scope=mcp 重解析 frontmatter；SIGHUP/定时扫描 M4 未实施）。**2026-09-26 由 ③ 档移入本档**——此前索引归类与文档自身状态矛盾 |
 | [change-execution-order.md](change-execution-order.md) | v2.0→v2.1 整体升级执行顺序与结果记录（MysqlDistributedStore/HarnessAgent/Workspace/五功能/多租户，2026-08-06，头部含 2026-09-07 现状核对） |
