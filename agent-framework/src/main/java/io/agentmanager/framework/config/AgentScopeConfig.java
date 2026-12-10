@@ -758,6 +758,13 @@ public class AgentScopeConfig {
     }
 
     @Bean
+    public io.agentmanager.framework.guard.GuardJudgeLogStore guardJudgeLogStore(DataSource dataSource,
+            @Autowired(required = false) GuardConfig guardConfig, DbTableNames tableNames) {
+        int retention = guardConfig != null ? guardConfig.effectiveMissingTool().logRetentionDays() : 14;
+        return new io.agentmanager.framework.guard.GuardJudgeLogStore(dataSource, retention, tableNames);
+    }
+
+    @Bean
     public io.agentmanager.framework.service.SessionContextStore sessionContextStore(DataSource dataSource,
             io.agentmanager.framework.config.SessionContextConfig sessionContextConfig,
             DbTableNames tableNames) {

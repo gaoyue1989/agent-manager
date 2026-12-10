@@ -138,7 +138,9 @@ class Issues942To975Batch4VerificationTest {
 
     @Test
     void missingToolGuardSkipsAbortedLoopAndValidatesSuggestedTool962_963_964() {
-        var cfg = new GuardConfig.MissingToolGuardConfig(true, "enforce", "m", 1000, 128, 0.7, 2, true, 400, 4);
+        var cfg = new GuardConfig.MissingToolGuardConfig(
+            true, "enforce", "https://api.siliconflow.cn/v1/systemone", "k", "Kev-4b",
+            1000, 0.7, 0.65, 0.3, 2, true, 400, 4, 14);
         var judge = mock(MissingToolJudgeClient.class);
         var mw = new MissingToolCallGuardMiddleware(cfg, judge, null);
         var agent = mock(Agent.class);
@@ -158,8 +160,11 @@ class Issues942To975Batch4VerificationTest {
 
     @Test
     void judgeClientDoesNotLeakSemaphoreWhenUnsubscribed964() {
-        var cfg = new GuardConfig.MissingToolGuardConfig(true, "enforce", "m", 1000, 128, 0.7, 2, true, 400, 1);
-        var client = new MissingToolJudgeClient(null, null, new GuardConfig(GuardConfig.LoopGuardConfig.defaults(), cfg));
+        var cfg = new GuardConfig.MissingToolGuardConfig(
+            true, "enforce", "https://api.siliconflow.cn/v1/systemone", "", "Kev-4b",
+            1000, 0.7, 0.65, 0.3, 2, true, 400, 1, 14);
+        var client = new io.agentmanager.framework.guard.JevMissingToolJudgeClient(
+            new GuardConfig(GuardConfig.LoopGuardConfig.defaults(), cfg));
         var req = new MissingToolJudgeClient.JudgeRequest("goal", List.of("t"), List.of(), "reply");
         Mono<MissingToolJudgeClient.JudgeResult> unsubscribed = client.evaluate(req);
         assertNotNull(unsubscribed);

@@ -101,18 +101,23 @@ public record GuardConfig(
     public record MissingToolGuardConfig(
         @DefaultValue("false") boolean enabled,
         @DefaultValue("shadow") String mode,
-        @DefaultValue("mimo-v2.6-flash") String modelId,
+        @DefaultValue("https://api.siliconflow.cn/v1/systemone") String endpoint,
+        @DefaultValue("") String apiKey,
+        @DefaultValue("Kev-4b") String modelId,
         @DefaultValue("5000") long timeoutMs,
-        @DefaultValue("128") int maxTokens,
         @DefaultValue("0.75") double minConfidence,
+        @DefaultValue("0.65") double clarifySuppressThreshold,
+        @DefaultValue("0.30") double choiceMinConfidence,
         @DefaultValue("2") int maxNudges,
         @DefaultValue("false") boolean judgeAllNoToolTurns,
         @DefaultValue("400") int shortReplyMaxChars,
-        @DefaultValue("16") int maxConcurrentJudges
+        @DefaultValue("16") int maxConcurrentJudges,
+        @DefaultValue("14") int logRetentionDays
     ) {
         public static MissingToolGuardConfig defaults() {
             return new MissingToolGuardConfig(
-                false, "shadow", "mimo-v2.6-flash", 5000L, 128, 0.75, 2, false, 400, 16);
+                false, "shadow", "https://api.siliconflow.cn/v1/systemone", "", "Kev-4b",
+                5000L, 0.75, 0.65, 0.30, 2, false, 400, 16, 14);
         }
 
         public GuardMode resolvedMode() {

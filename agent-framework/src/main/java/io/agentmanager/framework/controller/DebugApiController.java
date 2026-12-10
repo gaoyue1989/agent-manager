@@ -463,6 +463,213 @@ public class DebugApiController {
         }
     }
 
+    @GetMapping({"/monitor/guard", "/api/monitor/guard"})
+    public Map<String, Object> monitorGuard(
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to,
+            @RequestParam(value = "model", required = false) String model,
+            @RequestParam(value = "mode", required = false) String mode,
+            @RequestParam(value = "verdict", required = false) String verdict,
+            @RequestParam(value = "sessionId", required = false) String sessionId,
+            @RequestParam(value = "userId", required = false) String userId,
+            @RequestParam(value = "beforeId", required = false) Long beforeId,
+            @RequestParam(value = "limit", required = false, defaultValue = "50") Integer limitParam,
+            @RequestParam(value = "includeSummary", required = false, defaultValue = "true") boolean includeSummary,
+            @RequestParam(value = "includeRequest", required = false, defaultValue = "false") boolean includeRequest) {
+        int limit = limitParam == null ? 50 : Math.max(1, Math.min(limitParam, 100));
+        java.time.Instant now = java.time.Instant.now();
+        java.time.Instant toInstant = TimeDisplay.parseQueryBoundToInstant(to, true);
+        if (toInstant == null) {
+            toInstant = now;
+        }
+        java.time.Instant fromInstant = TimeDisplay.parseQueryBoundToInstant(from, false);
+        if (fromInstant == null) {
+            fromInstant = toInstant.minus(7, java.time.temporal.ChronoUnit.DAYS);
+        }
+        boolean windowClamped = false;
+        java.time.Instant minAllowedFrom = toInstant.minus(30, java.time.temporal.ChronoUnit.DAYS);
+        if (fromInstant.isBefore(minAllowedFrom)) {
+            fromInstant = minAllowedFrom;
+            windowClamped = true;
+        }
+        var sqlFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
+        String fromUtc = sqlFmt.format(LocalDateTime.ofInstant(fromInstant, java.time.ZoneOffset.UTC));
+        String toUtc = sqlFmt.format(LocalDateTime.ofInstant(toInstant, java.time.ZoneOffset.UTC));
+        var scope = new MonitorScope(userId, null, null);
+
+        var result = new LinkedHashMap<String, Object>();
+        result.put("connected", true);
+        result.put("from", TimeDisplay.format(fromInstant));
+        result.put("to", TimeDisplay.format(toInstant));
+        result.put("window_clamped", windowClamped);
+
+        try (Connection conn = dataSource.getConnection()) {
+            String tbl = tableNames().guardJudgeLog();
+            if (includeSummary) {
+                var sumParams = new ArrayList<String>();
+                var sumSql = new StringBuilder(
+                    "SELECT COUNT(*) AS total, "
+                        + "SUM(CASE WHEN g.verdict = 'MISSING_TOOL_CALL' THEN 1 ELSE 0 END) AS missing_count, "
+                        + "SUM(CASE WHEN g.nudge_triggered = 1 THEN 1 ELSE 0 END) AS nudge_count, "
+                        + "SUM(CASE WHEN g.error_fail_open = 1 THEN 1 ELSE 0 END) AS fail_open_count, "
+                        + "AVG(g.latency_ms) AS avg_latency_ms, "
+                        + "MAX(g.latency_ms) AS max_latency_ms, "
+                        + "SUM(CASE WHEN g.latency_ms < 500 THEN 1 ELSE 0 END) AS lt_500, "
+                        + "SUM(CASE WHEN g.latency_ms >= 500 AND g.latency_ms < 1000 THEN 1 ELSE 0 END) AS b_500_1000, "
+                        + "SUM(CASE WHEN g.latency_ms >= 1000 AND g.latency_ms < 2000 THEN 1 ELSE 0 END) AS b_1000_2000, "
+                        + "SUM(CASE WHEN g.latency_ms >= 2000 THEN 1 ELSE 0 END) AS ge_2000 "
+                        + "FROM " + tbl + " g WHERE g.created_at >= ? AND g.created_at <= ? ");
+                sumParams.add(fromUtc);
+                sumParams.add(toUtc);
+                appendGuardFilters(sumSql, sumParams, model, mode, verdict, sessionId, scope);
+                try (var ps = prepare(conn, sumSql.toString(), sumParams);
+                     var rs = ps.executeQuery()) {
+                    var summary = new LinkedHashMap<String, Object>();
+                    if (rs.next()) {
+                        long total = rs.getLong("total");
+                        long missingCount = rs.getLong("missing_count");
+                        long nudgeCount = rs.getLong("nudge_count");
+                        long failOpenCount = rs.getLong("fail_open_count");
+                        summary.put("total", total);
+                        summary.put("missing_count", missingCount);
+                        summary.put("missing_rate", total > 0 ? (double) missingCount / total : 0.0);
+                        summary.put("nudge_count", nudgeCount);
+                        summary.put("fail_open_count", failOpenCount);
+                        summary.put("fail_open_rate", total > 0 ? (double) failOpenCount / total : 0.0);
+                        summary.put("avg_latency_ms", Math.round(rs.getDouble("avg_latency_ms") * 10.0) / 10.0);
+                        summary.put("max_latency_ms", rs.getInt("max_latency_ms"));
+                        var buckets = new LinkedHashMap<String, Object>();
+                        buckets.put("lt_500", rs.getLong("lt_500"));
+                        buckets.put("b_500_1000", rs.getLong("b_500_1000"));
+                        buckets.put("b_1000_2000", rs.getLong("b_1000_2000"));
+                        buckets.put("ge_2000", rs.getLong("ge_2000"));
+                        summary.put("latency_buckets", buckets);
+                    }
+                    result.put("summary", summary);
+                }
+
+                var byModel = new ArrayList<Map<String, Object>>();
+                var modelParams = new ArrayList<String>();
+                var modelSql = new StringBuilder(
+                    "SELECT g.model, COUNT(*) AS total, "
+                        + "SUM(CASE WHEN g.verdict = 'MISSING_TOOL_CALL' THEN 1 ELSE 0 END) AS missing_count, "
+                        + "SUM(CASE WHEN g.error_fail_open = 1 THEN 1 ELSE 0 END) AS fail_open_count, "
+                        + "AVG(g.latency_ms) AS avg_latency_ms "
+                        + "FROM " + tbl + " g WHERE g.created_at >= ? AND g.created_at <= ? ");
+                modelParams.add(fromUtc);
+                modelParams.add(toUtc);
+                appendGuardFilters(modelSql, modelParams, model, mode, verdict, sessionId, scope);
+                modelSql.append("GROUP BY g.model");
+                try (var ps = prepare(conn, modelSql.toString(), modelParams);
+                     var rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        long total = rs.getLong("total");
+                        long missingCount = rs.getLong("missing_count");
+                        var row = new LinkedHashMap<String, Object>();
+                        row.put("model", rs.getString("model"));
+                        row.put("total", total);
+                        row.put("missing_count", missingCount);
+                        row.put("missing_rate", total > 0 ? (double) missingCount / total : 0.0);
+                        row.put("fail_open_count", rs.getLong("fail_open_count"));
+                        row.put("avg_latency_ms", Math.round(rs.getDouble("avg_latency_ms") * 10.0) / 10.0);
+                        byModel.add(row);
+                    }
+                }
+                result.put("by_model", byModel);
+            }
+
+            var itemParams = new ArrayList<String>();
+            var itemSql = new StringBuilder(
+                "SELECT g.id, g.session_id, g.turn_id, g.mode, g.model, g.verdict, g.confidence, "
+                    + "g.suggested_tool, g.nudge_triggered, g.error_fail_open, g.latency_ms, "
+                    + "g.probs_json, g.reason, g.human_label, g.created_at"
+                    + (includeRequest ? ", g.request_json" : "")
+                    + " FROM " + tbl + " g WHERE g.created_at >= ? AND g.created_at <= ? ");
+            itemParams.add(fromUtc);
+            itemParams.add(toUtc);
+            appendGuardFilters(itemSql, itemParams, model, mode, verdict, sessionId, scope);
+            if (beforeId != null && beforeId > 0) {
+                itemSql.append("AND g.id < ? ");
+            }
+            itemSql.append("ORDER BY g.id DESC LIMIT ?");
+
+            var items = new ArrayList<Map<String, Object>>();
+            boolean hasMore = false;
+            try (var ps = conn.prepareStatement(itemSql.toString())) {
+                int idx = 1;
+                for (var p : itemParams) {
+                    ps.setString(idx++, p);
+                }
+                if (beforeId != null && beforeId > 0) {
+                    ps.setLong(idx++, beforeId);
+                }
+                ps.setInt(idx, limit + 1);
+                try (var rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        if (items.size() >= limit) {
+                            hasMore = true;
+                            break;
+                        }
+                        var row = new LinkedHashMap<String, Object>();
+                        row.put("id", rs.getLong("id"));
+                        row.put("session_id", rs.getString("session_id"));
+                        row.put("turn_id", rs.getString("turn_id"));
+                        row.put("mode", rs.getString("mode"));
+                        row.put("model", rs.getString("model"));
+                        row.put("verdict", rs.getString("verdict"));
+                        row.put("confidence", rs.getDouble("confidence"));
+                        row.put("suggested_tool", rs.getString("suggested_tool"));
+                        row.put("nudge_triggered", rs.getBoolean("nudge_triggered"));
+                        row.put("error_fail_open", rs.getBoolean("error_fail_open"));
+                        row.put("latency_ms", rs.getInt("latency_ms"));
+                        row.put("probs_json", rs.getString("probs_json"));
+                        row.put("reason", rs.getString("reason"));
+                        row.put("human_label", rs.getString("human_label"));
+                        row.put("created_at", TimeDisplay.formatOrNull(rs.getTimestamp("created_at")));
+                        if (includeRequest) {
+                            row.put("request_json", rs.getString("request_json"));
+                        }
+                        items.add(row);
+                    }
+                }
+            }
+            result.put("items", items);
+            result.put("has_more", hasMore);
+            result.put("next_before_id", hasMore && !items.isEmpty() ? items.get(items.size() - 1).get("id") : null);
+            return result;
+        } catch (Exception e) {
+            log.warn("monitor guard failed: {}", e.getMessage());
+            return Map.of("connected", false, "error", e.getMessage());
+        }
+    }
+
+    private void appendGuardFilters(
+            StringBuilder sql,
+            List<String> params,
+            String model,
+            String mode,
+            String verdict,
+            String sessionId,
+            MonitorScope scope) {
+        if (model != null && !model.isBlank()) {
+            sql.append("AND g.model = ? ");
+            params.add(model.trim());
+        }
+        if (mode != null && !mode.isBlank()) {
+            sql.append("AND g.mode = ? ");
+            params.add(mode.trim());
+        }
+        if (verdict != null && !verdict.isBlank()) {
+            sql.append("AND g.verdict = ? ");
+            params.add(verdict.trim());
+        }
+        if (sessionId != null && !sessionId.isBlank()) {
+            sql.append("AND g.session_id = ? ");
+            params.add(sessionId.trim());
+        }
+        appendUserSlotScope(sql, params, scope, "g.session_id");
+    }
+
     /**
      * 运营监控：跨用户会话列表（可按 user / 标题关键词 / 时间范围 / 仅异常过滤）。
      *
