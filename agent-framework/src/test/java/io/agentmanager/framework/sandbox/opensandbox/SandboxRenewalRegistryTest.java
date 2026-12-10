@@ -117,6 +117,33 @@ class SandboxRenewalRegistryTest {
         assertEquals(afterUnregister, renewer.calls.get());
     }
 
+    // ---- 会话匹配 releaseRef（stop() per-call 收尾传 lifecycleSessionId 快照）----
+
+    @Test
+    void releaseRefWithSessionIdMatchMismatch() {
+        // 会话匹配 releaseRef：不匹配 → 短路 return
+        //（不减引用、不触发 stop_flush 终刷——迟到/换代 stop 幂等无害）；匹配 → -1 + 终刷
+        var reg = registry(clock());
+        var renewer = new FakeRenewer();
+        reg.acquireRef("sb-1", "sid-A", TTL_SECONDS, renewer);
+
+        reg.releaseRef("sb-1", "other");
+        assertEquals(0, renewer.calls.get(), "mismatch release 不得触发 stop_flush 终刷");
+
+        // 引用未被错误会话释放（callRefs 仍 1）：sweep 继续续期
+        reg.sweep();
+        assertEquals(1, renewer.calls.get());
+
+        reg.releaseRef("sb-1", "sid-A");
+        assertEquals(2, renewer.calls.get(), "匹配 release 触发 stop_flush 终刷");
+
+        // refcount 归零且无 turn/hold：后续 sweep 不再续期
+        int afterFlush = renewer.calls.get();
+        advance(Duration.ofSeconds(RENEW_INTERVAL * 2));
+        reg.sweep();
+        assertEquals(afterFlush, renewer.calls.get());
+    }
+
     // ---- turn 生命周期 ----
 
     @Test

@@ -524,6 +524,80 @@ class OpenSandboxClientTest {
     }
 
     @Test
+    void lifecycleSessionIdBoundOnAllCreatePaths() throws Exception {
+        // 三条建箱/复用/恢复路径都必须把记账会话键写进 lifecycleSessionId（stop() per-call
+        // 收尾 onCallStop(sandboxId, lifecycleSessionId) 的取值源）：create（createNew）/ ①
+        // 复用（wrapReused）/ resume。断言经 stop() 行为间接验证（字段 private 无 getter）。
+        // 三段各用独立 manager mock（规避同方法重打桩触发旧桩，见 OpenSandboxTest 同款注释）
+        var spec = mock(OpenSandboxFilesystemSpec.class);
+        when(spec.takePendingSessionId()).thenReturn(SID);
+        var osb = mockOsbSandbox("sb-lc-create");
+
+        // a) create 路径：acquire 直调 create 委托（③ createNew）
+        var createManager = mock(SandboxLifecycleManager.class);
+        when(createManager.config()).thenReturn(new io.agentmanager.framework.config.SandboxLifecycleConfig(
+            true, "", 5, 60, 20, 2, 1000, false));
+        when(createManager.acquire(anyString(), anyString(), any(), any(), any()))
+            .thenAnswer(inv -> {
+                var delegate = inv.getArgument(3, SandboxLifecycleManager.SandboxCreateDelegate.class);
+                return delegate.create().sandbox();
+            });
+        when(spec.getLifecycleManager()).thenReturn(createManager);
+        try (MockedStatic<Sandbox> mocked = mockStatic(Sandbox.class)) {
+            var builder = mock(Sandbox.Builder.class);
+            when(builder.connectionConfig(any())).thenReturn(builder);
+            when(builder.image(anyString())).thenReturn(builder);
+            when(builder.timeout(any())).thenReturn(builder);
+            when(builder.resource(anyMap())).thenReturn(builder);
+            when(builder.env(anyMap())).thenReturn(builder);
+            when(builder.metadata(anyMap())).thenReturn(builder);
+            when(builder.build()).thenReturn(osb);
+            mocked.when(Sandbox::builder).thenReturn(builder);
+
+            var client = new OpenSandboxClient(options(), mock(WorkspaceReader.class), null, spec);
+            var created = (OpenSandbox) client.create(new WorkspaceSpec(), null, options());
+            created.stop();
+            verify(createManager).onCallStop("sb-lc-create", SID);
+        }
+
+        // b) wrapReused 路径：acquire 直调复用包装委托（① 绑定复用，resume 语义不 start）
+        var reuseManager = mock(SandboxLifecycleManager.class);
+        when(reuseManager.acquire(anyString(), anyString(), any(), any(), any()))
+            .thenAnswer(inv -> {
+                var wrapper = inv.getArgument(4, SandboxLifecycleManager.SandboxReuseWrapper.class);
+                return wrapper.wrap(osb, "sb-lc-reused");
+            });
+        when(spec.getLifecycleManager()).thenReturn(reuseManager);
+        var reused = (OpenSandbox) new OpenSandboxClient(
+            options(), mock(WorkspaceReader.class), null, spec)
+            .create(new WorkspaceSpec(), null, options());
+        reused.stop();
+        verify(reuseManager).onCallStop("sb-lc-reused", SID);
+
+        // c) resume 路径：connect + 归属校验占位（occupyWrite=true）→ onResumeAcquired
+        var resumeManager = mock(SandboxLifecycleManager.class);
+        var store = mock(SandboxBindingStore.class);
+        when(resumeManager.bindingStore()).thenReturn(store);
+        when(store.occupyWrite(anyString(), anyList())).thenReturn(true);
+        when(spec.getLifecycleManager()).thenReturn(resumeManager);
+        try (MockedStatic<Sandbox> mocked = mockStatic(Sandbox.class)) {
+            var connector = mock(Sandbox.Connector.class);
+            when(connector.sandboxId(anyString())).thenReturn(connector);
+            when(connector.connectionConfig(any())).thenReturn(connector);
+            when(connector.skipHealthCheck(anyBoolean())).thenReturn(connector);
+            when(connector.connect()).thenReturn(osb);
+            mocked.when(Sandbox::connector).thenReturn(connector);
+
+            var client = new OpenSandboxClient(options(), mock(WorkspaceReader.class), null, spec);
+            var resumeState = state();
+            resumeState.setSandboxId("sb-lc-resume");
+            var resumed = (OpenSandbox) client.resume(resumeState);
+            resumed.stop();
+            verify(resumeManager).onCallStop("sb-lc-resume", SID);
+        }
+    }
+
+    @Test
     void newConfigBindingChainDefaultsAlignWithDesign() {
         // §4.7 绑定链：env → application.yml 占位符段 → 构造器 null 归一（@DefaultValue 即归一）
         var cfg = new io.agentmanager.framework.config.SandboxLifecycleConfig(true, "", 5, 60, 20, 2, 1000, false);

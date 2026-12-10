@@ -150,6 +150,68 @@ class SkillManageServiceTest {
         assertEquals("Version 2", readDescription(service, "overwrite-test"));
     }
 
+    // ========== 批量上传测试 ==========
+
+    @Test
+    void uploadSkillsBatchRejectsDuplicateNamesWithoutMutatingSkillsDir() throws IOException {
+        // all-or-nothing：批量内重复名在校验循环即抛（本地模式的复制发生在循环全部通过后），
+        // skillsDir 不得残留半套产物
+        var service = createService();
+        var zipA = createFlatZip("dup-skill", "A", "1.0.0");
+        var zipB = createFlatZip("dup-skill", "B", "2.0.0");
+
+        var ex = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+            () -> service.uploadSkillsBatch(List.of(
+                new SkillManageService.UploadedZip(new ByteArrayInputStream(zipA), "a.zip"),
+                new SkillManageService.UploadedZip(new ByteArrayInputStream(zipB), "b.zip"))));
+
+        assertTrue(ex.getMessage().contains("重复"), ex.getMessage());
+        try (var stream = Files.list(skillsDir)) {
+            assertTrue(stream.filter(Files::isDirectory).findAny().isEmpty(),
+                "校验失败不得在 skillsDir 落盘任何技能目录");
+        }
+    }
+
+    @Test
+    void uploadSkillsBatchRejectsReservedNames() throws IOException {
+        // 保留顶层名（_bundles/_manifest.json 等）与单包上传同一红线
+        var service = createService();
+        var reserved = createFlatZip("_bundles", "reserved", "1.0.0");
+
+        var ex = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+            () -> service.uploadSkillsBatch(List.of(
+                new SkillManageService.UploadedZip(new ByteArrayInputStream(reserved), "reserved.zip"))));
+
+        assertTrue(ex.getMessage().contains("保留"), ex.getMessage());
+        try (var stream = Files.list(skillsDir)) {
+            assertTrue(stream.filter(Files::isDirectory).findAny().isEmpty(),
+                "保留名校验失败不得在 skillsDir 落盘");
+        }
+    }
+
+    @Test
+    void uploadSkillsBatchReplacesExistingCanonicalDirAndKeepsUnrelated() throws IOException {
+        // 覆盖语义：存量目录 frontmatter 规范名与新技能名撞名 → 旧目录删除、新目录落盘；
+        // 无关存量目录不得被动
+        var service = createService();
+        Files.createDirectories(skillsDir.resolve("Old_Case"));
+        Files.writeString(skillsDir.resolve("Old_Case").resolve("SKILL.md"),
+            "---\nname: replace-me\n---\nold content", java.nio.charset.StandardCharsets.UTF_8);
+        Files.createDirectories(skillsDir.resolve("other-skill"));
+        Files.writeString(skillsDir.resolve("other-skill").resolve("SKILL.md"),
+            "---\nname: other-skill\n---\nkeep me", java.nio.charset.StandardCharsets.UTF_8);
+
+        var zip = createFlatZip("replace-me", "New content", "2.0.0");
+        var result = service.uploadSkillsBatch(List.of(
+            new SkillManageService.UploadedZip(new ByteArrayInputStream(zip), "replace-me.zip")));
+
+        assertEquals(List.of("replace-me"), result.names());
+        assertEquals(0L, result.revision(), "本地（非 S3）模式 revision 恒 0");
+        assertFalse(Files.exists(skillsDir.resolve("Old_Case")), "规范名撞名的存量目录必须被替换删除");
+        assertTrue(Files.isRegularFile(skillsDir.resolve("replace-me").resolve("SKILL.md")));
+        assertTrue(Files.isDirectory(skillsDir.resolve("other-skill")), "无关存量目录不得被动");
+    }
+
     // ========== 删除测试 ==========
 
     @Test

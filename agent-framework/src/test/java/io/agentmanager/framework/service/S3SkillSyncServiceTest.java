@@ -2,6 +2,8 @@ package io.agentmanager.framework.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -24,6 +26,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
@@ -273,6 +276,78 @@ class S3SkillSyncServiceTest {
         assertFalse(Files.exists(stale));
     }
 
+    // ========== uploadSkillsBatch（S3 批量上传服务端）==========
+
+    @Test
+    void uploadSkillsBatchUploadsBundlesDeletesReplacedDirsAndBumpsManifest() throws Exception {
+        var fakeS3 = new ManifestCapableStore();
+        var fakeDb = new InMemorySyncDb();
+        Path skillsDir = tempDir.resolve("batch-cfg/skills");
+        Path extractRoot = tempDir.resolve("batch-extract/delta");
+        writeSkill(extractRoot, "delta", "---\nname: delta\ndescription: uploaded\n---\ndelta-body", false);
+        // 上一代遗留的旧目录对象（被本次批量替换）
+        fakeS3.putSkillFile("Old_Dir", "SKILL.md", "old".getBytes(StandardCharsets.UTF_8));
+
+        var props = new SkillStorageProperties("s3", "", "v1", "", "", "", "bucket", "batch-svc", 0L, "merge");
+        var sync = new S3SkillSyncService(fakeS3, fakeDb.dataSource(), DbTableNames.unprefixed(), props,
+            skillsDir, null, providerOf(null));
+
+        long newRev = sync.uploadSkillsBatch(List.of(
+            new S3SkillSyncService.BatchSkillEntry("delta", extractRoot.resolve("delta"),
+                List.of("Old_Dir"))));
+
+        assertEquals(1L, newRev, "行锁内 revision 必须递增 1");
+        assertEquals(1L, sync.appliedRevision());
+        assertTrue(fakeS3.objects.containsKey("delta/SKILL.md"), "新技能 bundle 目录对象必须上传");
+        assertTrue(fakeS3.objects.keySet().stream().noneMatch(k -> k.startsWith("Old_Dir/")),
+            "被替换旧目录的对象必须删除: " + fakeS3.objects.keySet());
+        // 提交后 sync：新 revision 的 delta 已同步到本地 skillsDir
+        assertTrue(Files.isRegularFile(skillsDir.resolve("delta/SKILL.md")), "提交后必须回灌本地目录");
+        // manifest 写出：version/fingerprint/skills 名单
+        assertNotNull(fakeS3.lastManifestBytes, "提交后必须发布 manifest");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> manifest = new com.fasterxml.jackson.databind.ObjectMapper()
+            .readValue(fakeS3.lastManifestBytes, Map.class);
+        assertEquals(1, ((Number) manifest.get("version")).intValue());
+        @SuppressWarnings("unchecked")
+        var skills = (List<Map<String, Object>>) manifest.get("skills");
+        assertEquals(List.of("delta"), skills.stream().map(m -> m.get("name")).toList());
+        assertEquals(PackageSourceFingerprint.digest(skillsDir, List.of()), manifest.get("fingerprint"));
+        // 新 bundle 内容对象上传（sha256 键）
+        var sha = io.agentmanager.framework.service.storage.S3SkillStore
+            .packDeterministicSkillDir(skillsDir.resolve("delta")).sha256();
+        assertTrue(fakeS3.bundles.containsKey(sha), "bundle 内容对象必须上传: " + fakeS3.bundles.keySet());
+    }
+
+    @Test
+    void uploadSkillsBatchSurvivesManifestPublishFailureAsFailSoft() throws Exception {
+        // publish 失败 fail-soft：已提交 revision 与已上传 bundle 不回滚，仅置 manifestDirty
+        //（下一拍 pollAndSync 对账重发布）
+        var fakeS3 = new ManifestCapableStore();
+        fakeS3.failManifestPut = true;
+        var fakeDb = new InMemorySyncDb();
+        Path skillsDir = tempDir.resolve("batch-fail-cfg/skills");
+        Path extractRoot = tempDir.resolve("batch-fail-extract/solo");
+        writeSkill(extractRoot, "solo", "---\nname: solo\ndescription: x\n---\nsolo-body", false);
+
+        var props = new SkillStorageProperties("s3", "", "v1", "", "", "", "bucket", "batch-fail-svc", 0L, "merge");
+        var sync = new S3SkillSyncService(fakeS3, fakeDb.dataSource(), DbTableNames.unprefixed(), props,
+            skillsDir, null, providerOf(null));
+
+        long newRev = sync.uploadSkillsBatch(List.of(
+            new S3SkillSyncService.BatchSkillEntry("solo", extractRoot.resolve("solo"), List.of())));
+
+        assertEquals(1L, newRev);
+        assertEquals(1L, sync.appliedRevision(), "已提交 revision 不得因 publish 失败回滚");
+        assertTrue(fakeS3.objects.containsKey("solo/SKILL.md"), "已上传 bundle 对象不得回滚");
+        assertTrue(fakeS3.bundles.size() >= 1, "bundle 内容对象保持已上传");
+        var dirtyField = S3SkillSyncService.class.getDeclaredField("manifestDirty");
+        dirtyField.setAccessible(true);
+        assertTrue(((java.util.concurrent.atomic.AtomicBoolean) dirtyField.get(sync)).get(),
+            "publish 失败必须置 manifestDirty（fail-soft 语义）");
+        assertNull(fakeS3.lastManifestBytes, "manifest 发布失败后不得留下成功假象");
+    }
+
     private static void writeSkill(Path root, String name, String skillMd, boolean withExecScript) throws IOException {
         Path dir = root.resolve(name);
         Files.createDirectories(dir);
@@ -404,6 +479,100 @@ class S3SkillSyncServiceTest {
         }
 
         private record StoredObject(byte[] bytes, boolean executable) {}
+    }
+
+    /**
+     * uploadSkillsBatch 用 fake：在技能目录对象之外补 bundle 内容对象表与 manifest 捕获。
+     * bundle/manifest 与技能对象分表——技能对象的 downloadAllSkills 语义保持纯净
+     * （bundle/manifest 键不落入本地回灌目录）。
+     */
+    private static final class ManifestCapableStore extends S3SkillStore {
+        final Map<String, StoredObject> objects = new ConcurrentHashMap<>();
+        final Map<String, byte[]> bundles = new ConcurrentHashMap<>();
+        volatile byte[] lastManifestBytes;
+        volatile boolean failManifestPut = false;
+
+        ManifestCapableStore() {
+            super(mock(io.minio.MinioClient.class), "bucket", "batch-svc", false);
+        }
+
+        private record StoredObject(byte[] bytes, boolean executable) {}
+
+        @Override
+        public Set<String> uploadSkillDir(String skillDirName, Path localDir) throws IOException {
+            var uploaded = new LinkedHashSet<String>();
+            try (var walk = Files.walk(localDir)) {
+                for (Path file : walk.filter(Files::isRegularFile).toList()) {
+                    String rel = localDir.relativize(file).toString().replace('\\', '/');
+                    objects.put(skillDirName + "/" + rel, new StoredObject(Files.readAllBytes(file), false));
+                    uploaded.add(rel);
+                }
+            }
+            return uploaded;
+        }
+
+        @Override
+        public void deleteStaleSkillFiles(String skillDirName, Set<String> keepRelPaths) {
+            String p = skillDirName + "/";
+            objects.keySet().removeIf(k -> k.startsWith(p) && !keepRelPaths.contains(k.substring(p.length())));
+        }
+
+        @Override
+        public void putSkillFile(String skillDirName, String relPath, byte[] bytes) {
+            objects.put(skillDirName + "/" + relPath, new StoredObject(bytes, false));
+        }
+
+        @Override
+        public void deleteSkillDir(String skillDirName) {
+            String p = skillDirName + "/";
+            objects.keySet().removeIf(k -> k.startsWith(p));
+        }
+
+        @Override
+        public boolean downloadSkillDir(String skillDirName, Path targetDir) throws IOException {
+            String p = skillDirName + "/";
+            boolean any = false;
+            for (var entry : objects.entrySet()) {
+                if (!entry.getKey().startsWith(p)) {
+                    continue;
+                }
+                Path dest = targetDir.resolve(entry.getKey().substring(p.length()));
+                Files.createDirectories(dest.getParent());
+                Files.write(dest, entry.getValue().bytes());
+                any = true;
+            }
+            return any;
+        }
+
+        @Override
+        public void downloadAllSkills(Path targetDir, long revision) throws IOException {
+            Files.createDirectories(targetDir);
+            FileTime mtime = FileTime.fromMillis(Math.max(0L, revision) * 1000L);
+            for (var entry : objects.entrySet()) {
+                Path dest = targetDir.resolve(entry.getKey());
+                Files.createDirectories(dest.getParent());
+                Files.write(dest, entry.getValue().bytes());
+                Files.setLastModifiedTime(dest, mtime);
+            }
+        }
+
+        @Override
+        public boolean bundleExists(String sha256) {
+            return bundles.containsKey(sha256);
+        }
+
+        @Override
+        public void putBundle(String sha256, byte[] tarGzBytes) {
+            bundles.put(sha256, tarGzBytes);
+        }
+
+        @Override
+        public void putManifest(byte[] jsonBytes) throws IOException {
+            if (failManifestPut) {
+                throw new IOException("simulated manifest publish outage");
+            }
+            lastManifestBytes = jsonBytes;
+        }
     }
 
     private static final class InMemorySyncDb {
