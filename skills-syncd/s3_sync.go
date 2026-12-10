@@ -32,6 +32,7 @@ const (
 	envGCKeepVersions  = "SKILLSYNC_GC_KEEP_VERSIONS"
 	modeS3DaemonSet    = "s3-daemonset"
 	objectsDirName     = ".objects"
+	ownerFileName      = ".skillsync-owner"
 	manifestObjectName = "_manifest.json"
 	bundlesObjectDir   = "_bundles"
 	maxManifestBytes   = int64(4) << 20
@@ -137,24 +138,57 @@ func loadS3Config(getenv func(string) string) (s3Config, error) {
 }
 
 type s3Daemon struct {
-	cfg      s3Config
-	client   *s3Client
-	log      *log.Logger
-	etags    map[string]string
-	versions map[string]int64
-	jitter   time.Duration
-	failures int
+	cfg       s3Config
+	client    *s3Client
+	log       *log.Logger
+	etags     map[string]string
+	versions  map[string]int64
+	updatedAt map[string]time.Time
+	jitter    time.Duration
+	failures  int
 }
 
 func newS3Daemon(cfg s3Config, logger *log.Logger) *s3Daemon {
 	return &s3Daemon{
-		cfg:      cfg,
-		client:   newS3Client(cfg.endpoint, cfg.bucket, cfg.region, cfg.accessKey, cfg.secretKey, cfg.timeout),
-		log:      logger,
-		etags:    make(map[string]string),
-		versions: make(map[string]int64),
-		jitter:   pollJitter(cfg.interval),
+		cfg:       cfg,
+		client:    newS3Client(cfg.endpoint, cfg.bucket, cfg.region, cfg.accessKey, cfg.secretKey, cfg.timeout),
+		log:       logger,
+		etags:     make(map[string]string),
+		versions:  make(map[string]int64),
+		updatedAt: make(map[string]time.Time),
+		jitter:    pollJitter(cfg.interval),
 	}
+}
+
+func (d *s3Daemon) ownerID() string {
+	sum := sha256.Sum256([]byte(d.cfg.endpoint + "\x00" + d.cfg.bucket + "\x00" + d.cfg.prefix))
+	return hex.EncodeToString(sum[:16])
+}
+
+func (d *s3Daemon) writeOwnerMarker(serviceRoot string) {
+	_ = os.WriteFile(filepath.Join(serviceRoot, ownerFileName), []byte(d.ownerID()+"\n"), 0o644)
+}
+
+func (d *s3Daemon) isOwnedServiceDir(dir string) bool {
+	data, err := os.ReadFile(filepath.Join(dir, ownerFileName))
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(data)) == d.ownerID()
+}
+
+func parseManifestUpdatedAt(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
 }
 
 func (d *s3Daemon) nextBackoff() time.Duration {
@@ -231,13 +265,20 @@ func (d *s3Daemon) cleanupRemovedServices(seen map[string]bool) {
 		if !seen[svc] {
 			delete(d.etags, svc)
 			delete(d.versions, svc)
+			delete(d.updatedAt, svc)
 			d.removeServiceDir(svc)
 		}
 	}
 	for svc := range d.versions {
 		if !seen[svc] {
 			delete(d.versions, svc)
+			delete(d.updatedAt, svc)
 			d.removeServiceDir(svc)
+		}
+	}
+	for svc := range d.updatedAt {
+		if !seen[svc] {
+			delete(d.updatedAt, svc)
 		}
 	}
 	d.pruneOrphanServiceDirs(d.cfg.hostRoot, "", seen, 0)
@@ -279,7 +320,7 @@ func (d *s3Daemon) pruneOrphanServiceDirs(dir, rel string, seen map[string]bool,
 		}
 		childPath := filepath.Join(dir, e.Name())
 		if isManagedServiceDir(childPath) {
-			if !seen[childRel] {
+			if !seen[childRel] && d.isOwnedServiceDir(childPath) {
 				d.removeServiceDir(childRel)
 			}
 			continue
@@ -339,6 +380,9 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 		return err
 	}
 	if notModified {
+		if !d.isOwnedServiceDir(serviceRoot) {
+			d.writeOwnerMarker(serviceRoot)
+		}
 		return nil
 	}
 	var manifest skillManifest
@@ -348,6 +392,8 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 	if manifest.SchemaVersion != 1 {
 		return fmt.Errorf("unsupported manifest schemaVersion=%d", manifest.SchemaVersion)
 	}
+	useFingerprint := isSafeVersionToken(manifest.Fingerprint)
+	incomingUpdatedAt, hasIncomingUpdatedAt := parseManifestUpdatedAt(manifest.UpdatedAt)
 	if currentHealthy {
 		currentVer, hasVer := d.versions[serviceName]
 		if !hasVer {
@@ -359,8 +405,28 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 			}
 		}
 		if hasVer && manifest.Version < currentVer {
-			d.log.Printf("ignoring regressed manifest service=%s incoming=%d current=%d", serviceName, manifest.Version, currentVer)
-			return nil
+			if useFingerprint {
+				incomingTarget := versionPrefix + manifest.Fingerprint
+				existingTarget, readlinkErr := os.Readlink(currentPath)
+				prevUpdatedAt, hasPrevUpdatedAt := d.updatedAt[serviceName]
+				if readlinkErr == nil && existingTarget == incomingTarget {
+					d.etags[serviceName] = etag
+					d.versions[serviceName] = manifest.Version
+					if hasIncomingUpdatedAt {
+						d.updatedAt[serviceName] = incomingUpdatedAt
+					}
+					d.writeOwnerMarker(serviceRoot)
+					return nil
+				}
+				if hasIncomingUpdatedAt && hasPrevUpdatedAt && incomingUpdatedAt.Before(prevUpdatedAt) {
+					d.log.Printf("WARN ignoring stale regressed manifest service=%s incoming=%d current=%d fingerprint=%s", serviceName, manifest.Version, currentVer, manifest.Fingerprint)
+					return nil
+				}
+				d.log.Printf("WARN accepting manifest version reset service=%s incoming=%d previous=%d fingerprint=%s", serviceName, manifest.Version, currentVer, manifest.Fingerprint)
+			} else {
+				d.log.Printf("WARN ignoring regressed manifest service=%s incoming=%d current=%d", serviceName, manifest.Version, currentVer)
+				return nil
+			}
 		}
 	}
 	objectsRoot := filepath.Join(serviceRoot, objectsDirName)
@@ -404,7 +470,6 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 		}
 	}
 
-	useFingerprint := isSafeVersionToken(manifest.Fingerprint)
 	verName := fmt.Sprintf("%s%d", versionPrefix, manifest.Version)
 	if useFingerprint {
 		verName = versionPrefix + manifest.Fingerprint
@@ -429,8 +494,12 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 				return err
 			}
 		}
+		d.writeOwnerMarker(serviceRoot)
 		d.etags[serviceName] = etag
 		d.versions[serviceName] = manifest.Version
+		if hasIncomingUpdatedAt {
+			d.updatedAt[serviceName] = incomingUpdatedAt
+		}
 		d.log.Printf("synced service=%s version=%d skills=%d target=%s", serviceName, manifest.Version, len(manifest.Skills), verName)
 		d.gcService(serviceRoot, verName)
 		return nil
@@ -463,8 +532,12 @@ func (d *s3Daemon) syncService(ctx context.Context, serviceName, manifestKey str
 		_ = os.Remove(tmpLink)
 		return err
 	}
+	d.writeOwnerMarker(serviceRoot)
 	d.etags[serviceName] = etag
 	d.versions[serviceName] = manifest.Version
+	if hasIncomingUpdatedAt {
+		d.updatedAt[serviceName] = incomingUpdatedAt
+	}
 	d.log.Printf("synced service=%s version=%d skills=%d target=%s", serviceName, manifest.Version, len(manifest.Skills), verName)
 	d.gcService(serviceRoot, verName)
 	return nil
