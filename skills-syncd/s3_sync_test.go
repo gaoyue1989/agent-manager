@@ -470,3 +470,152 @@ func TestS3DaemonFingerprintVersionContractAndIdempotentResync(t *testing.T) {
 		t.Fatalf("expected CURRENT -> v-9f8e7d6c5b4a3210, got %q err=%v", curTarget, err)
 	}
 }
+
+func TestS3DaemonSharedHostRootDoesNotPruneOtherInstanceServices(t *testing.T) {
+	mock := newMockS3Server()
+	srv := httptest.NewServer(mock.handler())
+	defer srv.Close()
+
+	bundleA, shaA := makeSkillBundle(t, map[string]string{"SKILL.md": "from platform A"})
+	bundleB, shaB := makeSkillBundle(t, map[string]string{"SKILL.md": "from platform B"})
+	mock.put("plat-a/svc-a/_bundles/"+shaA+".tar.gz", bundleA)
+	mock.put("plat-b/svc-b/_bundles/"+shaB+".tar.gz", bundleB)
+	mA, _ := json.Marshal(skillManifest{
+		SchemaVersion: 1,
+		ServiceName:   "svc-a",
+		Version:       1,
+		Fingerprint:   "aaaa1111aaaa1111",
+		Skills:        []manifestSkill{{Name: "a", Dir: "a", Sha256: shaA, Size: int64(len(bundleA))}},
+	})
+	mB, _ := json.Marshal(skillManifest{
+		SchemaVersion: 1,
+		ServiceName:   "svc-b",
+		Version:       1,
+		Fingerprint:   "bbbb2222bbbb2222",
+		Skills:        []manifestSkill{{Name: "b", Dir: "b", Sha256: shaB, Size: int64(len(bundleB))}},
+	})
+	mock.put("plat-a/svc-a/_manifest.json", mA)
+	mock.put("plat-b/svc-b/_manifest.json", mB)
+
+	hostRoot := t.TempDir()
+	baseCfg := s3Config{
+		endpoint:       srv.URL,
+		bucket:         "agent-files",
+		region:         "us-east-1",
+		hostRoot:       hostRoot,
+		timeout:        defaultTimeout,
+		maxBundleBytes: defaultMaxBundleBytes,
+		gcKeepVersions: 2,
+	}
+	cfgA := baseCfg
+	cfgA.prefix = "plat-a/"
+	cfgB := baseCfg
+	cfgB.prefix = "plat-b/"
+
+	dA := newS3Daemon(cfgA, log.New(io.Discard, "", 0))
+	dB := newS3Daemon(cfgB, log.New(io.Discard, "", 0))
+
+	if err := dA.syncOnce(context.Background()); err != nil {
+		t.Fatalf("dA syncOnce failed: %v", err)
+	}
+	if err := dB.syncOnce(context.Background()); err != nil {
+		t.Fatalf("dB syncOnce failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(hostRoot, "svc-a", "CURRENT", "a", "SKILL.md")); err != nil {
+		t.Fatalf("dB must not prune dA service svc-a: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(hostRoot, "svc-b", "CURRENT", "b", "SKILL.md")); err != nil {
+		t.Fatalf("svc-b must exist: %v", err)
+	}
+
+	mock.delete("plat-a/svc-a/_manifest.json")
+	if err := dA.syncOnce(context.Background()); err != nil {
+		t.Fatalf("dA cleanup syncOnce failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(hostRoot, "svc-a")); !os.IsNotExist(err) {
+		t.Fatalf("dA must still prune its own removed service svc-a")
+	}
+	if _, err := os.Stat(filepath.Join(hostRoot, "svc-b", "CURRENT", "b", "SKILL.md")); err != nil {
+		t.Fatalf("dA must not prune dB service svc-b: %v", err)
+	}
+}
+
+func TestS3DaemonFingerprintAcceptsVersionResetAfterRebuild(t *testing.T) {
+	mock := newMockS3Server()
+	srv := httptest.NewServer(mock.handler())
+	defer srv.Close()
+
+	bundleOld, shaOld := makeSkillBundle(t, map[string]string{"SKILL.md": "old content"})
+	bundleNew, shaNew := makeSkillBundle(t, map[string]string{"SKILL.md": "new content"})
+	mock.put("oaf-skills/svc-reset/_bundles/"+shaOld+".tar.gz", bundleOld)
+	mock.put("oaf-skills/svc-reset/_bundles/"+shaNew+".tar.gz", bundleNew)
+
+	m37, _ := json.Marshal(skillManifest{
+		SchemaVersion: 1,
+		ServiceName:   "svc-reset",
+		Version:       37,
+		Fingerprint:   "aaaa0000aaaa0037",
+		UpdatedAt:     "2026-12-10T08:00:00Z",
+		Skills:        []manifestSkill{{Name: "s", Dir: "s", Sha256: shaOld, Size: int64(len(bundleOld))}},
+	})
+	mock.put("oaf-skills/svc-reset/_manifest.json", m37)
+
+	hostRoot := t.TempDir()
+	cfg := s3Config{
+		endpoint:       srv.URL,
+		bucket:         "agent-files",
+		region:         "us-east-1",
+		prefix:         "oaf-skills/",
+		hostRoot:       hostRoot,
+		timeout:        defaultTimeout,
+		maxBundleBytes: defaultMaxBundleBytes,
+		gcKeepVersions: 2,
+	}
+	d := newS3Daemon(cfg, log.New(io.Discard, "", 0))
+
+	if err := d.syncOnce(context.Background()); err != nil {
+		t.Fatalf("initial sync failed: %v", err)
+	}
+	cur, err := os.Readlink(filepath.Join(hostRoot, "svc-reset", "CURRENT"))
+	if err != nil || cur != "v-aaaa0000aaaa0037" {
+		t.Fatalf("expected v-aaaa0000aaaa0037, got %q err=%v", cur, err)
+	}
+
+	m1Reset, _ := json.Marshal(skillManifest{
+		SchemaVersion: 1,
+		ServiceName:   "svc-reset",
+		Version:       1,
+		Fingerprint:   "bbbb0000bbbb0001",
+		UpdatedAt:     "2026-12-10T09:00:00Z",
+		Skills:        []manifestSkill{{Name: "s", Dir: "s", Sha256: shaNew, Size: int64(len(bundleNew))}},
+	})
+	mock.put("oaf-skills/svc-reset/_manifest.json", m1Reset)
+	if err := d.syncOnce(context.Background()); err != nil {
+		t.Fatalf("reset sync failed: %v", err)
+	}
+	cur, err = os.Readlink(filepath.Join(hostRoot, "svc-reset", "CURRENT"))
+	if err != nil || cur != "v-bbbb0000bbbb0001" {
+		t.Fatalf("expected CURRENT -> v-bbbb0000bbbb0001 after version reset, got %q err=%v", cur, err)
+	}
+	got, err := os.ReadFile(filepath.Join(hostRoot, "svc-reset", "CURRENT", "s", "SKILL.md"))
+	if err != nil || string(got) != "new content" {
+		t.Fatalf("expected new content, got %q err=%v", string(got), err)
+	}
+
+	mStale, _ := json.Marshal(skillManifest{
+		SchemaVersion: 1,
+		ServiceName:   "svc-reset",
+		Version:       0,
+		Fingerprint:   "aaaa0000aaaa0037",
+		UpdatedAt:     "2026-12-10T07:00:00Z",
+		Skills:        []manifestSkill{{Name: "s", Dir: "s", Sha256: shaOld, Size: int64(len(bundleOld))}},
+	})
+	mock.put("oaf-skills/svc-reset/_manifest.json", mStale)
+	if err := d.syncOnce(context.Background()); err != nil {
+		t.Fatalf("stale sync failed: %v", err)
+	}
+	cur, err = os.Readlink(filepath.Join(hostRoot, "svc-reset", "CURRENT"))
+	if err != nil || cur != "v-bbbb0000bbbb0001" {
+		t.Fatalf("stale manifest with older updatedAt must be ignored, got %q err=%v", cur, err)
+	}
+}

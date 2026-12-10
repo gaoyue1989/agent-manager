@@ -136,6 +136,9 @@ public class HarnessAgentFactory {
     private io.agentmanager.framework.guard.MissingToolJudgeClient missingToolJudgeClient;
 
     @Autowired(required = false)
+    private io.agentmanager.framework.guard.GuardJudgeLogStore guardJudgeLogStore;
+
+    @Autowired(required = false)
     private SessionContextStore sessionContextStore;
 
     @Autowired(required = false)
@@ -319,7 +322,10 @@ public class HarnessAgentFactory {
                 .middleware(new io.agentmanager.framework.guard.MissingToolCallGuardMiddleware(
                     guardConfig != null ? guardConfig.effectiveMissingTool() : null,
                     missingToolJudgeClient,
-                    meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null))
+                    meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null,
+                    guardJudgeLogStore,
+                    llmLogger,
+                    sessionKeyResolver))
                 .middleware(new ToolCallValidationMiddleware())
                 .middleware(new io.agentmanager.framework.guard.ToolCallLoopGuardMiddleware(
                     guardConfig != null ? guardConfig.effectiveLoop() : null,

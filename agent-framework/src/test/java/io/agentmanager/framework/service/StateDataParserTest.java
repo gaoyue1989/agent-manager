@@ -766,6 +766,29 @@ class StateDataParserTest {
     }
 
     @Test
+    void maskSensitiveTextRedactsLongKeyNamesAndBoundedWindowBoundary() {
+        var longPrefix = "CI_GITHUB_ACTIONS_DEPLOY_BOT_ORGANIZATION_WIDE_PERSONAL_ACCESS_TOKEN=ghp_AAAABBBBCCCCDDDD1234";
+        var longSuffix = "password_for_the_legacy_payment_gateway_integration_service_account_v2=Sup3rS3cretValue";
+        var longJson = "{\"spring_datasource_hikari_primary_cluster_readwrite_connection_password\": \"Pa55w0rdLong\"}";
+
+        assertEquals(
+            "CI_GITHUB_ACTIONS_DEPLOY_BOT_ORGANIZATION_WIDE_PERSONAL_ACCESS_TOKEN=" + StateDataParser.MASKED,
+            StateDataParser.maskSensitiveText(longPrefix));
+        assertEquals(
+            "password_for_the_legacy_payment_gateway_integration_service_account_v2=" + StateDataParser.MASKED,
+            StateDataParser.maskSensitiveText(longSuffix));
+        assertEquals(
+            "{\"spring_datasource_hikari_primary_cluster_readwrite_connection_password\": " + StateDataParser.MASKED + "}",
+            StateDataParser.maskSensitiveText(longJson));
+        assertFalse(StateDataParser.maskSensitiveTextBounded(longPrefix, 500).contains("ghp_AAAA"));
+
+        var boundaryInput = "token=" + "A".repeat(400) + " " + "x".repeat(333) + " password=S3CRET7TAILPART99";
+        var bounded = StateDataParser.maskSensitiveTextBounded(boundaryInput, 500);
+        assertFalse(bounded.contains("S3CRET7"), bounded);
+        assertTrue(bounded.contains("password=" + StateDataParser.MASKED), bounded);
+    }
+
+    @Test
     void unboundedMaskSensitiveTextStaysLinearOnLargeBase64() {
         var base64Chunk = "UEsDBAoAAAAA".repeat(200_000);
         long startNs = System.nanoTime();
