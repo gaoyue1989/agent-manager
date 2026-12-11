@@ -712,4 +712,60 @@ class SkillManageServiceTest {
         assertFalse(noDbPod.isToggleWritable());
         org.junit.jupiter.api.Assertions.assertThrows(IOException.class, () -> noDbPod.toggleSkill("sys-skill"));
     }
+
+    @Test
+    void uploadSkillsBatchShouldRejectCrossEntryDirsToReplaceConflict() throws Exception {
+        var existingDir = skillsDir.resolve("dir-a");
+        Files.createDirectories(existingDir);
+        Files.writeString(existingDir.resolve("SKILL.md"), "---\nname: skill-b\n---\n# old b");
+
+        var zipA = buildSimpleSkillZip("dir-a", "dir-a");
+        var zipB = buildSimpleSkillZip("skill-b", "skill-b");
+
+        var svc = createService();
+        var ex = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () ->
+            svc.uploadSkillsBatch(List.of(
+                new SkillManageService.UploadedZip(new ByteArrayInputStream(zipA), "a.zip"),
+                new SkillManageService.UploadedZip(new ByteArrayInputStream(zipB), "b.zip")
+            ))
+        );
+        assertTrue(ex.getMessage().contains("目录替换冲突"));
+    }
+
+    @Test
+    void cleanupStaleTempEntriesShouldReapOnlyOldPrefixedEntries() throws Exception {
+        var svc = createService();
+        var tmpRoot = svc.getTempRootDir();
+        Files.createDirectories(tmpRoot);
+
+        var staleBatch = Files.createTempDirectory(tmpRoot, "skill-batch-");
+        var staleUpload = Files.createTempDirectory(tmpRoot, "skill-upload-");
+        var staleRollback = Files.createTempDirectory(tmpRoot, "s3-skill-rollback-");
+        var freshBatch = Files.createTempDirectory(tmpRoot, "skill-batch-");
+        var unrelated = Files.createTempDirectory(tmpRoot, "keep-me-");
+
+        var oldTime = java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofHours(5)));
+        Files.setLastModifiedTime(staleBatch, oldTime);
+        Files.setLastModifiedTime(staleUpload, oldTime);
+        Files.setLastModifiedTime(staleRollback, oldTime);
+        Files.setLastModifiedTime(unrelated, oldTime);
+
+        int removed = svc.cleanupStaleTempEntries(java.time.Duration.ofHours(2));
+        assertEquals(3, removed);
+        assertFalse(Files.exists(staleBatch));
+        assertFalse(Files.exists(staleUpload));
+        assertFalse(Files.exists(staleRollback));
+        assertTrue(Files.exists(freshBatch));
+        assertTrue(Files.exists(unrelated));
+    }
+
+    private static byte[] buildSimpleSkillZip(String folder, String frontmatterName) throws IOException {
+        var baos = new java.io.ByteArrayOutputStream();
+        try (var zos = new ZipOutputStream(baos)) {
+            zos.putNextEntry(new ZipEntry(folder + "/SKILL.md"));
+            zos.write(("---\nname: " + frontmatterName + "\n---\n# skill").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        return baos.toByteArray();
+    }
 }

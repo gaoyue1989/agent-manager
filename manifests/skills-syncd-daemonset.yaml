@@ -21,7 +21,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: skills-syncd
-          image: ghcr.io/gaoyue1989/skills-syncd:latest
+          image: gaoyue1989/skills-syncd:0.1.0
           imagePullPolicy: IfNotPresent
           env:
             - name: SKILLSYNC_MODE
@@ -53,6 +53,12 @@ spec:
           volumeMounts:
             - name: agent-skills-host
               mountPath: /var/lib/agent-skills
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           resources:
             requests:
               cpu: 50m

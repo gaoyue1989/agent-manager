@@ -144,6 +144,9 @@ public class SessionEventStore {
 
     /** TTL（秒）：留存现在由 Redis key TTL 承担 */
     long ttlSeconds() {
+        if (retentionDays <= 0) {
+            return 0L;
+        }
         return Math.max(1L, retentionDays * SECONDS_PER_DAY);
     }
 

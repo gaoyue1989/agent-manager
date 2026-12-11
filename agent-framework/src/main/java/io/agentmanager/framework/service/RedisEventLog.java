@@ -241,7 +241,9 @@ public class RedisEventLog {
                 futures.add(async.zadd(replies, ZAddArgs.Builder.nx(),
                     b.getValue().doubleValue(), b.getKey()));
             }
-            futures.add(async.expire(replies, ttlSeconds));
+            if (ttlSeconds > 0) {
+                futures.add(async.expire(replies, ttlSeconds));
+            }
 
             // 2) 数据
             for (var e : entries) {
@@ -264,8 +266,10 @@ public class RedisEventLog {
             }
 
             // 3) TTL：events 与 replies 同生共死（两者续期点相同，故不会互相错位过期）
-            futures.add(async.expire(events, ttlSeconds));
-            futures.add(async.expire(replies, ttlSeconds));
+            if (ttlSeconds > 0) {
+                futures.add(async.expire(events, ttlSeconds));
+                futures.add(async.expire(replies, ttlSeconds));
+            }
 
             async.flushCommands();
             return awaitAll(futures, entries, sessionId);
@@ -459,7 +463,9 @@ public class RedisEventLog {
         for (var e : firstSeq.entrySet()) {
             sync.zadd(replies, e.getValue().doubleValue(), e.getKey());
         }
-        sync.expire(replies, ttlSeconds);
+        if (ttlSeconds > 0) {
+            sync.expire(replies, ttlSeconds);
+        }
         return firstSeq.size();
     }
 

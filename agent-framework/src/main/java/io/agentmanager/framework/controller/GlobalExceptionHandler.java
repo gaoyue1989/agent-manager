@@ -38,8 +38,38 @@ public class GlobalExceptionHandler {
         body.put("error", "file_too_large");
         long max = e.getMaxUploadSize();
         var limit = max > 0 ? (max / 1024 / 1024) + "MB" : "服务端配置值";
-        body.put("message", "上传文件大小超过限制（单文件上限 " + limit + "），请压缩后重试");
+        if (isRequestSizeLimitExceeded(e)) {
+            body.put("message", "上传总大小超过限制（单次请求上限 " + limit + "），请分批上传或压缩后重试");
+        } else {
+            body.put("message", "上传文件大小超过限制（单文件上限 " + limit + "），请压缩后重试");
+        }
         return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).contentType(org.springframework.http.MediaType.APPLICATION_JSON).body(body);
+    }
+
+    private static boolean isRequestSizeLimitExceeded(MaxUploadSizeExceededException e) {
+        Throwable cur = e;
+        while (cur != null) {
+            String cls = cur.getClass().getSimpleName();
+            if ("FileSizeLimitExceededException".equals(cls)) {
+                return false;
+            }
+            if ("SizeLimitExceededException".equals(cls)) {
+                return true;
+            }
+            String msg = cur.getMessage();
+            if (msg != null) {
+                String lower = msg.toLowerCase(java.util.Locale.ROOT);
+                if (lower.contains("exceeds its maximum permitted size") && lower.contains("field ")) {
+                    return false;
+                }
+                if (lower.contains("the request was rejected because its size")
+                        || lower.contains("maximum request size")) {
+                    return true;
+                }
+            }
+            cur = cur.getCause();
+        }
+        return false;
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

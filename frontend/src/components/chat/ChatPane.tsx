@@ -441,7 +441,7 @@ export default function ChatPane({
   }, [updateLastAssistant]);
 
   /** 消费一次 SSE 单次流（对话主入口，POST） */
-  const consumeStream = useCallback(async (url: string, body: object, onAsk: (card: ConfirmCard) => void) => {
+  const consumeStream = useCallback(async (url: string, body: object, onAsk: (card: ConfirmCard) => void, idleTimeoutMessage = "连接空闲超时，请刷新或重发以恢复") => {
     const resp = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
@@ -464,7 +464,7 @@ export default function ChatPane({
         idleTimeoutMs: SUBSCRIBE_IDLE_TIMEOUT_MS,
       });
       if (idleTimedOut) {
-        throw new Error("连接空闲超时，请刷新或重发以恢复");
+        throw new Error(idleTimeoutMessage);
       }
     } finally {
       processor.finish();
@@ -696,7 +696,7 @@ export default function ChatPane({
       setMessages((prev) => [...prev, { role: "assistant", content: "", pending: true }]);
       await consumeStream(`${agentBase}/threads/${encodeURIComponent(sessionId.current)}/confirm-stream`, { results }, (nextCard) => {
         setMessages((prev) => [...prev, { role: "assistant", content: "", confirm: nextCard }]);
-      });
+      }, "连接中断，请刷新页面查看实际执行结果");
       mark("resolved");
     } catch (e: any) {
       if (isQuotaError(e)) {

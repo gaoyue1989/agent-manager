@@ -320,6 +320,11 @@ func validateSkillsyncStoreDir(raw string) error {
 	if cleaned == "/" {
 		return fmt.Errorf("%w: skillsync.storeDir 不可为根目录 /", ErrInvalidForm)
 	}
+	for _, blocked := range blockedSkillsyncHostRoots {
+		if cleaned == blocked || strings.HasPrefix(cleaned, blocked+"/") {
+			return fmt.Errorf("%w: skillsync.storeDir 不可位于系统敏感目录 %s（got %q）", ErrInvalidForm, blocked, v)
+		}
+	}
 	for _, reserved := range reservedSandboxMountPaths {
 		if cleaned == reserved || strings.HasPrefix(cleaned, reserved+"/") || strings.HasPrefix(reserved, cleaned+"/") {
 			return fmt.Errorf("%w: skillsync.storeDir 与内置挂载点 %s 冲突（got %q）", ErrInvalidForm, reserved, v)
