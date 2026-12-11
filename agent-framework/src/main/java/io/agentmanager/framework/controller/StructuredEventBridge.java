@@ -35,6 +35,7 @@ import io.agentscope.core.message.Msg;
 import io.agentscope.harness.agent.HarnessAgent;
 import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ThinkingBlock;
+import io.agentscope.core.message.ToolCallState;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
@@ -71,6 +72,7 @@ final class StructuredEventBridge {
             .build();
     }
 
+    // SDK 2.0.4 中这是唯一带 schema 的流式入口，且已标记 forRemoval；后续升级 SDK 时需同步替换
     @SuppressWarnings("deprecation")
     static Flux<Event> streamStructured(HarnessAgent agent, List<Msg> messages,
                                         JsonNode outputSchema, RuntimeContext ctx) {
@@ -234,15 +236,19 @@ final class StructuredEventBridge {
     private static List<ToolUseBlock> extractAskingToolCalls(Msg msg,
                                                              Map<String, ToolUseBlock> pendingToolCalls) {
         var fromMsg = new ArrayList<ToolUseBlock>();
+        boolean hasMsgToolUse = false;
         if (msg.getContent() != null) {
             for (ContentBlock block : msg.getContent()) {
                 if (block instanceof ToolUseBlock tb
                         && !ReActAgent.STRUCTURED_OUTPUT_TOOL_NAME.equals(tb.getName())) {
-                    fromMsg.add(tb);
+                    hasMsgToolUse = true;
+                    if (tb.getState() == ToolCallState.ASKING) {
+                        fromMsg.add(tb);
+                    }
                 }
             }
         }
-        if (!fromMsg.isEmpty()) {
+        if (hasMsgToolUse) {
             return fromMsg;
         }
         return new ArrayList<>(pendingToolCalls.values());

@@ -2437,7 +2437,7 @@ class ChatStreamControllerTest {
     }
 
     @Test
-    void outputSchemaTurnEmitsPermissionAskAndStoresConfirmContextWhenToolAsks() throws Exception {
+    void outputSchemaTurnEmitsPermissionAskOnlyForAskingToolsAndAlignsRuntimeContext() throws Exception {
         var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
         var schema = mapper.readTree("{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}}}");
         var sessionId = "test-so-ask";
@@ -2446,16 +2446,22 @@ class ChatStreamControllerTest {
         var harnessAgent = mock(io.agentscope.harness.agent.HarnessAgent.class);
         when(runtimeService.getAgent(sessionId)).thenReturn(harnessAgent);
 
+        var allowedCall = new io.agentscope.core.message.ToolUseBlock("tc-ok-1", "safe_read", Map.of("x", 0))
+            .withState(io.agentscope.core.message.ToolCallState.ALLOWED);
+        var askingCall = new io.agentscope.core.message.ToolUseBlock("tc-ask-1", "dangerous_op", Map.of("x", 1))
+            .withState(io.agentscope.core.message.ToolCallState.ASKING);
         var reasoningMsg = io.agentscope.core.message.Msg.builder()
             .role(io.agentscope.core.message.MsgRole.ASSISTANT)
-            .content(List.of(new io.agentscope.core.message.ToolUseBlock("tc-ask-1", "dangerous_op", Map.of("x", 1))))
+            .content(List.of(allowedCall, askingCall))
             .build();
         var askResultMsg = io.agentscope.core.message.Msg.builder()
             .role(io.agentscope.core.message.MsgRole.ASSISTANT)
+            .content(List.of(allowedCall, askingCall))
             .generateReason(io.agentscope.core.message.GenerateReason.PERMISSION_ASKING)
             .build();
+        var ctxCaptor = org.mockito.ArgumentCaptor.forClass(io.agentscope.core.agent.RuntimeContext.class);
         when(harnessAgent.stream(anyList(), any(io.agentscope.core.agent.StreamOptions.class),
-            eq(schema), any(io.agentscope.core.agent.RuntimeContext.class)))
+            eq(schema), ctxCaptor.capture()))
             .thenReturn(Flux.just(
                 new io.agentscope.core.agent.Event(io.agentscope.core.agent.EventType.REASONING, reasoningMsg, true),
                 new io.agentscope.core.agent.Event(io.agentscope.core.agent.EventType.AGENT_RESULT, askResultMsg, true)));
@@ -2468,11 +2474,20 @@ class ChatStreamControllerTest {
             .collectList()
             .block();
 
-        assertTrue(frames != null && frames.stream().anyMatch(f -> f != null
-            && f.contains("\"type\":\"permission_ask\"") && f.contains("dangerous_op")));
+        assertNotNull(frames);
+        var askFrames = frames.stream()
+            .filter(f -> f != null && f.contains("\"type\":\"permission_ask\""))
+            .toList();
+        assertEquals(1, askFrames.size());
+        assertTrue(askFrames.get(0).contains("dangerous_op"));
+        assertFalse(askFrames.get(0).contains("safe_read"));
         assertTrue(frames.stream().noneMatch(f -> f != null && f.contains("\"type\":\"structured_output\"")));
         assertTrue(frames.stream().anyMatch(f -> f != null && f.contains("\"type\":\"AGENT_END\"")));
         verify(runtimeService).storeConfirmContext(eq(sessionId),
             any(io.agentscope.core.event.RequireUserConfirmEvent.class), isNull());
+
+        var capturedCtx = ctxCaptor.getValue();
+        assertEquals("gw-aabbccddeeff", capturedCtx.getSessionId());
+        assertEquals(sessionId, capturedCtx.getUserId());
     }
 }

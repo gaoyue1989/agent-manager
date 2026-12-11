@@ -24,6 +24,7 @@ import io.agentscope.core.message.GenerateReason;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.message.ToolCallState;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
@@ -103,27 +104,28 @@ class StructuredEventBridgeTest {
     }
 
     @Test
-    void adaptEmitsRequireUserConfirmOnPermissionAskingWithPendingTools() {
+    void adaptEmitsRequireUserConfirmOnlyForAskingToolsInMixedBatch() {
+        var allowedCall = new ToolUseBlock("tc-ok", "read_info", Map.of("id", "1"))
+            .withState(ToolCallState.ALLOWED);
+        var askingCall = new ToolUseBlock("tc-ask", "delete_record", Map.of("id", "2"))
+            .withState(ToolCallState.ASKING);
+        var pendingDeniedCall = new ToolUseBlock("tc-denied", "drop_table", Map.of("id", "3"))
+            .withState(ToolCallState.PENDING);
+        var syntheticCall = new ToolUseBlock("tc-syn", ReActAgent.STRUCTURED_OUTPUT_TOOL_NAME, Map.of("ok", true))
+            .withState(ToolCallState.ASKING);
+
         var reasoningMsg = Msg.builder()
             .role(MsgRole.ASSISTANT)
-            .content(List.of(
-                new ToolUseBlock("tc-ok", "read_info", Map.of("id", "1")),
-                new ToolUseBlock("tc-ask", "delete_record", Map.of("id", "2"))))
-            .build();
-        var doneToolResult = Msg.builder()
-            .role(MsgRole.TOOL)
-            .content(List.of(
-                new ToolResultBlock("tc-ok", "read_info", List.of(TextBlock.builder().text("ok").build()),
-                    null, ToolResultState.SUCCESS)))
+            .content(List.of(allowedCall, askingCall, pendingDeniedCall, syntheticCall))
             .build();
         var askResult = Msg.builder()
             .role(MsgRole.ASSISTANT)
+            .content(List.of(allowedCall, askingCall, pendingDeniedCall, syntheticCall))
             .generateReason(GenerateReason.PERMISSION_ASKING)
             .build();
 
         var events = StructuredEventBridge.adapt(Flux.just(
             new Event(EventType.REASONING, reasoningMsg, true),
-            new Event(EventType.TOOL_RESULT, doneToolResult, true),
             new Event(EventType.AGENT_RESULT, askResult, true)
         ), "sid-ask", "rid-ask").collectList().block();
 
