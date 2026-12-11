@@ -2380,4 +2380,114 @@ class ChatStreamControllerTest {
                 .noneMatch(f -> f.contains("stage_progress") || f.contains("turn_progress_summary")),
             "关闭阶段进度后不得合成阶段/总结帧: " + disabled);
     }
+
+    @Test
+    void outputSchemaRejectsInvalidAndPresetTurnConflict() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var badFrames = controller.chat(
+            new ChatStreamController.ChatRequest("hi", "alice", "sid-so-bad", null, null, null, null,
+                null, null, mapper.readTree("[]")),
+            null, null, null)
+            .map(org.springframework.http.codec.ServerSentEvent::data)
+            .collectList()
+            .block();
+        assertTrue(badFrames != null && badFrames.stream().anyMatch(f -> f != null && f.contains("invalid_output_schema")));
+
+        var conflictFrames = controller.chat(
+            new ChatStreamController.ChatRequest(null, "alice", "sid-so-conf", null, null, null, null,
+                new ChatStreamController.ChatRequest.PresetTurn("q", "a"), null,
+                mapper.readTree("{\"type\":\"object\"}")),
+            null, null, null)
+            .map(org.springframework.http.codec.ServerSentEvent::data)
+            .collectList()
+            .block();
+        assertTrue(conflictFrames != null && conflictFrames.stream().anyMatch(f -> f != null && f.contains("preset_turn_conflict")));
+    }
+
+    @Test
+    void outputSchemaRoutesToHarnessAgentStreamAndEmitsStructuredOutputFrame() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var schema = mapper.readTree("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}");
+        var sessionId = "test-so-happy";
+        when(turnLeaseStore.tryAcquire(sessionId)).thenReturn("tok-so-1");
+        var harnessAgent = mock(io.agentscope.harness.agent.HarnessAgent.class);
+        when(runtimeService.getAgent(sessionId)).thenReturn(harnessAgent);
+        var resultMsg = io.agentscope.core.message.Msg.builder()
+            .role(io.agentscope.core.message.MsgRole.ASSISTANT)
+            .metadata(Map.of("_structured_output", Map.of("city", "上海")))
+            .build();
+        when(harnessAgent.stream(anyList(), any(io.agentscope.core.agent.StreamOptions.class),
+            eq(schema), any(io.agentscope.core.agent.RuntimeContext.class)))
+            .thenReturn(Flux.just(new io.agentscope.core.agent.Event(
+                io.agentscope.core.agent.EventType.AGENT_RESULT, resultMsg, true)));
+
+        var frames = controller.chat(
+            new ChatStreamController.ChatRequest("查询上海天气", "alice", sessionId, null, null, null, null,
+                null, null, schema),
+            null, null, null)
+            .map(org.springframework.http.codec.ServerSentEvent::data)
+            .collectList()
+            .block();
+
+        assertTrue(frames != null && frames.stream().anyMatch(f -> f != null
+            && f.contains("\"type\":\"structured_output\"") && f.contains("上海")));
+        assertTrue(frames.stream().anyMatch(f -> f != null && f.contains("\"type\":\"TEXT_BLOCK_DELTA\"")));
+        assertTrue(frames.stream().anyMatch(f -> f != null && f.contains("\"type\":\"AGENT_END\"")));
+        verify(chatChannel, never()).dispatchStream(any(InboundMessage.class));
+    }
+
+    @Test
+    void outputSchemaTurnEmitsPermissionAskOnlyForAskingToolsAndAlignsRuntimeContext() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var schema = mapper.readTree("{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}}}");
+        var sessionId = "test-so-ask";
+        when(turnLeaseStore.tryAcquire(sessionId)).thenReturn("tok-so-ask");
+        when(runtimeService.channelGatewaySessionId(sessionId)).thenReturn("gw-aabbccddeeff");
+        var harnessAgent = mock(io.agentscope.harness.agent.HarnessAgent.class);
+        when(runtimeService.getAgent(sessionId)).thenReturn(harnessAgent);
+
+        var allowedCall = new io.agentscope.core.message.ToolUseBlock("tc-ok-1", "safe_read", Map.of("x", 0))
+            .withState(io.agentscope.core.message.ToolCallState.ALLOWED);
+        var askingCall = new io.agentscope.core.message.ToolUseBlock("tc-ask-1", "dangerous_op", Map.of("x", 1))
+            .withState(io.agentscope.core.message.ToolCallState.ASKING);
+        var reasoningMsg = io.agentscope.core.message.Msg.builder()
+            .role(io.agentscope.core.message.MsgRole.ASSISTANT)
+            .content(List.of(allowedCall, askingCall))
+            .build();
+        var askResultMsg = io.agentscope.core.message.Msg.builder()
+            .role(io.agentscope.core.message.MsgRole.ASSISTANT)
+            .content(List.of(allowedCall, askingCall))
+            .generateReason(io.agentscope.core.message.GenerateReason.PERMISSION_ASKING)
+            .build();
+        var ctxCaptor = org.mockito.ArgumentCaptor.forClass(io.agentscope.core.agent.RuntimeContext.class);
+        when(harnessAgent.stream(anyList(), any(io.agentscope.core.agent.StreamOptions.class),
+            eq(schema), ctxCaptor.capture()))
+            .thenReturn(Flux.just(
+                new io.agentscope.core.agent.Event(io.agentscope.core.agent.EventType.REASONING, reasoningMsg, true),
+                new io.agentscope.core.agent.Event(io.agentscope.core.agent.EventType.AGENT_RESULT, askResultMsg, true)));
+
+        var frames = controller.chat(
+            new ChatStreamController.ChatRequest("执行高危操作", "alice", sessionId, null, null, null, null,
+                null, null, schema),
+            null, null, null)
+            .map(org.springframework.http.codec.ServerSentEvent::data)
+            .collectList()
+            .block();
+
+        assertNotNull(frames);
+        var askFrames = frames.stream()
+            .filter(f -> f != null && f.contains("\"type\":\"permission_ask\""))
+            .toList();
+        assertEquals(1, askFrames.size());
+        assertTrue(askFrames.get(0).contains("dangerous_op"));
+        assertFalse(askFrames.get(0).contains("safe_read"));
+        assertTrue(frames.stream().noneMatch(f -> f != null && f.contains("\"type\":\"structured_output\"")));
+        assertTrue(frames.stream().anyMatch(f -> f != null && f.contains("\"type\":\"AGENT_END\"")));
+        verify(runtimeService).storeConfirmContext(eq(sessionId),
+            any(io.agentscope.core.event.RequireUserConfirmEvent.class), isNull());
+
+        var capturedCtx = ctxCaptor.getValue();
+        assertEquals("gw-aabbccddeeff", capturedCtx.getSessionId());
+        assertEquals(sessionId, capturedCtx.getUserId());
+    }
 }

@@ -196,6 +196,10 @@ func validateRuntimeKeyValue(k, v string) error {
 		return validateRoutingHostSuffix(v)
 	case "BASE_IMAGE_WHITELIST":
 		return validateBaseImageWhitelist(v)
+	case "LLM_STRUCTURED_OUTPUT_MODE":
+		if !store.IsValidStructuredOutputMode(v) {
+			return fmt.Errorf("%w: LLM_STRUCTURED_OUTPUT_MODE must be always, without_tools, or off, got %q", ErrInvalidForm, v)
+		}
 	}
 	return nil
 }

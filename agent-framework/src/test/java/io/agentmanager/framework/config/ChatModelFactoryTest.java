@@ -1,6 +1,7 @@
 package io.agentmanager.framework.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -163,6 +164,62 @@ class ChatModelFactoryTest {
             .applyOptions(request, options, options);
 
         assertNull(request.getFrequencyPenalty());
+    }
+
+    @Test
+    void buildShouldConfigureNativeStructuredOutputFlagsFromMode() {
+        var harness = AgentManagerProperties.HarnessConfig.defaults();
+
+        var alwaysModel = ChatModelFactory.build(
+            new AgentManagerProperties.LLMConfig("k", "m", "http://x/v1", "openai",
+                0.3, 16384, 120, false, 0, "", null, "always"), harness);
+        assertTrue(alwaysModel.supportsNativeStructuredOutput());
+        assertTrue(alwaysModel.supportsNativeStructuredOutputWithTools());
+
+        var withoutToolsModel = ChatModelFactory.build(
+            new AgentManagerProperties.LLMConfig("k", "m", "http://x/v1", "openai",
+                0.3, 16384, 120, false, 0, "", null, "without_tools"), harness);
+        assertTrue(withoutToolsModel.supportsNativeStructuredOutput());
+        assertFalse(withoutToolsModel.supportsNativeStructuredOutputWithTools());
+
+        var offModel = ChatModelFactory.build(
+            new AgentManagerProperties.LLMConfig("k", "m", "http://x/v1", "openai",
+                0.3, 16384, 120, false, 0, "", null, "off"), harness);
+        assertFalse(offModel.supportsNativeStructuredOutput());
+        assertFalse(offModel.supportsNativeStructuredOutputWithTools());
+
+        var defaultModel = ChatModelFactory.build(
+            new AgentManagerProperties.LLMConfig("k", "m", "http://x/v1", "openai",
+                0.3, 16384, 120, false, 0, "", null), harness);
+        assertTrue(defaultModel.supportsNativeStructuredOutput());
+        assertFalse(defaultModel.supportsNativeStructuredOutputWithTools());
+    }
+
+    @Test
+    void structuredOutputModeParseStrictShouldAcceptOnlyCanonicalValues() {
+        assertEquals(StructuredOutputMode.ALWAYS, StructuredOutputMode.parseStrict("always").orElseThrow());
+        assertEquals(StructuredOutputMode.WITHOUT_TOOLS, StructuredOutputMode.parseStrict("without_tools").orElseThrow());
+        assertEquals(StructuredOutputMode.OFF, StructuredOutputMode.parseStrict("off").orElseThrow());
+        assertTrue(StructuredOutputMode.parseStrict("").isEmpty());
+        assertTrue(StructuredOutputMode.parseStrict("ALWAYS").isEmpty());
+        assertTrue(StructuredOutputMode.parseStrict("unknown").isEmpty());
+        assertTrue(StructuredOutputMode.parseStrict(null).isEmpty());
+    }
+
+    @Test
+    void structuredOutputModeResolveShouldWarnOnInvalidNonBlankValue() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(StructuredOutputMode.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertEquals(StructuredOutputMode.WITHOUT_TOOLS, StructuredOutputMode.resolve("without-tools"));
+            assertTrue(appender.list.stream().anyMatch(e ->
+                e.getLevel() == ch.qos.logback.classic.Level.WARN
+                    && e.getFormattedMessage().contains("without-tools")));
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     private static GenerateOptions dialect(String provider, boolean enableThinking, String effort) {

@@ -39,6 +39,7 @@ var template = []Group{
 			{EnvKey: "LLM_CONTEXT_LENGTH", Label: "上下文窗口", Placeholder: "≤0 不下发"},
 			{EnvKey: "LLM_REASONING_EFFORT", Label: "推理强度", Placeholder: "空=不下发"},
 			{EnvKey: "LLM_FREQUENCY_PENALTY", Label: "频率惩罚", Placeholder: "空=不下发"},
+			{EnvKey: "LLM_STRUCTURED_OUTPUT_MODE", Label: "结构化输出", Placeholder: "without_tools | always | off（默认 without_tools）"},
 		},
 	},
 	{

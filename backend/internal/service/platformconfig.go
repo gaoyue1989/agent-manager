@@ -132,6 +132,9 @@ func (c *Core) UpdatePlatformConfig(values map[string]string) (*PlatformConfigVi
 		if len(v) > MaxEnvValueBytes {
 			return nil, fmt.Errorf("platform config value of %q exceeds %d bytes", k, MaxEnvValueBytes)
 		}
+		if k == "LLM_STRUCTURED_OUTPUT_MODE" && v != "" && !store.IsValidStructuredOutputMode(v) {
+			return nil, fmt.Errorf("%w: LLM_STRUCTURED_OUTPUT_MODE must be always, without_tools, or off, got %q", ErrInvalidForm, v)
+		}
 		if v == "" {
 			if f := platformconfig.Lookup(k); f != nil && f.Required {
 				var cnt int64

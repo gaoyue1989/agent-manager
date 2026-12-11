@@ -46,6 +46,7 @@ my-agent/
 | 能力 | 配置方式 | 生效机制 |
 |------|----------|----------|
 | **Provider 方言与采样参数** | 环境变量 `LLM_PROVIDER`（`openai`/`vllm`/`sglang`/`glm`/`deepseek`）、`LLM_TEMPERATURE`（默认 `0.3`）、`LLM_MAX_TOKENS`（默认 `16384`）、`LLM_CONTEXT_LENGTH`、`LLM_REASONING_EFFORT`、`LLM_FREQUENCY_PENALTY` | 自动按不同推理引擎方言将思考开关/推理强度下发至正确请求字段（如 `chat_template_kwargs` / `thinking.type` / 顶层字段） |
+| **结构化输出模式** | 控制台模型连接 / Debug 页 / `/models` 字段 `structuredOutputMode` 或环境变量 `LLM_STRUCTURED_OUTPUT_MODE`（`without_tools` \| `always` \| `off`，默认 `without_tools`） | 按模型声明原生 JSON Schema 与工具调用同传能力，映射至 SDK `nativeStructuredOutput` / `nativeStructuredOutputWithTools`；详见 [模型结构化输出模式使用指南](model-structured-output-guide-261211.md) |
 | **全局默认对话模型** | `PUT /models/{id}/default`（`id=system` 回落系统模型） | 未绑定模型的会话实时读库路由，多副本立即生效，无需 reload |
 | **会话级动态切换** | `POST /threads/chat` 传 `model` 字段，或 `PATCH /threads/{sid}` 传 `{"model": "{id}"}` | 绑定到当前会话，传 `""` 或 `"system"` 恢复默认；禁用/不存在的模型返回 `model_disabled` / `unknown_model` |
 | **故障自动备用切换** | `PUT /models/{id}/fallback`（DB 优先）或环境变量 `LLM_FALLBACK_MODEL_ID` | 主模型遇到 429/5xx/超时/网络故障且重试耗尽后，首个信号失败即自动无缝切至备用模型，无需 reload |

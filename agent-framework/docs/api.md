@@ -680,10 +680,11 @@ curl -s -N -X POST "http://localhost:8100/threads/chat" \
 | `skills` | List\<String\> | | 本轮可用技能白名单（**缺省 = 全部**；`[]` = 无技能；仅本轮生效，不落库、不跨轮沿用；白名单外技能不进模型侧 `<available_skills>`、不可经 `load_skill_through_path` 加载、`/Skill` 不注入；未知技能名忽略、已禁用技能剔除（禁用优先）。见 [session-skill-list-design.md](../../docs/design/session-skill-list-design.md)） |
 | `tools` | List\<String\> | | 本轮可用工具白名单，作用域限 **MCP + 自定义**（**缺省 = 全部**；`[]` = 仅内置——内置工具恒可见、不受会话级控制，关闭走包级 `deniedTools`；仅本轮生效，不落库、不跨轮沿用）。名单外的 MCP/自定义工具不进模型侧请求（省 token），模型幻觉调用在 acting 层兜底 DENY。名单可用裸名（主口径，= `GET /tools` 的 `name` / `sessionTools.tools`）或 MCP 全名 `mcp__{server}__{tool}`（别名）；未知名忽略；内置名写入名单 WARN 且不改变可见性。可传清单见 `GET /tools` 的 `sessionTools`。见 [session-tool-list-design.md](../../docs/design/session-tool-list-design.md) |
 | `systemPrompt` | String | | 本轮动态系统提示词（可选，最大 `65536` 字符；超限返回 SSE error 帧 `system_prompt_too_long`）；由 `TurnSystemPromptMiddleware` 追加到基础系统提示词后（位于会话上下文注入之前），HITL 挂起时持久化至 `confirm_context.system_prompt`（Flyway V25）并在恢复流自动继承 |
-| `presetTurn` | Object | | 预置一问一答轮次 `{question, answer}`：本轮不触达真实模型，`question` 作用户消息、`answer` 作助手消息写入会话，其余与普通轮次相同；**与非空 `message`/`fileIds` 互斥**。见 [preset-answer-turn-design-261126.md](../../docs/design/preset-answer-turn-design-261126.md) |
+| `presetTurn` | Object | | 预置一问一答轮次 `{question, answer}`：本轮不触达真实模型，`question` 作用户消息、`answer` 作助手消息写入会话，其余与普通轮次相同；**与非空 `message`/`fileIds`/`outputSchema` 互斥**。见 [preset-answer-turn-design-261126.md](../../docs/design/preset-answer-turn-design-261126.md) |
+| `outputSchema` | Object | | 本轮结构化输出 JSON Schema（可选；必须为非空 JSON 对象，序列化后 ≤ 32KB；非法返回 error 帧 `invalid_output_schema`、超限返回 `output_schema_too_large`；与 `presetTurn` 互斥，冲突返回 `preset_turn_conflict`）。按当前生效模型的 `structuredOutputMode` 决定原生 `response_format` 或合成工具回落；`model`/`skills`/`tools`/`systemPrompt`/`fileIds` 均照常生效，命中 ASK 需确认工具时正常下发 `permission_ask` 并落确认上下文（经 `/confirm` 或 `/confirm-stream` 恢复后按常规轮次完成，不再重新施加 `outputSchema`）。见 [model-structured-output-guide-261211.md](../../docs/guide/model-structured-output-guide-261211.md) |
 
 > **预置一问一答轮次**：`presetTurn.question` 与 `presetTurn.answer` 均必填且非空白，否则 error 帧
-> `preset_turn_invalid`；与非空 `message` 或 `fileIds` 同时出现 → `preset_turn_conflict`（空白 `message`、
+> `preset_turn_invalid`；与非空 `message`、`fileIds` 或 `outputSchema` 同时出现 → `preset_turn_conflict`（空白 `message`、
 > 空 `fileIds` 不算冲突）。`skills`/`tools` 对预置轮没有作用（不触达真实模型）；`model` 传值仍照常
 > 绑定会话。SSE 帧与普通轮次一致；`AGENT_END.usage` 的 token 全为 0、`model_calls` 为 1（对本地预置
 > 模型 `preset-answer` 的一次调用）。历史接口不做任何标记，这组问答就是一条普通用户消息加一条普通
@@ -726,6 +727,7 @@ data: {"type":"AGENT_END","session_id":"...","replyId":"...","usage":{"input_tok
 | `permission_ask` | HITL 暂停点（需人工确认），携带 `tool_calls[]` 与 `reply_id` |
 | `file_ready` | `present_file` / `present_url` 工具产物就绪（含 `file_id`/`file_name`/`mime_type`/`size`/`download_url`，前端渲染下载卡片） |
 | `AGENT_RESULT` | 最终结果聚合（实测于 HITL 恢复段末尾，`AGENT_END` 之前） |
+| `structured_output` | **合成帧**（仅请求携带 `outputSchema` 且本轮产出结构化数据时发出，位于 `AGENT_RESULT` 之后、`AGENT_END` 之前）：`{"type":"structured_output","session_id":"...","data":...}`，经 EventBus 落库可回放 |
 | `USER_CONFIRM_RESULT` | HITL 确认结果落地（`confirm-stream` 恢复段首个业务事件） |
 | `AGENT_START` | 执行段开始；`created_at` = agent 开始处理的墙钟时刻（epoch 毫秒整数，SDK 事件构造时生成、下发时转换） |
 | `AGENT_END` | 执行段结束（**流关闭信号**，终态帧）；additive `usage`（`input_tokens`/`cached_tokens`/`output_tokens`/`total_tokens` 为本 turn 全部模型调用**求和** + `model_calls` 调用次数，2026-11-12 新增）与 `elapsed_ms`（agent 执行段耗时，不含排队等租约）；仅 lead 自身 AGENT_END 携带（远程子 agent 转发的 AGENT_END 不带） |
@@ -1058,25 +1060,26 @@ curl "http://localhost:8100/models"
 
 ### GET /models/{id}
 
-模型详情（托管模型含 `api_key_masked` 掩码，不返回明文；系统模型 `read_only=true`）。404 `model_not_found`。
+模型详情（托管模型含 `api_key_masked` 掩码与 `structured_output_mode`，不返回明文；系统模型 `read_only=true` 且返回 `structured_output_mode`）。404 `model_not_found`。
 
 ### POST /models
 
-新增托管模型。`name`/`modelId`/`baseUrl` 必填；`apiKey` 留空/null = 复用系统 `LLM_API_KEY`。
+新增托管模型。`name`/`modelId`/`baseUrl` 必填；`apiKey` 留空/null = 复用系统 `LLM_API_KEY`；`structuredOutputMode` 缺省 `without_tools`，写入严格校验 `always | without_tools | off`（非法 400 `invalid_config`）。
 
 ```bash
 curl -X POST http://localhost:8100/models -H 'Content-Type: application/json' -d '{
   "name": "DeepSeek-V3", "modelId": "deepseek-v3", "baseUrl": "https://api.example.com/v1",
-  "apiKey": "<占位符>", "temperature": 0.3, "maxTokens": 16384, "enabled": true
+  "apiKey": "<占位符>", "temperature": 0.3, "maxTokens": 16384,
+  "structuredOutputMode": "without_tools", "enabled": true
 }'
 ```
 
-**响应:** 托管模型详情（含 `id`，掩码 key）。错误：`400 invalid_config` / `400 duplicate_name`。
+**响应:** 托管模型详情（含 `id`，掩码 key，`structured_output_mode`）。错误：`400 invalid_config` / `400 duplicate_name`。
 
 ### PATCH /models/{id}
 
 局部更新：字段缺省=不变；`apiKey=""`=清空回落系统密钥；`reasoningEffort=""`=清除不下发；
-`frequencyPenalty` 范围 [-2, 2]；系统模型 → `400 system_model_readonly`。
+`frequencyPenalty` 范围 [-2, 2]；`structuredOutputMode` 仅接受 `always | without_tools | off`（空串或非法值 400 `invalid_config`）；系统模型 → `400 system_model_readonly`。
 
 ### DELETE /models/{id}
 
@@ -1226,7 +1229,7 @@ Turn 租约（同一 session 执行段串行化）。Token + 短 TTL + 续租，
 ### model_config
 
 托管模型配置（会话可切换模型的配置来源，见 [session-model-switch-design.md](session-model-switch-design.md)）。
-Flyway V3 建表、V4 补采样参数列；`api_key` 为**明文列**（内网库，读接口一律掩码返回）。
+Flyway V3 建表、V4 补采样参数列、V28 补 `structured_output_mode` 列；`api_key` 为**明文列**（内网库，读接口一律掩码返回）。
 
 | 列 | 类型 | 说明 |
 |----|------|------|
@@ -1241,6 +1244,7 @@ Flyway V3 建表、V4 补采样参数列；`api_key` 为**明文列**（内网�
 | `reasoning_effort` | VARCHAR(16) NULL | 推理强度（V4；NULL=不下发，空串清除） |
 | `frequency_penalty` | DOUBLE NULL | 频率惩罚 [-2, 2]（V4；NULL=不下发） |
 | `context_length` | INT | >0 才传给模型 |
+| `structured_output_mode` | VARCHAR(32) | 原生结构化输出模式（V28，默认 `'without_tools'`；值域 `without_tools` / `always` / `off`） |
 | `enabled` | TINYINT(1) | 会话可选开关 |
 | `created_at` / `updated_at` | DATETIME(3) | — |
 

@@ -987,6 +987,26 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     scrollToBottom(false);
   }
 
+  function renderStructuredOutputCard(r, data) {
+    if (!r || !r.contentEl || !data || data.data === undefined) return;
+    r.currentGroup = null;
+    const card = document.createElement('div');
+    card.className = 'structured-output-card';
+    card.style.cssText = 'margin:8px 0;padding:10px 12px;border-radius:8px;border:1px solid var(--accent,#3b82f6);background:rgba(59,130,246,0.06);';
+    let formatted;
+    try {
+      formatted = typeof data.data === 'string' ? data.data : JSON.stringify(data.data, null, 2);
+    } catch (e) {
+      formatted = String(data.data);
+    }
+    card.innerHTML =
+      '<div style="font-size:12px;font-weight:600;color:var(--accent,#3b82f6);margin-bottom:6px;">Structured Output</div>' +
+      '<pre style="margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px;"><code>' +
+      ctx.utils.esc(formatted) + '</code></pre>';
+    r.contentEl.appendChild(card);
+    scrollToBottom(false);
+  }
+
   function renderConfirmCard(r, data) {
     dismissConfirmCard();
     const calls = (data && (data.tool_calls || data.tools)) || [];
@@ -1188,6 +1208,7 @@ export function createChatRenderer({ ctx, getMessagesEl, scrollToBottom, getCurr
     finishRemoteSpawn,
     finishSubagentExposed,
     renderFileReadyCard,
+    renderStructuredOutputCard,
     renderConfirmCard,
     getPendingConfirmCard,
     restoreConfirmCard,

@@ -362,10 +362,17 @@ public class ChatStreamController {
                     "preset_turn_invalid: presetTurn.question and presetTurn.answer are required"));
             }
             if ((body.message() != null && !body.message().isBlank())
-                    || (body.fileIds() != null && !body.fileIds().isEmpty())) {
+                    || (body.fileIds() != null && !body.fileIds().isEmpty())
+                    || (body.outputSchema() != null && !body.outputSchema().isNull())) {
                 return Flux.just(errorSSE(sessionId,
-                    "preset_turn_conflict: presetTurn cannot be combined with message or fileIds"));
+                    "preset_turn_conflict: presetTurn cannot be combined with message, fileIds, or outputSchema"));
             }
+        }
+        var outputSchema = body.outputSchema() != null && !body.outputSchema().isNull()
+            ? body.outputSchema() : null;
+        var schemaError = StructuredEventBridge.validateOutputSchema(outputSchema);
+        if (schemaError != null) {
+            return Flux.just(errorSSE(sessionId, schemaError));
         }
         var message = presetTurn != null ? presetTurn.question() : body.message();
         if ((message == null || message.isBlank()) && (body.fileIds() == null || body.fileIds().isEmpty())) {
@@ -834,12 +841,33 @@ public class ChatStreamController {
                 var inbound = io.agentscope.harness.agent.gateway.channel.InboundMessage
                     .dm(currentChatChannel.channelId(), finalSessionId, messages)
                     .withRuntimeContext(runtimeContext);
-                currentChatChannel.dispatchStream(inbound)
+                Flux<AgentEvent> eventFlux;
+                if (outputSchema != null) {
+                    var agent = runtimeService.getAgent(finalSessionId);
+                    if (agent == null) {
+                        throw new IllegalStateException("no active agent");
+                    }
+                    String gwSessionId = runtimeService.channelGatewaySessionId(finalSessionId);
+                    if (gwSessionId == null || gwSessionId.isBlank()) {
+                        gwSessionId = finalSessionId;
+                    }
+                    var structuredCtx = RuntimeContext.builder(runtimeContext)
+                        .sessionId(gwSessionId)
+                        .userId(finalSessionId)
+                        .build();
+                    eventFlux = StructuredEventBridge.adapt(
+                        StructuredEventBridge.streamStructured(agent, messages, outputSchema, structuredCtx),
+                        finalSessionId, replyId);
+                } else {
+                    eventFlux = currentChatChannel.dispatchStream(inbound);
+                }
+                eventFlux
                     .subscribe(
                         event -> handleEventAndEmit(event, finalSessionId, replyId, lease,
                             finalUserId, sink, turnEnded, turnStartedAt, sandboxRebuildNotified,
                             turnBucketKeys, emittedFileIds, toolSummary, forwardedPrefix, body.skills(),
-                            effectiveSystemPrompt, usage, directReturnSignal, directReturnJoiner, stageProgress),
+                            effectiveSystemPrompt, usage, directReturnSignal, directReturnJoiner, stageProgress,
+                            outputSchema != null),
                         e -> {
                             log.warn("session chat stream error (sid={}): {}", finalSessionId, e.getMessage());
                             cancelHeartbeat(heartbeat);
@@ -963,7 +991,8 @@ public class ChatStreamController {
                                     io.agentmanager.framework.service.TurnUsageTracker usage,
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
                                     io.agentmanager.framework.service.DirectReturnDeltaJoiner directReturnJoiner,
-                                    io.agentmanager.framework.service.StageProgressTracker stageProgress) {
+                                    io.agentmanager.framework.service.StageProgressTracker stageProgress,
+                                    boolean structuredOutputRequested) {
         // 为何丢租约必须立刻停写、终态帧为何不落库：见 TurnFinalizer#stopIfLeaseLost
         if (TurnFinalizer.stopIfLeaseLost(eventBus, lease, sessionId, sink, "[chat]")) {
             if (turnStopWatcher != null) {
@@ -1104,6 +1133,15 @@ public class ChatStreamController {
             ? agentEndPayload(event, sessionId, usage, turnStartedAt.get())
             : payloadForEvent(event, sessionId);
         eventBus.emit(sessionId, event, replyId, payloadOverride);
+        if (structuredOutputRequested
+                && event instanceof io.agentscope.core.event.AgentResultEvent resultEvent
+                && !AgentEventSseSerializer.isRemoteForwarded(event)) {
+            var structuredData = StructuredEventBridge.extractStructuredData(resultEvent.getResult());
+            if (structuredData != null) {
+                eventBus.emitSynthetic(sessionId, replyId, "structured_output",
+                    StructuredEventBridge.structuredOutputPayload(sessionId, structuredData));
+            }
+        }
 
         // ★ 工具摘要帧（可观测性）：参数/结果到齐后追加人可读摘要，让轻量客户端无需
         // 自己拼 delta、解析工具参数即可展示「创建 create-ai-ppt.js 408行」。
@@ -1558,12 +1596,19 @@ public class ChatStreamController {
      */
     public record ChatRequest(String message, String userId, String sessionId, List<String> fileIds,
                               String model, List<String> skills, List<String> tools,
-                              PresetTurn presetTurn, String systemPrompt) {
+                              PresetTurn presetTurn, String systemPrompt,
+                              com.fasterxml.jackson.databind.JsonNode outputSchema) {
+
+        public ChatRequest(String message, String userId, String sessionId, List<String> fileIds,
+                           String model, List<String> skills, List<String> tools,
+                           PresetTurn presetTurn, String systemPrompt) {
+            this(message, userId, sessionId, fileIds, model, skills, tools, presetTurn, systemPrompt, null);
+        }
 
         public ChatRequest(String message, String userId, String sessionId, List<String> fileIds,
                            String model, List<String> skills, List<String> tools,
                            PresetTurn presetTurn) {
-            this(message, userId, sessionId, fileIds, model, skills, tools, presetTurn, null);
+            this(message, userId, sessionId, fileIds, model, skills, tools, presetTurn, null, null);
         }
 
         public record PresetTurn(String question, String answer) {

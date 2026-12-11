@@ -133,6 +133,10 @@ function renderTemplate() {
             <button id="sendBtn" class="btn primary">发送</button>
             <button id="stopBtn" class="btn danger" style="display:none">停止</button>
           </div>
+          <details id="outputSchemaBox" style="margin-top:6px;padding:0 8px">
+            <summary style="font-size:11px;color:var(--text-dim);cursor:pointer;user-select:none">Output Schema (JSON, 可选)</summary>
+            <textarea id="outputSchemaInput" rows="3" class="input" style="width:100%;margin-top:4px;font-family:var(--mono);font-size:11px" placeholder='{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}'></textarea>
+          </details>
           <div id="skillMentionDropdown" class="skill-mention-dropdown"></div>
         </div>
       </div>
@@ -855,6 +859,10 @@ function handleEvent(data) {
       renderer.renderFileReadyCard(r, data);
       break;
     }
+    case 'structured_output': {
+      renderer.renderStructuredOutputCard(r, data);
+      break;
+    }
     case 'cancelled': {
       if (stoppingBuffer.length > 0) flushStoppingBuffer();
       stopConfirmPending = false;
@@ -1008,10 +1016,29 @@ async function sendChannelSingleStream(text, sid, fileIds, model) {
     }, delay);
   };
 
+  let outputSchema = undefined;
+  const schemaEl = document.getElementById('outputSchemaInput');
+  const schemaRaw = schemaEl ? schemaEl.value.trim() : '';
+  if (schemaRaw) {
+    try {
+      const parsed = JSON.parse(schemaRaw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        ctx.utils.toast('Output Schema 必须是合法的 JSON Object', 'error');
+        finishStream();
+        return;
+      }
+      outputSchema = parsed;
+    } catch (e) {
+      ctx.utils.toast('Output Schema JSON 解析失败: ' + e.message, 'error');
+      finishStream();
+      return;
+    }
+  }
   reconnectAttempts = 0;
   let terminalReceived = false;
   activeChatHandle = transport().sendChat(sid, text, uid(), fileIds, {
     model,
+    outputSchema,
     onWaiting: () => {
       if (!waitingSince) waitingSince = Date.now();
       showWaiting();

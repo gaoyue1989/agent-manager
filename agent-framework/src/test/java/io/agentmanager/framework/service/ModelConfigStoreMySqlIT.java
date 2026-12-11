@@ -41,23 +41,24 @@ class ModelConfigStoreMySqlIT {
         var id = "it-" + UUID.randomUUID();
         try {
             store.insert(new ModelConfigStore.ModelConfig(id, "IT全量", "vllm", "qwen3-32b",
-                "http://vllm:8000/v1", null, 0.2, 4096, 60, false, "medium", 0.5, 0, true,
-                Instant.now(), Instant.now()));
+                "http://vllm:8000/v1", null, 0.2, 4096, 60, false, "medium", 0.5, 0,
+                "without_tools", true, Instant.now(), Instant.now()));
 
             var loaded = store.findById(id).orElseThrow();
             assertEquals("vllm", loaded.provider());
             assertEquals("medium", loaded.reasoningEffort());
             assertEquals(0.5, loaded.frequencyPenalty());
+            assertEquals("without_tools", loaded.structuredOutputMode());
 
-            // 清除 effort（null）+ freq 改值：UPDATE 全量写 NULL 列后读取仍是 null
             assertTrue(store.update(new ModelConfigStore.ModelConfig(loaded.id(), loaded.name(),
                 loaded.provider(), loaded.modelId(), loaded.baseUrl(), loaded.apiKey(),
                 loaded.temperature(), loaded.maxTokens(), loaded.timeoutSeconds(),
-                loaded.enableThinking(), null, 0.0, loaded.contextLength(), loaded.enabled(),
+                loaded.enableThinking(), null, 0.0, loaded.contextLength(), "off", loaded.enabled(),
                 loaded.createdAt(), loaded.updatedAt())));
             var reloaded = storeAgain.findById(id).orElseThrow();
             assertNull(reloaded.reasoningEffort());
             assertEquals(0.0, reloaded.frequencyPenalty());
+            assertEquals("off", reloaded.structuredOutputMode());
         } finally {
             deleteRow(dataSource, id);
         }
@@ -101,6 +102,7 @@ class ModelConfigStoreMySqlIT {
         io.agentmanager.framework.support.TestSchemaMigrator.migrate(dataSource);
         assertEquals("reasoning_effort", columnNameOf(dataSource, "reasoning_effort"));
         assertEquals("frequency_penalty", columnNameOf(dataSource, "frequency_penalty"));
+        assertEquals("structured_output_mode", columnNameOf(dataSource, "structured_output_mode"));
         var store = new ModelConfigStore(dataSource);
 
         try {
@@ -108,6 +110,7 @@ class ModelConfigStoreMySqlIT {
             var legacy = store.findById("legacy-1").orElseThrow();
             assertNull(legacy.reasoningEffort());
             assertNull(legacy.frequencyPenalty());
+            assertEquals("without_tools", legacy.structuredOutputMode());
 
             // 迁移后表可正常承载新配置写入
             store.insert(new ModelConfigStore.ModelConfig("new-1", "新行", "sglang",

@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import io.agentmanager.framework.config.StructuredOutputMode;
 import io.agentmanager.framework.service.ModelCatalog;
 import io.agentmanager.framework.service.ModelConfigStore;
 import io.agentscope.core.message.TextBlock;
@@ -123,7 +124,7 @@ public class ModelController {
             return invalid(lengthError);
         }
         var paramError = validateSamplingParams(provider, body.reasoningEffort(),
-            body.frequencyPenalty());
+            body.frequencyPenalty(), body.structuredOutputMode());
         if (paramError != null) {
             return invalid(paramError);
         }
@@ -131,6 +132,9 @@ public class ModelController {
             return ResponseEntity.badRequest().body(Map.of(
                 "error", "duplicate_name", "message", "model name already exists: " + name));
         }
+        var structuredOutputMode = body.structuredOutputMode() == null
+            ? StructuredOutputMode.WITHOUT_TOOLS.wireValue()
+            : StructuredOutputMode.parseStrict(body.structuredOutputMode()).orElseThrow().wireValue();
         var cfg = new ModelConfigStore.ModelConfig(
             UUID.randomUUID().toString(), name,
             provider.isEmpty() ? "openai" : provider,
@@ -142,6 +146,7 @@ public class ModelController {
             normEffort(body.reasoningEffort()),
             body.frequencyPenalty(),
             defaultIfNull(body.contextLength(), 0),
+            structuredOutputMode,
             defaultIfNull(body.enabled(), true),
             null, null);
         store.insert(cfg);
@@ -175,7 +180,7 @@ public class ModelController {
             return invalid(lengthError);
         }
         var paramError = validateSamplingParams(body.provider(), body.reasoningEffort(),
-            body.frequencyPenalty());
+            body.frequencyPenalty(), body.structuredOutputMode());
         if (paramError != null) {
             return invalid(paramError);
         }
@@ -192,6 +197,9 @@ public class ModelController {
         // frequencyPenalty 二态：缺省=不变；非 null=替换（不支持撤销下发，见设计文档 D4）
         var frequencyPenalty = body.frequencyPenalty() == null
             ? old.frequencyPenalty() : body.frequencyPenalty();
+        var structuredOutputMode = body.structuredOutputMode() == null
+            ? StructuredOutputMode.resolve(old.structuredOutputMode()).wireValue()
+            : StructuredOutputMode.parseStrict(body.structuredOutputMode()).orElseThrow().wireValue();
 
         var cfg = new ModelConfigStore.ModelConfig(
             old.id(), name,
@@ -204,6 +212,7 @@ public class ModelController {
             reasoningEffort,
             frequencyPenalty,
             body.contextLength() != null ? body.contextLength() : old.contextLength(),
+            structuredOutputMode,
             body.enabled() != null ? body.enabled() : old.enabled(),
             old.createdAt(), old.updatedAt());
         store.update(cfg);
@@ -341,6 +350,7 @@ public class ModelController {
         m.put("reasoning_effort", blankToNull(llm.reasoningEffort()));
         m.put("frequency_penalty", llm.frequencyPenalty());
         m.put("context_length", llm.contextLength());
+        m.put("structured_output_mode", StructuredOutputMode.resolve(llm.structuredOutputMode()).wireValue());
         m.put("enabled", true);
         m.put("is_default", ModelCatalog.isSystemSelection(catalog.defaultModelId()));
         m.put("is_fallback", false);
@@ -365,6 +375,7 @@ public class ModelController {
         m.put("reasoning_effort", blankToNull(cfg.reasoningEffort()));
         m.put("frequency_penalty", cfg.frequencyPenalty());
         m.put("context_length", cfg.contextLength());
+        m.put("structured_output_mode", StructuredOutputMode.resolve(cfg.structuredOutputMode()).wireValue());
         m.put("enabled", cfg.enabled());
         m.put("is_default", cfg.id().equals(catalog.defaultModelId()));
         var fallback = catalog.fallbackSelection();
@@ -422,7 +433,7 @@ public class ModelController {
      * @return null = 通过；非 null = 400 message
      */
     private static String validateSamplingParams(String provider, String reasoningEffort,
-                                                 Double frequencyPenalty) {
+                                                 Double frequencyPenalty, String structuredOutputMode) {
         if (provider != null && !provider.isBlank() && !PROVIDER_DIALECTS.contains(provider.trim())) {
             return "provider must be one of " + PROVIDER_DIALECTS_SORTED + ": " + provider.trim();
         }
@@ -432,6 +443,10 @@ public class ModelController {
         }
         if (frequencyPenalty != null && (frequencyPenalty < -2.0 || frequencyPenalty > 2.0)) {
             return "frequencyPenalty must be within [-2.0, 2.0]";
+        }
+        if (structuredOutputMode != null && StructuredOutputMode.parseStrict(structuredOutputMode).isEmpty()) {
+            return "structuredOutputMode must be one of " + StructuredOutputMode.allowedWireValues()
+                + ": " + structuredOutputMode.trim();
         }
         return null;
     }
@@ -513,15 +528,24 @@ public class ModelController {
         /** 推理强度：null=不变（PATCH）/不下发（POST）；空串=清除；非空经格式校验后替换 */
         String reasoningEffort,
         /** 频率惩罚：null=不变/不下发；非 null 经范围校验后替换（不可撤销下发，见设计文档 D4） */
-        Double frequencyPenalty
+        Double frequencyPenalty,
+        String structuredOutputMode
     ) {
+        public UpsertRequest(String name, String provider, String modelId, String baseUrl,
+                             String apiKey, Double temperature, Integer maxTokens,
+                             Integer timeoutSeconds, Boolean enableThinking, Integer contextLength,
+                             Boolean enabled, String reasoningEffort, Double frequencyPenalty) {
+            this(name, provider, modelId, baseUrl, apiKey, temperature, maxTokens, timeoutSeconds,
+                enableThinking, contextLength, enabled, reasoningEffort, frequencyPenalty, null);
+        }
+
         /** 兼容旧调用（既有测试 11 参签名）：新采样参数缺省 = 不下发/不变 */
         public UpsertRequest(String name, String provider, String modelId, String baseUrl,
                              String apiKey, Double temperature, Integer maxTokens,
                              Integer timeoutSeconds, Boolean enableThinking, Integer contextLength,
                              Boolean enabled) {
             this(name, provider, modelId, baseUrl, apiKey, temperature, maxTokens, timeoutSeconds,
-                enableThinking, contextLength, enabled, null, null);
+                enableThinking, contextLength, enabled, null, null, null);
         }
     }
 }

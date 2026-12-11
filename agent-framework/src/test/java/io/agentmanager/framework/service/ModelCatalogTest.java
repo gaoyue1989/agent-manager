@@ -189,6 +189,24 @@ class ModelCatalogTest {
     }
 
     @Test
+    void resolveShouldPropagateStructuredOutputModeToBuiltModel() {
+        when(store.findById("m-wt")).thenReturn(Optional.of(new ModelConfigStore.ModelConfig(
+            "m-wt", "WT", "openai", "gpt-4o", "http://vllm:1/v1", "sk-1",
+            0.3, 8192, 60, false, null, null, 0, "without_tools", true, null, null)));
+        when(store.findById("m-off")).thenReturn(Optional.of(new ModelConfigStore.ModelConfig(
+            "m-off", "Off", "openai", "gpt-4o", "http://vllm:1/v1", "sk-1",
+            0.3, 8192, 60, false, null, null, 0, "off", true, null, null)));
+
+        var wt = catalog.resolve("m-wt").orElseThrow();
+        assertTrue(wt.supportsNativeStructuredOutput());
+        assertFalse(wt.supportsNativeStructuredOutputWithTools());
+
+        var off = catalog.resolve("m-off").orElseThrow();
+        assertFalse(off.supportsNativeStructuredOutput());
+        assertFalse(off.supportsNativeStructuredOutputWithTools());
+    }
+
+    @Test
     void resolveShouldReloadAfterTtlExpiry() {
         var zeroTtlCatalog = new ModelCatalog(store, props("qwen3-32b"), 0L);
         when(store.findById("m1")).thenReturn(Optional.of(cfg("m1", "M1", true)));

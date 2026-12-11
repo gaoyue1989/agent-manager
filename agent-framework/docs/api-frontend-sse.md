@@ -116,7 +116,8 @@ Accept: text/event-stream
   "skills": ["refund"],
   "tools": ["query", "get_order"],
   "presetTurn": { "question": "总结今天的头条", "answer": "今天共有三条要闻：……" },
-  "systemPrompt": "你是发布评审专家"
+  "systemPrompt": "你是发布评审专家",
+  "outputSchema": { "type": "object", "properties": { "summary": { "type": "string" } }, "required": ["summary"] }
 }
 ```
 
@@ -129,8 +130,9 @@ Accept: text/event-stream
 | `fileIds` | Array\<String\> | ⚠️ | 上传文件 ID 列表 |
 | `skills` | Array\<String\> | ❌ | 本轮可用技能白名单（**缺省 = 全部**；`[]` = 无技能；仅本轮生效，不落库、不跨轮沿用；白名单外技能不进 `<available_skills>`、不可 `load_skill_through_path` 加载、`/Skill` 不注入；未知技能名忽略、已禁用技能剔除） |
 | `tools` | Array\<String\> | ❌ | 本轮可用工具白名单（缺省 = 全部；`[]` = 仅内置；仅本轮生效、不落库；作用域限 MCP+自定义工具，内置工具恒可见；名单可用裸名或 `mcp__{server}__{tool}`，可传清单见 GET /tools 的 sessionTools） |
-| `presetTurn` | Object（{question, answer}） | ❌ | 预置一问一答轮：question/answer 原样写入会话历史、不触达真实模型；与 message/fileIds 互斥（冲突报 `preset_turn_conflict`；question/answer 缺失报 `preset_turn_invalid`） |
+| `presetTurn` | Object（{question, answer}） | ❌ | 预置一问一答轮：question/answer 原样写入会话历史、不触达真实模型；与 message/fileIds/outputSchema 互斥（冲突报 `preset_turn_conflict`；question/answer 缺失报 `preset_turn_invalid`） |
 | `systemPrompt` | String | ❌ | 本轮 system prompt 覆盖（仅 `AGENT_TURN_SYSTEM_PROMPT_ENABLED=true` 时生效，关闭时忽略；超长报 `system_prompt_too_long`） |
+| `outputSchema` | Object | ❌ | 本轮结构化输出 JSON Schema（非空 JSON 对象，≤ 32KB；非法报 `invalid_output_schema`，超限报 `output_schema_too_large`，与 `presetTurn` 冲突报 `preset_turn_conflict`）；支持 `model`/`skills`/`tools`/`systemPrompt`/`fileIds`，命中 ASK 工具时正常下发 `permission_ask` 供确认恢复（恢复轮不再施加 `outputSchema`） |
 
 **新会话 SSE 响应示例（2026-11-11 起每帧带 `session_id`；末帧 AGENT_END 带 turn 级汇总）：**
 
@@ -1191,6 +1193,7 @@ GET /skills/manage
 | `AGENT_END` | Agent 执行完成（**流关闭信号**，终态帧） | `replyId`；additive `usage`（`input_tokens`/`cached_tokens`/`output_tokens`/`total_tokens` 本 turn 全部模型调用**求和** + `model_calls`，usage 为 null 的调用计次不计量）与 `elapsed_ms`（agent 执行段耗时，不含排队等租约）——仅 lead 自身 AGENT_END 携带，远程转发的 AGENT_END 不带 |
 | `cancelled` | 用户停止（`POST /threads/{sid}/stop` 生效，排在 `AGENT_END` 前） | `reason:"user_stopped"` |
 | `subagent_exposed` | 子 agent 调用收口（`AgentSpawnTool` 在结果返回时发出，snake_case） | `subagent_id`, `agent_id`, `session_id`, `label` |
+| `structured_output` | **合成帧**：请求携带 `outputSchema` 且产出结构化结果时发出（`AGENT_RESULT` 之后、`AGENT_END` 之前，落库可回放） | `session_id`, `data` |
 
 > **每帧会话归属（2026-11-11 新增，chat-trace-observability-design §3）：**
 > 经 EventBus 的每一条 data 帧（含 delta 热路径）顶层恒带 `session_id`；前置校验失败的
@@ -1398,7 +1401,7 @@ GET /skills/manage
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/models` | 可选模型列表。query `all=true` 含已停用项。响应 `{default_model:"system", models:[...]}` |
-| GET | `/models/{id}` | 模型详情（`api_key_masked` 脱敏）。404 `model_not_found` |
+| GET | `/models/{id}` | 模型详情（`api_key_masked` 脱敏，含 `structured_output_mode`）。404 `model_not_found` |
 | POST | `/models` | 新建托管模型 |
 | PATCH | `/models/{id}` | 更新（缺省字段=不变；`apiKey: ""` 表示清除）。系统模型只读 → 400 `system_model_readonly` |
 | DELETE | `/models/{id}` | 删除，返回 `{id, deleted:true}` |
@@ -1418,6 +1421,7 @@ GET /skills/manage
 | `contextLength` | Number | | ≤0 不传给模型 |
 | `reasoningEffort` | String | | 推理强度（如 `low`/`medium`/`high`，按 provider 方言校验）；空串=清除不下发 |
 | `frequencyPenalty` | Number | | 频率惩罚，范围 [-2, 2]；不可撤销下发（置空不回退已下发值） |
+| `structuredOutputMode` | String | | 原生结构化输出模式：`without_tools`（默认，仅无工具时支持）/ `always`（含工具调用也支持）/ `off`（不支持，合成工具回落）；写入严格校验（非法或 PATCH 空串返回 400 `invalid_config`），PATCH 缺省不变 |
 | `enabled` | Boolean | | 默认 true |
 
 错误码：400 `invalid_config` / `duplicate_name`；502 `model_test_failed`。

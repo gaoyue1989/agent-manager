@@ -190,22 +190,42 @@ type ApiKey struct {
 
 func (ApiKey) TableName() string { return "api_keys" }
 
+const (
+	StructuredOutputAlways       = "always"
+	StructuredOutputWithoutTools = "without_tools"
+	StructuredOutputOff          = "off"
+)
+
+func IsValidStructuredOutputMode(raw string) bool {
+	return raw == StructuredOutputAlways || raw == StructuredOutputWithoutTools || raw == StructuredOutputOff
+}
+
+func NormalizeStructuredOutputMode(raw string) string {
+	switch raw {
+	case StructuredOutputAlways, StructuredOutputOff:
+		return raw
+	default:
+		return StructuredOutputWithoutTools
+	}
+}
+
 // ModelConnection 工作空间级模型连接（对标 AgentCore 模型管理；内网库明文先例=model_config）。
 type ModelConnection struct {
-	ID           uint       `gorm:"primaryKey" json:"id"`
-	WorkspaceID  uint       `gorm:"uniqueIndex:uk_mc_ws_name;index" json:"workspaceId"`
-	Name         string     `gorm:"size:128;uniqueIndex:uk_mc_ws_name" json:"name"`
-	Provider     string     `gorm:"size:32" json:"provider"` // 一期仅 openai（OpenAI 兼容）
-	ModelID      string     `gorm:"size:128" json:"modelId"`
-	BaseURL      string     `gorm:"size:512" json:"baseUrl"`
-	APIKey       string     `gorm:"size:512" json:"-"` // 接口一律掩码回显
-	Temperature  float64    `json:"temperature"`
-	MaxTokens    int        `json:"maxTokens"`
-	TimeoutSec   int        `json:"timeoutSeconds"`
-	Status       string     `gorm:"size:16" json:"status"` // verified | unverified | failed
-	LastTestedAt *time.Time `json:"lastTestedAt"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	UpdatedAt    time.Time  `json:"updatedAt"`
+	ID                   uint       `gorm:"primaryKey" json:"id"`
+	WorkspaceID          uint       `gorm:"uniqueIndex:uk_mc_ws_name;index" json:"workspaceId"`
+	Name                 string     `gorm:"size:128;uniqueIndex:uk_mc_ws_name" json:"name"`
+	Provider             string     `gorm:"size:32" json:"provider"` // 一期仅 openai（OpenAI 兼容）
+	ModelID              string     `gorm:"size:128" json:"modelId"`
+	BaseURL              string     `gorm:"size:512" json:"baseUrl"`
+	APIKey               string     `gorm:"size:512" json:"-"` // 接口一律掩码回显
+	Temperature          float64    `json:"temperature"`
+	MaxTokens            int        `json:"maxTokens"`
+	TimeoutSec           int        `json:"timeoutSeconds"`
+	StructuredOutputMode string     `gorm:"size:32;default:'without_tools'" json:"structuredOutputMode"`
+	Status               string     `gorm:"size:16" json:"status"` // verified | unverified | failed
+	LastTestedAt         *time.Time `json:"lastTestedAt"`
+	CreatedAt            time.Time  `json:"createdAt"`
+	UpdatedAt            time.Time  `json:"updatedAt"`
 }
 
 func (ModelConnection) TableName() string { return "model_connections" }

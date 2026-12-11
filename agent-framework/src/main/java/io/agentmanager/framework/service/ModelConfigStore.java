@@ -9,6 +9,7 @@ import java.util.Optional;
 
 import javax.sql.DataSource;
 import io.agentmanager.framework.config.DbTableNames;
+import io.agentmanager.framework.config.StructuredOutputMode;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -49,25 +50,40 @@ public class ModelConfigStore {
         /** 频率惩罚；null = 不下发 */
         Double frequencyPenalty,
         int contextLength,
+        String structuredOutputMode,
         boolean enabled,
         Instant createdAt,
         Instant updatedAt
     ) {
+        public ModelConfig {
+            structuredOutputMode = StructuredOutputMode.resolve(structuredOutputMode).wireValue();
+        }
+
+        public ModelConfig(String id, String name, String provider, String modelId, String baseUrl,
+                           String apiKey, double temperature, int maxTokens, int timeoutSeconds,
+                           boolean enableThinking, String reasoningEffort, Double frequencyPenalty,
+                           int contextLength, boolean enabled,
+                           Instant createdAt, Instant updatedAt) {
+            this(id, name, provider, modelId, baseUrl, apiKey, temperature, maxTokens,
+                timeoutSeconds, enableThinking, reasoningEffort, frequencyPenalty, contextLength,
+                StructuredOutputMode.WITHOUT_TOOLS.wireValue(), enabled, createdAt, updatedAt);
+        }
+
         /** 兼容旧调用（既有测试 14 参签名）：新采样参数缺省 = 不下发 */
         public ModelConfig(String id, String name, String provider, String modelId, String baseUrl,
                            String apiKey, double temperature, int maxTokens, int timeoutSeconds,
                            boolean enableThinking, int contextLength, boolean enabled,
                            Instant createdAt, Instant updatedAt) {
             this(id, name, provider, modelId, baseUrl, apiKey, temperature, maxTokens,
-                timeoutSeconds, enableThinking, null, null, contextLength, enabled,
-                createdAt, updatedAt);
+                timeoutSeconds, enableThinking, null, null, contextLength,
+                StructuredOutputMode.WITHOUT_TOOLS.wireValue(), enabled, createdAt, updatedAt);
         }
     }
 
     private static final String COLUMNS =
         "id, name, provider, model_id, base_url, api_key, temperature, max_tokens, "
             + "timeout_seconds, enable_thinking, reasoning_effort, frequency_penalty, "
-            + "context_length, enabled, created_at, updated_at";
+            + "context_length, structured_output_mode, enabled, created_at, updated_at";
 
     private final DataSource dataSource;
     private final DbTableNames tableNames;
@@ -216,8 +232,8 @@ public class ModelConfigStore {
              var ps = conn.prepareStatement("""
                  INSERT INTO __TBL_model_config__ (id, name, provider, model_id, base_url, api_key, temperature,
                      max_tokens, timeout_seconds, enable_thinking, reasoning_effort, frequency_penalty,
-                     context_length, enabled, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
+                     context_length, structured_output_mode, enabled, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
                  """.replace("__TBL_model_config__", tableNames.modelConfig()))) {
             ps.setString(1, cfg.id());
             ps.setString(2, cfg.name());
@@ -236,7 +252,8 @@ public class ModelConfigStore {
                 ps.setNull(12, java.sql.Types.DOUBLE);
             }
             ps.setInt(13, cfg.contextLength());
-            ps.setBoolean(14, cfg.enabled());
+            ps.setString(14, StructuredOutputMode.resolve(cfg.structuredOutputMode()).wireValue());
+            ps.setBoolean(15, cfg.enabled());
             ps.executeUpdate();
             log.info("model_config created: id={}, name={}, modelId={}", cfg.id(), cfg.name(), cfg.modelId());
         } catch (Exception e) {
@@ -251,7 +268,8 @@ public class ModelConfigStore {
              var ps = conn.prepareStatement("""
                  UPDATE __TBL_model_config__ SET name = ?, provider = ?, model_id = ?, base_url = ?, api_key = ?,
                      temperature = ?, max_tokens = ?, timeout_seconds = ?, enable_thinking = ?,
-                     reasoning_effort = ?, frequency_penalty = ?, context_length = ?, enabled = ?,
+                     reasoning_effort = ?, frequency_penalty = ?, context_length = ?,
+                     structured_output_mode = ?, enabled = ?,
                      is_default = CASE WHEN ? = 1 THEN is_default ELSE 0 END,
                      is_fallback = CASE WHEN ? = 1 THEN is_fallback ELSE 0 END,
                      updated_at = NOW(3)
@@ -274,11 +292,12 @@ public class ModelConfigStore {
                 ps.setNull(11, java.sql.Types.DOUBLE);
             }
             ps.setInt(12, cfg.contextLength());
-            ps.setBoolean(13, cfg.enabled());
-            // 禁用即失去默认/备用资格；启用时保留原标记
+            ps.setString(13, StructuredOutputMode.resolve(cfg.structuredOutputMode()).wireValue());
             ps.setBoolean(14, cfg.enabled());
+            // 禁用即失去默认/备用资格；启用时保留原标记
             ps.setBoolean(15, cfg.enabled());
-            ps.setString(16, cfg.id());
+            ps.setBoolean(16, cfg.enabled());
+            ps.setString(17, cfg.id());
             var n = ps.executeUpdate() > 0;
             if (n) {
                 log.info("model_config updated: id={}, name={}", cfg.id(), cfg.name());
@@ -340,6 +359,7 @@ public class ModelConfigStore {
             reasoningEffort,
             frequencyPenalty,
             rs.getInt("context_length"),
+            StructuredOutputMode.resolve(rs.getString("structured_output_mode")).wireValue(),
             rs.getBoolean("enabled"),
             toInstant(rs.getTimestamp("created_at")),
             toInstant(rs.getTimestamp("updated_at"))

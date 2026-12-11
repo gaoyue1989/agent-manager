@@ -54,7 +54,8 @@
   "fileIds": ["可选：POST /files/upload 返回的文件 ID"],
   "model": "可选：托管模型 id，空串或 system 回落默认模型",
   "skills": ["可选：本轮可用技能白名单；缺省=全部，[]=禁用全部"],
-  "tools": ["可选：本轮可用 MCP/自定义工具白名单；缺省=全部，[]=仅内置"]
+  "tools": ["可选：本轮可用 MCP/自定义工具白名单；缺省=全部，[]=仅内置"],
+  "outputSchema": { "type": "object", "properties": { "summary": { "type": "string" } } }
 }
 ```
 
@@ -143,6 +144,7 @@ export async function consumeSseStream(
 | `TOOL_RESULT_START` / `TEXT_DELTA` / `END` | 工具执行结果；`TOOL_RESULT_END.state` 枚举为 `SUCCESS` / `ERROR` / `INTERRUPTED` / `DENIED` / `RUNNING`（**没有 `COMPLETE`**） |
 | `tool_result_preview` | 服务端整理好的结果预览摘要，直接展示在工具行下方 |
 | `file_ready` | 产物文件就绪，渲染下载卡片（见 §7 路径拼接规则） |
+| `structured_output` | 请求携带 `outputSchema` 时下发的结构化结果帧（`data` 为符合 Schema 的 JSON 对象，位于 `AGENT_END` 之前） |
 | `permission_ask` | **流将关闭**，保存 `tool_calls[]` 与 `reply_id`，渲染 HITL 确认卡片（见 §5） |
 | `cancelled` | 单轮协作式停止生效（`reason: "user_stopped"`），排在 `AGENT_END` 之前 |
 | `AGENT_END` | **流终态信号**（附 `usage` 与 `elapsed_ms`），结束加载态。*注意：带 `source` 字段的远程子 Agent 转发 `AGENT_END` 仅代表子任务结束，**不可**关闭主回复状态* |

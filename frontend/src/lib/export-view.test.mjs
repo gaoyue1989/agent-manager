@@ -147,10 +147,14 @@ test("groupFieldsByCategory：按 schema 顺序分组、标题映射齐全", () 
   for (const g of groups) assert.ok(g.title && g.title !== g.category, `${g.category} 缺标题`);
 });
 
-test("RUNTIME_DEFAULT_FIELDS：24 模板键 + 8 导出键 = 32 键，键无重复，敏感键 7 个", () => {
-  assert.equal(RUNTIME_DEFAULT_FIELDS.length, 32);
+test("RUNTIME_DEFAULT_FIELDS：25 模板键 + 8 导出键 = 33 键，键无重复，敏感键 7 个", () => {
+  assert.equal(RUNTIME_DEFAULT_FIELDS.length, 33);
   const keys = RUNTIME_DEFAULT_FIELDS.map((f) => f.envKey);
-  assert.equal(new Set(keys).size, 32);
+  assert.equal(new Set(keys).size, 33);
+  const soField = RUNTIME_DEFAULT_FIELDS.find((f) => f.envKey === "LLM_STRUCTURED_OUTPUT_MODE");
+  assert.ok(soField);
+  assert.equal(soField.category, "llm");
+  assert.ok(!soField.sensitive);
   // L3 派生键/平台保留键结构性排除（契约 §1.4/D13）
   for (const banned of ["CHECKPOINT_JDBC_URL", "AGENT_REDIS_PREFIX", "AGENT_CONFIG_DIR", "SERVER_PORT"]) {
     assert.ok(!keys.includes(banned), banned);
