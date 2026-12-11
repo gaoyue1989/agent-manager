@@ -281,10 +281,11 @@ export const api = {
     };
   },
 
-  sendChat: (sessionId, message, userId, fileIds, { model, onEvent, onWaiting, onError, onEnd } = {}) => {
+  sendChat: (sessionId, message, userId, fileIds, { model, outputSchema, onEvent, onWaiting, onError, onEnd } = {}) => {
     const body = { message, userId: userId || 'debug-user', sessionId };
     if (model) body.model = model;
     if (fileIds && fileIds.length > 0) body.fileIds = fileIds;
+    if (outputSchema) body.outputSchema = outputSchema;
     return consumeSsePost('/threads/chat', body, {}, { onEvent, onWaiting, onError, onEnd });
   },
 

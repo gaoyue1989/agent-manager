@@ -10,7 +10,7 @@
 
 | 枚举值 | 界面文案 | SDK 能力映射（`OpenAIChatModel.Builder`） | 默认 | 适用场景 |
 |---|---|---|---|---|
-| `always` | 含工具调用也支持 | `nativeStructuredOutput(true)` + `nativeStructuredOutputWithTools(true)` | **默认** | GPT-4o / 新版 vLLM / SGLang 等同时支持 `response_format` 与 `tools` 的端点 |
+| `always` | 含工具调用也支持 | `nativeStructuredOutput(true)` + `nativeStructuredOutputWithTools(true)` | 可选 | GPT-4o / 新版 vLLM / SGLang 等同时支持 `response_format` 与 `tools` 的端点 |
 | `without_tools` | 仅无工具时支持 | `nativeStructuredOutput(true)` + `nativeStructuredOutputWithTools(false)` | | 支持纯文本原生 JSON Schema，但与 `tools` 同传会报错的端点；含工具轮次自动走合成工具回落 |
 | `off` | 不支持（合成工具回落） | `nativeStructuredOutput(false)` + `nativeStructuredOutputWithTools(false)` | | 不支持 `response_format: json_schema` 的老旧或兼容层受限端点，统一由 SDK 合成工具提取结构化结果 |
 
@@ -26,7 +26,7 @@
 
 入口：**工作空间左侧菜单 → 资产管理 → 模型连接**（`/console/assets/models`）
 
-1. **新建连接**：点击「+ 新建模型连接」，在抽屉中填写名称、模型 ID、Base URL、API Key、采样参数，并在**「结构化输出」**下拉框选择模式（新建默认 `含工具调用也支持` / `always`），点击保存。
+1. **新建连接**：点击「+ 新建模型连接」，在抽屉中填写名称、模型 ID、Base URL、API Key、采样参数，并在**「结构化输出」**下拉框选择模式（新建默认 `仅无工具时支持` / `without_tools`），点击保存。
 2. **查看状态**：模型连接列表的**「结构化输出」**列直接展示各连接当前配置的模式文案。
 3. **编辑与同步**：
    - 点击连接行「编辑」，抽屉会自动回填当前 `structuredOutputMode` 及采样参数，修改并保存后提交 `PATCH /api/v1/console/workspaces/:ws/model-connections/:id`。
@@ -49,7 +49,7 @@
 直连业务 Agent 的模型管理接口：
 
 ```bash
-# 1. 新增托管模型（structuredOutputMode 缺省时默认 "always"）
+# 1. 新增托管模型（structuredOutputMode 缺省时默认 "without_tools"）
 curl -X POST http://localhost:8100/models \
   -H 'Content-Type: application/json' \
   -d '{
@@ -72,15 +72,15 @@ curl http://localhost:8100/models/system
 
 **校验规则**：
 - 写入严格校验枚举值 `always`、`without_tools`、`off`（区分大小写），非法值或 PATCH 空串一律返回 `400 invalid_config`。
-- `POST /models` 省略该字段默认 `always`；`PATCH /models/{id}` 省略该字段保持原值不变。
+- `POST /models` 省略该字段默认 `without_tools`；`PATCH /models/{id}` 省略该字段保持原值不变。
 
 ### 2.4 环境变量与平台 / 工作空间默认配置
 
-系统模型（`LLM_*`）通过环境变量 `LLM_STRUCTURED_OUTPUT_MODE` 控制（绑定 `agent.llm.structured-output-mode`，默认 `always`）：
+系统模型（`LLM_*`）通过环境变量 `LLM_STRUCTURED_OUTPUT_MODE` 控制（绑定 `agent.llm.structured-output-mode`，默认 `without_tools`）：
 
 - **运维侧平台默认配置**：`/admin/settings`（`PUT /api/v1/platform-config`）的 `LLM 系统模型` 分组已收录 `LLM_STRUCTURED_OUTPUT_MODE`，作为发布向导预填值（不影响已发布存量服务）。
 - **工作空间运行时默认配置**：`/console/workspace-config`（`PUT /api/v1/console/workspaces/:ws/config/runtime-defaults` 或 `templates/llm`）的「模型参数」页签已收录该键，用于跨集群导出 L1 默认值。
-- **值域校验**：经控制面 API 写入非空值时严格校验为 `always | without_tools | off`（非法 400）；若绕过控制面直接向 Pod 注入非法非空值，运行时 `StructuredOutputMode.resolve()` 会打印 `WARN` 日志并回落 `always`。
+- **值域校验**：经控制面 API 写入非空值时严格校验为 `always | without_tools | off`（非法 400）；若绕过控制面直接向 Pod 注入非法非空值，运行时 `StructuredOutputMode.resolve()` 会打印 `WARN` 日志并回落 `without_tools`。
 
 ---
 
@@ -92,8 +92,8 @@ curl http://localhost:8100/models/system
 | 系统模型（`system`） | `LLM_STRUCTURED_OUTPUT_MODE` 环境变量（创建/编辑 Agent 时由默认模型连接自动注入） | Pod 启动时绑定，变更环境变量需重新发布生效 |
 
 **存量兼容**：
-- **业务面数据库**：启动时由 Flyway `V28__model_config_structured_output.sql` 自动执行幂等补列（`structured_output_mode VARCHAR(32) NOT NULL DEFAULT 'always'`），同时兼容前缀与非前缀表名模式。
-- **控制面数据库**：GORM `AutoMigrate` 自动为 `model_connections` 补列；存量空值在读取、下发与环境变量注入时自动归一为 `always`。
+- **业务面数据库**：启动时由 Flyway `V28__model_config_structured_output.sql` 自动执行幂等补列（`structured_output_mode VARCHAR(32) NOT NULL DEFAULT 'without_tools'`），同时兼容前缀与非前缀表名模式。
+- **控制面数据库**：GORM `AutoMigrate` 自动为 `model_connections` 补列；存量空值在读取、下发与环境变量注入时自动归一为 `without_tools`。
 
 ---
 
@@ -101,7 +101,7 @@ curl http://localhost:8100/models/system
 
 | 现象 | 可能原因 | 处理建议 |
 |---|---|---|
-| 上游推理引擎报错不支持同时使用 `response_format` 与 `tools` | 端点仅支持无工具原生结构化输出，但模型模式仍为默认 `always` | 将对应模型切换为 `without_tools`（仅无工具时支持）；若仍报不支持 `json_schema`，切换为 `off` |
+| 上游推理引擎报错不支持同时使用 `response_format` 与 `tools` | 端点仅支持无工具原生结构化输出，但模型模式仍为默认 `without_tools` | 将对应模型切换为 `without_tools`（仅无工具时支持）；若仍报不支持 `json_schema`，切换为 `off` |
 | 在控制台改了模型连接的「结构化输出」，线上 Agent 行为没变 | 控制台改模型连接不会后台主动推送已发布 Agent（控制面/业务面解耦原则） | 托管模型在「模型连接 → Agent 使用情况」点**重新下发**；若为 Agent 默认模型，需在 Agent 编辑页重新保存发布以刷新 `LLM_STRUCTURED_OUTPUT_MODE` |
 | 手工设置环境变量 `LLM_STRUCTURED_OUTPUT_MODE` 未生效 | 值拼写错误（如写成 `without-tools` 或 `false`） | 检查业务 Pod 启动日志中的 `WARN Invalid structured_output_mode '...'`，改为合法值 `always` / `without_tools` / `off` |
 
