@@ -1,6 +1,7 @@
 package io.agentmanager.framework.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -163,6 +164,46 @@ class ChatModelFactoryTest {
             .applyOptions(request, options, options);
 
         assertNull(request.getFrequencyPenalty());
+    }
+
+    @Test
+    void buildShouldConfigureNativeStructuredOutputFlagsFromMode() {
+        var harness = AgentManagerProperties.HarnessConfig.defaults();
+
+        var alwaysModel = ChatModelFactory.build(
+            new AgentManagerProperties.LLMConfig("k", "m", "http://x/v1", "openai",
+                0.3, 16384, 120, false, 0, "", null, "always"), harness);
+        assertTrue(alwaysModel.supportsNativeStructuredOutput());
+        assertTrue(alwaysModel.supportsNativeStructuredOutputWithTools());
+
+        var withoutToolsModel = ChatModelFactory.build(
+            new AgentManagerProperties.LLMConfig("k", "m", "http://x/v1", "openai",
+                0.3, 16384, 120, false, 0, "", null, "without_tools"), harness);
+        assertTrue(withoutToolsModel.supportsNativeStructuredOutput());
+        assertFalse(withoutToolsModel.supportsNativeStructuredOutputWithTools());
+
+        var offModel = ChatModelFactory.build(
+            new AgentManagerProperties.LLMConfig("k", "m", "http://x/v1", "openai",
+                0.3, 16384, 120, false, 0, "", null, "off"), harness);
+        assertFalse(offModel.supportsNativeStructuredOutput());
+        assertFalse(offModel.supportsNativeStructuredOutputWithTools());
+
+        var defaultModel = ChatModelFactory.build(
+            new AgentManagerProperties.LLMConfig("k", "m", "http://x/v1", "openai",
+                0.3, 16384, 120, false, 0, "", null), harness);
+        assertTrue(defaultModel.supportsNativeStructuredOutput());
+        assertTrue(defaultModel.supportsNativeStructuredOutputWithTools());
+    }
+
+    @Test
+    void structuredOutputModeParseStrictShouldAcceptOnlyCanonicalValues() {
+        assertEquals(StructuredOutputMode.ALWAYS, StructuredOutputMode.parseStrict("always").orElseThrow());
+        assertEquals(StructuredOutputMode.WITHOUT_TOOLS, StructuredOutputMode.parseStrict("without_tools").orElseThrow());
+        assertEquals(StructuredOutputMode.OFF, StructuredOutputMode.parseStrict("off").orElseThrow());
+        assertTrue(StructuredOutputMode.parseStrict("").isEmpty());
+        assertTrue(StructuredOutputMode.parseStrict("ALWAYS").isEmpty());
+        assertTrue(StructuredOutputMode.parseStrict("unknown").isEmpty());
+        assertTrue(StructuredOutputMode.parseStrict(null).isEmpty());
     }
 
     private static GenerateOptions dialect(String provider, boolean enableThinking, String effort) {

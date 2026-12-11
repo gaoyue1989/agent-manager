@@ -49,6 +49,7 @@ public final class ChatModelFactory {
         if (llm.contextLength() > 0) {
             modelBuilder.contextWindowSize(llm.contextLength());
         }
+        StructuredOutputMode.resolve(llm.structuredOutputMode()).applyTo(modelBuilder);
         return modelBuilder
             .generateOptions(buildOptions(llm))
             .httpTransport(JdkHttpTransport.builder()

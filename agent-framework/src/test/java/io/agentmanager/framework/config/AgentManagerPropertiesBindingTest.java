@@ -87,6 +87,27 @@ class AgentManagerPropertiesBindingTest {
         assertEquals("/config/tmp/file-transfer", props("", "").resolvedSpoolDir());
     }
 
+    @Test
+    void llmBindsStructuredOutputModeAndDefaultsToAlways() {
+        var explicitSource = new MapConfigurationPropertySource(Map.of(
+            "agent.llm.model-id", "gpt-4o",
+            "agent.llm.structured-output-mode", "without_tools"));
+        AgentManagerProperties.LLMConfig bound = new Binder(explicitSource)
+            .bind("agent.llm", Bindable.of(AgentManagerProperties.LLMConfig.class))
+            .get();
+
+        assertEquals("gpt-4o", bound.modelId());
+        assertEquals("without_tools", bound.structuredOutputMode());
+
+        var defaultSource = new MapConfigurationPropertySource(Map.of(
+            "agent.llm.model-id", "gpt-4o"));
+        AgentManagerProperties.LLMConfig defaulted = new Binder(defaultSource)
+            .bind("agent.llm", Bindable.of(AgentManagerProperties.LLMConfig.class))
+            .get();
+
+        assertEquals("always", defaulted.structuredOutputMode());
+    }
+
     private static AgentManagerProperties props(String workspaceDir, String spoolDir) {
         return new AgentManagerProperties(
             new AgentManagerProperties.LLMConfig("sk-test", "gpt-4", "https://api.openai.com/v1",

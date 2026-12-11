@@ -456,6 +456,87 @@ class ModelControllerTest {
         assertEquals(0.0, replaced.getValue().frequencyPenalty());
     }
 
+    @Test
+    void createShouldDefaultStructuredOutputModeToAlwaysAndAcceptValidValues() {
+        when(store.findByName("M-def")).thenReturn(Optional.empty());
+        when(store.findByName("M-wt")).thenReturn(Optional.empty());
+
+        var defResp = controller.createModel(new ModelController.UpsertRequest("M-def", "openai", "m",
+            "http://x/v1", null, null, null, null, null, null, null, null, null, null));
+        assertEquals(200, defResp.getStatusCode().value());
+        assertEquals("always", defResp.getBody().get("structured_output_mode"));
+
+        var wtResp = controller.createModel(new ModelController.UpsertRequest("M-wt", "openai", "m",
+            "http://x/v1", null, null, null, null, null, null, null, null, null, "without_tools"));
+        assertEquals(200, wtResp.getStatusCode().value());
+        assertEquals("without_tools", wtResp.getBody().get("structured_output_mode"));
+
+        var saved = org.mockito.ArgumentCaptor.forClass(ModelConfigStore.ModelConfig.class);
+        verify(store, org.mockito.Mockito.times(2)).insert(saved.capture());
+        assertEquals("always", saved.getAllValues().get(0).structuredOutputMode());
+        assertEquals("without_tools", saved.getAllValues().get(1).structuredOutputMode());
+    }
+
+    @Test
+    void createAndPatchShouldRejectInvalidStructuredOutputMode() {
+        var badCreate = controller.createModel(new ModelController.UpsertRequest("M-bad", "openai", "m",
+            "http://x/v1", null, null, null, null, null, null, null, null, null, "invalid_mode"));
+        assertEquals(400, badCreate.getStatusCode().value());
+        assertEquals("invalid_config", badCreate.getBody().get("error"));
+        verify(store, never()).insert(any());
+
+        when(store.findById("m1")).thenReturn(Optional.of(cfg("m1", "M1", null, true)));
+        var badPatch = controller.updateModel("m1", new ModelController.UpsertRequest(null, null, null, null,
+            null, null, null, null, null, null, null, null, null, ""));
+        assertEquals(400, badPatch.getStatusCode().value());
+        assertEquals("invalid_config", badPatch.getBody().get("error"));
+        verify(store, never()).update(any());
+    }
+
+    @Test
+    void patchShouldKeepStructuredOutputModeWhenAbsentAndUpdateWhenPresent() {
+        var existing = new ModelConfigStore.ModelConfig("m1", "M1", "openai", "model-m1",
+            "http://vllm:1/v1", null, 0.3, 8192, 60, false, "low", 0.5, 0, "without_tools", true,
+            Instant.parse("2026-09-24T00:00:00Z"), Instant.parse("2026-09-24T00:00:00Z"));
+        when(store.findById("m1")).thenReturn(Optional.of(existing));
+
+        var keepResp = controller.updateModel("m1", new ModelController.UpsertRequest(null, null, null, null,
+            null, null, null, null, null, null, null, null, null, null));
+        assertEquals(200, keepResp.getStatusCode().value());
+        assertEquals("without_tools", keepResp.getBody().get("structured_output_mode"));
+
+        var updateResp = controller.updateModel("m1", new ModelController.UpsertRequest(null, null, null, null,
+            null, null, null, null, null, null, null, null, null, "off"));
+        assertEquals(200, updateResp.getStatusCode().value());
+        assertEquals("off", updateResp.getBody().get("structured_output_mode"));
+
+        var saved = org.mockito.ArgumentCaptor.forClass(ModelConfigStore.ModelConfig.class);
+        verify(store, org.mockito.Mockito.times(2)).update(saved.capture());
+        assertEquals("without_tools", saved.getAllValues().get(0).structuredOutputMode());
+        assertEquals("off", saved.getAllValues().get(1).structuredOutputMode());
+    }
+
+    @Test
+    void getSystemAndManagedShouldExposeStructuredOutputMode() {
+        when(catalog.systemModelId()).thenReturn("qwen3-32b");
+        when(catalog.systemLlmConfig()).thenReturn(new AgentManagerProperties.LLMConfig(
+            "sk-system-key-1234", "qwen3-32b", "http://sys:1/v1",
+            "openai", 0.3, 16384, 120, false, 0, "", null, "off"));
+
+        var sysResp = controller.getModel("system");
+        assertEquals(200, sysResp.getStatusCode().value());
+        assertEquals("off", sysResp.getBody().get("structured_output_mode"));
+
+        var existing = new ModelConfigStore.ModelConfig("m1", "M1", "openai", "model-m1",
+            "http://vllm:1/v1", null, 0.3, 8192, 60, false, null, null, 0, "without_tools", true,
+            Instant.parse("2026-09-24T00:00:00Z"), Instant.parse("2026-09-24T00:00:00Z"));
+        when(store.findById("m1")).thenReturn(Optional.of(existing));
+
+        var managedResp = controller.getModel("m1");
+        assertEquals(200, managedResp.getStatusCode().value());
+        assertEquals("without_tools", managedResp.getBody().get("structured_output_mode"));
+    }
+
     // ===== 掩码 =====
 
     @Test

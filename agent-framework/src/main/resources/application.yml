@@ -50,6 +50,7 @@ agent:
     context-length: ${LLM_CONTEXT_LENGTH:0}
     reasoning-effort: ${LLM_REASONING_EFFORT:}
     frequency-penalty: ${LLM_FREQUENCY_PENALTY:}
+    structured-output-mode: ${LLM_STRUCTURED_OUTPUT_MODE:always}
     # 部署级备用模型（引用 model_config 托管模型 id）：主模型重试耗尽（429/5xx/超时/网络）后自动切换；
     # 空 = 不启用。DB 中 PUT /models/{id}/fallback 的配置优先，未配置时使用本项；
     # 两者均由 SessionModelMiddleware 每次模型调用动态解析（无需 reload）

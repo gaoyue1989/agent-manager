@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 
 import io.agentmanager.framework.config.AgentManagerProperties;
 import io.agentmanager.framework.config.ChatModelFactory;
+import io.agentmanager.framework.config.StructuredOutputMode;
 import io.agentscope.core.model.Model;
 
 /**
@@ -378,7 +379,8 @@ public class ModelCatalog {
             cfg.enableThinking(),
             cfg.contextLength(),
             cfg.reasoningEffort(),
-            cfg.frequencyPenalty()
+            cfg.frequencyPenalty(),
+            StructuredOutputMode.resolve(cfg.structuredOutputMode()).wireValue()
         );
         return new RequestBodyLoggingModelWrapper(ChatModelFactory.build(llm, harness));
     }

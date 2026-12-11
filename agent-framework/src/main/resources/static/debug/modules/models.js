@@ -11,6 +11,11 @@ let fallbackSource = 'none';
 
 /** Provider 方言值域（与 ModelController.PROVIDER_DIALECTS 对齐）：决定思考开关/推理强度的下发位置 */
 const PROVIDER_DIALECTS = ['openai', 'vllm', 'sglang', 'glm', 'deepseek'];
+const STRUCTURED_OUTPUT_MODES = [
+  { value: 'always', label: '含工具调用也支持' },
+  { value: 'without_tools', label: '仅无工具时支持' },
+  { value: 'off', label: '不支持（合成工具回落）' }
+];
 
 export default {
   mount(container, c) {
@@ -182,6 +187,7 @@ function samplingText(m) {
   if (m.frequency_penalty != null) parts.push('freq=' + m.frequency_penalty);
   if (m.reasoning_effort) parts.push('effort=' + m.reasoning_effort);
   if (m.enable_thinking) parts.push('thinking');
+  if (m.structured_output_mode) parts.push('structured=' + m.structured_output_mode);
   if (m.timeout_seconds != null) parts.push('timeout=' + m.timeout_seconds + 's');
   if (m.context_length != null) parts.push('ctx=' + m.context_length);
   return parts.length ? parts.join(', ') : '—';
@@ -241,8 +247,12 @@ async function openForm(existing) {
   const selectField = (label, id, options, value) =>
     '<div style="margin-bottom:8px"><div style="font-size:11px;color:var(--text-dim);margin-bottom:3px">'
     + label + '</div><select class="input" style="width:100%" id="' + id + '">'
-    + options.map((o) => '<option value="' + ctx.utils.esc(o) + '"'
-        + (o === value ? ' selected' : '') + '>' + ctx.utils.esc(o) + '</option>').join('')
+    + options.map((o) => {
+        const v = typeof o === 'string' ? o : o.value;
+        const text = typeof o === 'string' ? o : o.label;
+        return '<option value="' + ctx.utils.esc(v) + '"'
+          + (v === value ? ' selected' : '') + '>' + ctx.utils.esc(text) + '</option>';
+      }).join('')
     + '</select></div>';
   // 两列并排（采样参数字段较多，减少弹窗高度）
   const row = (a, b) => '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' + a + b + '</div>';
@@ -254,6 +264,7 @@ async function openForm(existing) {
   const provider = m.provider || 'openai';
   const providerOptions = PROVIDER_DIALECTS.includes(provider)
     ? PROVIDER_DIALECTS : PROVIDER_DIALECTS.concat([provider]);
+  const structuredOutputMode = m.structured_output_mode || 'always';
 
   window.App.modal.open(
     '<h2>' + (isEdit ? '编辑模型' : '新增模型') + '</h2>'
@@ -279,6 +290,7 @@ async function openForm(existing) {
             'type="number" step="0.1" min="-2" max="2" placeholder="[-2, 2]；留空 = 不下发（已设置只能改值，0 与不传等价）"'))
     + row(field('Timeout (s)', 'mfTimeout', prefill(m.timeout_seconds, 120), 'type="number" min="1"'),
           field('Context Length', 'mfCtxLen', prefill(m.context_length, 0), 'type="number" min="0" placeholder="0 = 不传给模型"'))
+    + selectField('结构化输出', 'mfStructuredOutputMode', STRUCTURED_OUTPUT_MODES, structuredOutputMode)
     + section('开关')
     + '<div style="display:flex;gap:14px;font-size:12px;margin:4px 0 6px">'
     + '<label style="display:flex;align-items:center;gap:6px">'
@@ -346,6 +358,7 @@ async function saveForm(existing) {
     frequencyPenalty,
     timeoutSeconds: num('mfTimeout'),
     contextLength: num('mfCtxLen'),
+    structuredOutputMode: val('mfStructuredOutputMode') || 'always',
     enableThinking: document.getElementById('mfThinking').checked,
     enabled: document.getElementById('mfEnabled').checked
   };
