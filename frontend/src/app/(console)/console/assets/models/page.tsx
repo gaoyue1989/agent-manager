@@ -3,23 +3,47 @@
 // 新建/编辑走右侧抽屉（slide-over，不复刻 demo 右栏常驻表单——评审反馈改为弹出）。
 import { formatDateTime } from "@/lib/time";
 import { useCallback, useEffect, useState } from "react";
-import { api, type ModelConnectionView, type ModelConnUsageRow } from "@/lib/api";
+import { api, type ModelConnectionView, type ModelConnUsageRow, type StructuredOutputMode } from "@/lib/api";
 import { useConsoleWs, useConsoleWsRole } from "@/lib/useMe";
 import { Badge, Btn, Card, Note, PageHead } from "@/components/ui";
 import Drawer from "@/components/Drawer";
+
+const STRUCTURED_OUTPUT_LABELS: Record<StructuredOutputMode, string> = {
+  always: "含工具调用也支持",
+  without_tools: "仅无工具时支持",
+  off: "不支持（合成工具回落）",
+};
+
+const STRUCTURED_OUTPUT_OPTIONS = (Object.entries(STRUCTURED_OUTPUT_LABELS) as [StructuredOutputMode, string][])
+  .map(([value, label]) => ({ value, label }));
 
 // 抽屉内新建/编辑共用表单（editing 非 null = 编辑模式，PATCH 局部更新）
 function ConnForm({ ws, editing, onDone }: {
   ws: number; editing: ModelConnectionView | null; onDone: (msg: string) => void;
 }) {
-  const [form, setForm] = useState({ name: "", modelId: "", baseUrl: "", apiKey: "", temperature: 0.3, maxTokens: 16384 });
-  const [keyInput, setKeyInput] = useState(""); // 编辑模式：空 = 不变；显式输入空格提交 = 清除
+  const [form, setForm] = useState<{
+    name: string;
+    modelId: string;
+    baseUrl: string;
+    apiKey: string;
+    temperature: number;
+    maxTokens: number;
+    structuredOutputMode: StructuredOutputMode;
+  }>({
+    name: editing?.name ?? "",
+    modelId: editing?.modelId ?? "",
+    baseUrl: editing?.baseUrl ?? "",
+    apiKey: "",
+    temperature: editing?.temperature ?? 0.3,
+    maxTokens: editing?.maxTokens ?? 16384,
+    structuredOutputMode: editing?.structuredOutputMode ?? "always",
+  });
+  const [keyInput, setKeyInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
   const submit = async () => {
     setErr("");
-    // URL 结构校验与后端 validateBaseURL 同口径（issue #156）：必须含主机的 http(s) URL
     try {
       const u = new URL(form.baseUrl);
       if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("bad protocol");
@@ -31,9 +55,15 @@ function ConnForm({ ws, editing, onDone }: {
     setBusy(true);
     try {
       if (editing) {
-        const body: Record<string, unknown> = { modelId: form.modelId, baseUrl: form.baseUrl };
+        const body: Record<string, unknown> = {
+          modelId: form.modelId,
+          baseUrl: form.baseUrl,
+          temperature: form.temperature,
+          maxTokens: form.maxTokens,
+          structuredOutputMode: form.structuredOutputMode,
+        };
         if (keyInput.trim() !== "") body.apiKey = keyInput;
-        else if (keyInput === " ") body.apiKey = ""; // 输入单个空格 = 显式清除
+        else if (keyInput === " ") body.apiKey = "";
         await api.console.modelConnections.patch(ws, editing.id, body);
         onDone("连接已保存（下发行已重置为待同步）");
       } else {
@@ -77,6 +107,17 @@ function ConnForm({ ws, editing, onDone }: {
             className="mb-3 w-full rounded-md border border-gray-300 px-2.5 py-1.5 text-sm" />
         </div>
       </div>
+      <label className="mb-1 block text-xs font-medium">结构化输出</label>
+      <select
+        value={form.structuredOutputMode}
+        onChange={(e) => setForm({ ...form, structuredOutputMode: e.target.value as StructuredOutputMode })}
+        data-testid="mc-structured-output-mode"
+        className="mb-3 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm"
+      >
+        {STRUCTURED_OUTPUT_OPTIONS.map((opt) => (
+          <option key={opt.value} value={opt.value}>{opt.label}</option>
+        ))}
+      </select>
       <Note>API Key 落库内网明文、接口掩码回显；下发时经服务 Secret 注入，绝不落包/落 ConfigMap。</Note>
       <div className="flex justify-end gap-2 border-t border-gray-100 pt-3">
         <Btn onClick={() => onDone("")}>取消</Btn>
@@ -144,7 +185,7 @@ export default function ModelsPage() {
       <table className="mb-5 w-full rounded-lg border border-gray-200 bg-white text-sm" data-testid="conn-list">
         <thead><tr className="border-b bg-gray-50 text-left text-xs text-gray-500">
           <th className="p-2.5">连接名称</th><th className="p-2.5">model_id</th><th className="p-2.5">Base URL</th>
-          <th className="p-2.5">状态</th><th className="p-2.5">已下发</th><th className="p-2.5 text-right">操作</th>
+          <th className="p-2.5">结构化输出</th><th className="p-2.5">状态</th><th className="p-2.5">已下发</th><th className="p-2.5 text-right">操作</th>
         </tr></thead>
         <tbody>
           {conns.map((cn) => (
@@ -152,6 +193,9 @@ export default function ModelsPage() {
               <td className="p-2.5 font-medium">{cn.name}</td>
               <td className="p-2.5 font-mono text-xs">{cn.modelId}</td>
               <td className="p-2.5 max-w-[220px] truncate font-mono text-[11px] text-gray-500" title={cn.baseUrl}>{cn.baseUrl}</td>
+              <td className="p-2.5 text-xs text-gray-600">
+                {STRUCTURED_OUTPUT_LABELS[cn.structuredOutputMode ?? "always"] ?? STRUCTURED_OUTPUT_LABELS.always}
+              </td>
               <td className="p-2.5" title={cn.lastTestedAt
                 ? `最近验证：${formatDateTime(cn.lastTestedAt)}${cn.status === "failed" ? "（上次测试失败）" : ""}`
                 : "尚未验证（点「测试」验证连通性）"}>
@@ -167,7 +211,7 @@ export default function ModelsPage() {
               </td>
             </tr>
           ))}
-          {conns.length === 0 && <tr><td colSpan={6} className="p-6 text-center text-sm text-gray-400">暂无连接，点右上角「新建模型连接」创建第一条</td></tr>}
+          {conns.length === 0 && <tr><td colSpan={7} className="p-6 text-center text-sm text-gray-400">暂无连接，点右上角「新建模型连接」创建第一条</td></tr>}
         </tbody>
       </table>
       </div>
@@ -287,7 +331,7 @@ export default function ModelsPage() {
       <Drawer open={drawer.open} testid="conn-drawer" width={480}
         title={drawer.editing ? `编辑连接 · ${drawer.editing.name}` : "新建模型连接"}
         onClose={() => closeDrawer("")}>
-        <ConnForm ws={ws} editing={drawer.editing} onDone={closeDrawer} />
+        <ConnForm key={drawer.editing ? `edit-${drawer.editing.id}` : "create"} ws={ws} editing={drawer.editing} onDone={closeDrawer} />
       </Drawer>
     </div>
   );

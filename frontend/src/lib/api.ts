@@ -134,9 +134,11 @@ export interface ConsoleSummary {
   recentEvents: { id: number; reason: string; toStatus: string; displayName: string; serviceId: number; createdAt: string }[];
   todaySessions: null;
 }
+export type StructuredOutputMode = "always" | "without_tools" | "off";
 export interface ModelConnectionView {
   id: number; workspaceId: number; name: string; provider: string; modelId: string; baseUrl: string;
   apiKeyMasked: string; temperature: number; maxTokens: number; timeoutSeconds: number;
+  structuredOutputMode: StructuredOutputMode;
   status: string; lastTestedAt?: string | null; deliveryCount: number;
 }
 export interface RuntimeModel { id: string; name: string; source: string; modelId: string; baseUrl?: string; isDefault: boolean; delivered: boolean; }
