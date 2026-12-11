@@ -27,7 +27,7 @@ function ConnForm({ ws, editing, onDone }: {
     baseUrl: string;
     apiKey: string;
     temperature: number;
-    maxTokens: number;
+    maxTokens: string;
     structuredOutputMode: StructuredOutputMode;
   }>({
     name: editing?.name ?? "",
@@ -35,7 +35,7 @@ function ConnForm({ ws, editing, onDone }: {
     baseUrl: editing?.baseUrl ?? "",
     apiKey: "",
     temperature: editing?.temperature ?? 0.3,
-    maxTokens: editing?.maxTokens ?? 16384,
+    maxTokens: String(editing?.maxTokens ?? 16384),
     structuredOutputMode: editing?.structuredOutputMode ?? "always",
   });
   const [keyInput, setKeyInput] = useState("");
@@ -52,6 +52,11 @@ function ConnForm({ ws, editing, onDone }: {
       setErr("Base URL 必须是含主机的 http(s) 地址，如 https://api.deepseek.com/v1");
       return;
     }
+    const maxTokens = Number(form.maxTokens);
+    if (!form.maxTokens.trim() || !Number.isInteger(maxTokens) || maxTokens < 1) {
+      setErr("Max Tokens 必须是大于 0 的整数");
+      return;
+    }
     setBusy(true);
     try {
       if (editing) {
@@ -59,7 +64,7 @@ function ConnForm({ ws, editing, onDone }: {
           modelId: form.modelId,
           baseUrl: form.baseUrl,
           temperature: form.temperature,
-          maxTokens: form.maxTokens,
+          maxTokens,
           structuredOutputMode: form.structuredOutputMode,
         };
         if (keyInput.trim() !== "") body.apiKey = keyInput;
@@ -67,7 +72,7 @@ function ConnForm({ ws, editing, onDone }: {
         await api.console.modelConnections.patch(ws, editing.id, body);
         onDone("连接已保存（下发行已重置为待同步）");
       } else {
-        await api.console.modelConnections.create(ws, form);
+        await api.console.modelConnections.create(ws, { ...form, maxTokens });
         onDone("连接已保存（未验证），可在列表「测试」验证连通性");
       }
     } catch (e: any) {
@@ -103,7 +108,7 @@ function ConnForm({ ws, editing, onDone }: {
         </div>
         <div>
           <label className="mb-1 block text-xs font-medium">Max Tokens</label>
-          <input type="number" value={form.maxTokens} onChange={(e) => setForm({ ...form, maxTokens: Number(e.target.value) })}
+          <input type="number" min={1} value={form.maxTokens} onChange={(e) => setForm({ ...form, maxTokens: e.target.value })}
             className="mb-3 w-full rounded-md border border-gray-300 px-2.5 py-1.5 text-sm" />
         </div>
       </div>

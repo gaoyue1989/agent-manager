@@ -206,6 +206,22 @@ class ChatModelFactoryTest {
         assertTrue(StructuredOutputMode.parseStrict(null).isEmpty());
     }
 
+    @Test
+    void structuredOutputModeResolveShouldWarnOnInvalidNonBlankValue() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(StructuredOutputMode.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertEquals(StructuredOutputMode.ALWAYS, StructuredOutputMode.resolve("without-tools"));
+            assertTrue(appender.list.stream().anyMatch(e ->
+                e.getLevel() == ch.qos.logback.classic.Level.WARN
+                    && e.getFormattedMessage().contains("without-tools")));
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
     private static GenerateOptions dialect(String provider, boolean enableThinking, String effort) {
         var builder = GenerateOptions.builder();
         ChatModelFactory.applyDialect(builder, llm(provider, enableThinking, effort, null));

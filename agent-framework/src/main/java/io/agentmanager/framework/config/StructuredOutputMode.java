@@ -5,6 +5,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
 
 public enum StructuredOutputMode {
@@ -12,6 +15,7 @@ public enum StructuredOutputMode {
     WITHOUT_TOOLS("without_tools", true, false),
     OFF("off", false, false);
 
+    private static final Logger log = LoggerFactory.getLogger(StructuredOutputMode.class);
     private static final List<String> ALLOWED_WIRE_VALUES =
         Arrays.stream(values()).map(StructuredOutputMode::wireValue).toList();
 
@@ -70,6 +74,7 @@ public enum StructuredOutputMode {
                 return mode;
             }
         }
+        log.warn("Invalid structured_output_mode '{}', falling back to '{}'", raw.trim(), ALWAYS.wireValue());
         return ALWAYS;
     }
 }

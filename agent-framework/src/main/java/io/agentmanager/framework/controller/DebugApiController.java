@@ -201,7 +201,7 @@ public class DebugApiController {
                 "temperature", llm.temperature(),
                 "max_tokens", llm.maxTokens(),
                 "timeout", llm.timeout(),
-                "structured_output_mode", io.agentmanager.framework.config.StructuredOutputMode.resolve(llm.structuredOutputMode()).wireValue(),
+                "structured_output_mode", llm.structuredOutputMode(),
                 "fallback_model_id", fallbackModelId == null ? "" : fallbackModelId
             ),
             "server", Map.of("host", server.host(), "port", server.port()),

@@ -872,6 +872,18 @@ func TestModelConnStructuredOutputModeCRUDAndDelivery(t *testing.T) {
 	}); err == nil {
 		t.Fatal("uppercase structuredOutputMode on patch should fail")
 	}
+	zeroTokens := 0
+	if _, err := c.UpdateModelConnection(ws.ID, wtView.ID, PatchModelConnInput{
+		MaxTokens: &zeroTokens,
+	}); err == nil {
+		t.Fatal("non-positive maxTokens on patch should fail")
+	}
+	negTokens := -1
+	if _, err := c.CreateModelConnection(ws.ID, CreateModelConnInput{
+		Name: "neg-tok", ModelID: "gpt-4o", BaseURL: "https://api.example.com/v1", MaxTokens: negTokens,
+	}); err == nil {
+		t.Fatal("negative maxTokens on create should fail")
+	}
 
 	var mu sync.Mutex
 	var postModes []string

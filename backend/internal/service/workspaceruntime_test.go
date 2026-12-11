@@ -208,6 +208,7 @@ func TestRuntimeDefaultsValueValidation(t *testing.T) {
 		in   map[string]string
 	}{
 		{"routing mode enum", map[string]string{"ROUTING_MODE": "bogus"}},
+		{"structured output mode enum", map[string]string{"LLM_STRUCTURED_OUTPUT_MODE": "without-tools"}},
 		{"suffix no leading dot", map[string]string{"ROUTING_HOST_SUFFIX": "e2e.export.local"}},
 		{"suffix invalid label", map[string]string{"ROUTING_HOST_SUFFIX": ".e2e_export.local"}},
 		{"suffix too long", map[string]string{"ROUTING_HOST_SUFFIX": longSuffix}},
@@ -220,9 +221,10 @@ func TestRuntimeDefaultsValueValidation(t *testing.T) {
 		}
 	}
 	if _, err := core.UpdateRuntimeDefaults(1, "ops", map[string]string{
-		"ROUTING_MODE":         "router",
-		"ROUTING_HOST_SUFFIX":  ".e2e.export.local",
-		"BASE_IMAGE_WHITELIST": "reg:5000/a:v1|A,reg:5000/b:v2",
+		"ROUTING_MODE":               "router",
+		"ROUTING_HOST_SUFFIX":        ".e2e.export.local",
+		"BASE_IMAGE_WHITELIST":       "reg:5000/a:v1|A,reg:5000/b:v2",
+		"LLM_STRUCTURED_OUTPUT_MODE": "without_tools",
 	}); err != nil {
 		t.Fatalf("valid values rejected: %v", err)
 	}

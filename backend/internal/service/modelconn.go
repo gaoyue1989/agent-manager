@@ -138,6 +138,9 @@ func (c *Core) CreateModelConnection(workspaceID uint, in CreateModelConnInput) 
 	} else if !store.IsValidStructuredOutputMode(structuredOutputMode) {
 		return nil, fmt.Errorf("%w: structuredOutputMode must be always, without_tools, or off", ErrInvalidForm)
 	}
+	if in.MaxTokens < 0 {
+		return nil, fmt.Errorf("%w: maxTokens must be >= 0", ErrInvalidForm)
+	}
 	m := store.ModelConnection{WorkspaceID: workspaceID, Name: in.Name,
 		Provider: in.Provider, ModelID: in.ModelID, BaseURL: in.BaseURL, APIKey: in.APIKey,
 		Temperature: in.Temperature, MaxTokens: in.MaxTokens, TimeoutSec: in.TimeoutSec,
@@ -199,6 +202,9 @@ func (c *Core) UpdateModelConnection(workspaceID, id uint, in PatchModelConnInpu
 		updates["temperature"] = *in.Temperature
 	}
 	if in.MaxTokens != nil {
+		if *in.MaxTokens <= 0 {
+			return nil, fmt.Errorf("%w: maxTokens must be > 0", ErrInvalidForm)
+		}
 		updates["max_tokens"] = *in.MaxTokens
 	}
 	if in.TimeoutSec != nil {

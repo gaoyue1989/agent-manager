@@ -274,6 +274,12 @@ func TestUpdatePlatformConfigFlow(t *testing.T) {
 	if strings.Contains(events[0].EnvKeys, "sk-platform") {
 		t.Fatal("audit must not contain values")
 	}
+	if _, err := core.UpdatePlatformConfig(map[string]string{"LLM_STRUCTURED_OUTPUT_MODE": "false"}); err == nil {
+		t.Fatal("invalid LLM_STRUCTURED_OUTPUT_MODE must be rejected")
+	}
+	if _, err := core.UpdatePlatformConfig(map[string]string{"LLM_STRUCTURED_OUTPUT_MODE": "off"}); err != nil {
+		t.Fatalf("valid LLM_STRUCTURED_OUTPUT_MODE rejected: %v", err)
+	}
 }
 
 // TestDeleteRemovesServiceSecret 删除服务连带清理服务 Secret。
