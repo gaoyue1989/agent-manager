@@ -148,4 +148,22 @@ class RedisSandboxExecutionGuardTest {
         assertEquals("", guard.resolveUserLockValue(""));
         org.mockito.Mockito.verifyNoInteractions(store);
     }
+
+    @Test
+    void transientErrorShouldClearPendingLifecycleIdentity() throws Exception {
+        var store = org.mockito.Mockito.mock(io.agentmanager.framework.service.SessionUserStore.class);
+        org.mockito.Mockito.when(store.findUserIdBySessionStrict("s-err"))
+            .thenThrow(new RuntimeException("transient db error"));
+        var spec = org.mockito.Mockito.mock(OpenSandboxFilesystemSpec.class);
+        try (var facade = unreachableFacade()) {
+            var guard = new RedisSandboxExecutionGuard(facade, 60_000L, store);
+            guard.setLifecycleIdentitySpec(spec);
+            var ctx = RuntimeContext.builder().userId("s-err").sessionId("s-err").build();
+            var key = SandboxIsolationKey.resolve(IsolationScope.USER, ctx, "test-agent").orElseThrow();
+            var lease = guard.tryEnter(key);
+            lease.close();
+            org.mockito.Mockito.verify(spec).setPendingSessionId("");
+            org.mockito.Mockito.verify(spec).setPendingUserKey("");
+        }
+    }
 }

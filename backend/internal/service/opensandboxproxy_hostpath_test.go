@@ -283,3 +283,38 @@ func TestSandboxProxyPoolRecreatesWhenPlatformSkillsyncModeChanges(t *testing.T)
 		t.Fatalf("deletes=%d creates=%d puts=%d, want 1/2/0", deletes, creates, puts)
 	}
 }
+
+func TestValidateSkillsyncStoreDirBlocksSystemPaths(t *testing.T) {
+	for _, bad := range []string{"/etc", "/etc/ssl", "/usr/share", "/proc", "/sys", "/root", "/var/lib/kubelet"} {
+		if err := validateSkillsyncStoreDir(bad); !errors.Is(err, ErrInvalidForm) {
+			t.Fatalf("storeDir %q should be rejected, got %v", bad, err)
+		}
+	}
+	if err := validateSkillsyncStoreDir("/skills-store"); err != nil {
+		t.Fatalf("expected /skills-store valid, got %v", err)
+	}
+}
+
+func TestPlatformDefaultEnvExcludesPlatformOnlyKeys(t *testing.T) {
+	core, _, done := newTestCore(t)
+	defer done()
+	if _, err := core.UpdatePlatformConfig(map[string]string{
+		"OPENSANDBOX_SERVER_URL":      "http://osb:8090",
+		"SKILLSYNC_MODE":              "hostpath",
+		"SKILLSYNC_HOST_ROOT":         "/var/lib/agent-skills",
+		"SANDBOX_TASK_EXECUTOR_IMAGE": "reg.internal/task-executor:v1",
+		"SANDBOX_EXECD_IMAGE":         "reg.internal/execd:v1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	env := core.platformDefaultEnv(&AgentForm{Sandbox: &SandboxForm{Enabled: &on}})
+	if env["OPENSANDBOX_SERVER_URL"] != "http://osb:8090" {
+		t.Fatalf("expected OPENSANDBOX_SERVER_URL present, got %+v", env)
+	}
+	for _, k := range []string{"SKILLSYNC_MODE", "SKILLSYNC_HOST_ROOT", "SANDBOX_TASK_EXECUTOR_IMAGE", "SANDBOX_EXECD_IMAGE"} {
+		if _, ok := env[k]; ok {
+			t.Fatalf("platform-only key %q must not leak into service env", k)
+		}
+	}
+}

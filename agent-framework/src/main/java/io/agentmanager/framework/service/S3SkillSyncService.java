@@ -237,8 +237,10 @@ public class S3SkillSyncService {
             return appliedRevision.get();
         }
         var affected = new LinkedHashSet<String>();
+        var allCanonicalNames = new LinkedHashSet<String>();
         for (var entry : entries) {
             affected.add(entry.canonicalName());
+            allCanonicalNames.add(entry.canonicalName());
             if (entry.dirsToReplace() != null) {
                 affected.addAll(entry.dirsToReplace());
             }
@@ -249,7 +251,7 @@ public class S3SkillSyncService {
                 s3Store.deleteStaleSkillFiles(entry.canonicalName(), uploaded);
                 if (entry.dirsToReplace() != null) {
                     for (String dir : entry.dirsToReplace()) {
-                        if (!entry.canonicalName().equals(dir)) {
+                        if (!entry.canonicalName().equals(dir) && !allCanonicalNames.contains(dir)) {
                             s3Store.deleteSkillDir(dir);
                         }
                     }
@@ -285,7 +287,14 @@ public class S3SkillSyncService {
         }
     }
 
+    private record PreparedManifest(List<Map<String, Object>> skills, String fingerprint) {
+    }
+
     private void reconcileDirtyManifest(long currentRev) throws IOException {
+        PreparedManifest prepared = prepareManifestOutsideLock();
+        if (prepared == null) {
+            return;
+        }
         if (dataSource != null) {
             withRowLock(state -> {
                 long applied = appliedRevision.get();
@@ -296,19 +305,23 @@ public class S3SkillSyncService {
                     state.skillRevision += 1;
                     appliedRevision.accumulateAndGet(state.skillRevision, Math::max);
                 }
-                publishManifestLocked(state.skillRevision);
+                writeManifestJson(state.skillRevision, prepared);
                 publishedManifestRevision.accumulateAndGet(state.skillRevision, Math::max);
                 manifestDirty.set(false);
                 return state.skillRevision;
             });
             return;
         }
-        publishManifestLocked(currentRev);
+        writeManifestJson(currentRev, prepared);
         publishedManifestRevision.accumulateAndGet(currentRev, Math::max);
         manifestDirty.set(false);
     }
 
     public void publishManifest(long revision) throws IOException {
+        PreparedManifest prepared = prepareManifestOutsideLock();
+        if (prepared == null) {
+            return;
+        }
         if (dataSource != null) {
             withRowLock(state -> {
                 if (revision < state.skillRevision) {
@@ -321,23 +334,23 @@ public class S3SkillSyncService {
                     manifestDirty.set(true);
                     return state.skillRevision;
                 }
-                publishManifestLocked(state.skillRevision);
+                writeManifestJson(state.skillRevision, prepared);
                 publishedManifestRevision.accumulateAndGet(state.skillRevision, Math::max);
                 manifestDirty.set(false);
                 return state.skillRevision;
             });
             return;
         }
-        publishManifestLocked(revision);
+        writeManifestJson(revision, prepared);
         publishedManifestRevision.accumulateAndGet(revision, Math::max);
         manifestDirty.set(false);
     }
 
-    private void publishManifestLocked(long revision) throws IOException {
+    private PreparedManifest prepareManifestOutsideLock() throws IOException {
         localSyncLock.lock();
         try {
             if (!Files.isDirectory(skillsDir)) {
-                return;
+                return null;
             }
             Set<String> disabled = Set.of();
             var supplier = this.disabledSkillsSupplier;
@@ -384,21 +397,25 @@ public class S3SkillSyncService {
             }
             var overlay = disabled.stream().sorted().map(n -> "disabled|" + n).toList();
             String fingerprint = PackageSourceFingerprint.digest(skillsDir, overlay);
-            var manifest = new LinkedHashMap<String, Object>();
-            manifest.put("schemaVersion", 1);
-            manifest.put("serviceName", s3Store.serviceName());
-            manifest.put("version", revision);
-            if (fingerprint != null && !fingerprint.isBlank()
-                    && !fingerprint.startsWith(SkillBundleService.ERROR_VERSION_PREFIX)) {
-                manifest.put("fingerprint", fingerprint);
-            }
-            manifest.put("updatedAt", java.time.Instant.now().toString());
-            manifest.put("skills", manifestSkills);
-            byte[] json = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest);
-            s3Store.putManifest(json);
+            return new PreparedManifest(manifestSkills, fingerprint);
         } finally {
             localSyncLock.unlock();
         }
+    }
+
+    private void writeManifestJson(long revision, PreparedManifest prepared) throws IOException {
+        var manifest = new LinkedHashMap<String, Object>();
+        manifest.put("schemaVersion", 1);
+        manifest.put("serviceName", s3Store.serviceName());
+        manifest.put("version", revision);
+        if (prepared.fingerprint() != null && !prepared.fingerprint().isBlank()
+                && !prepared.fingerprint().startsWith(SkillBundleService.ERROR_VERSION_PREFIX)) {
+            manifest.put("fingerprint", prepared.fingerprint());
+        }
+        manifest.put("updatedAt", java.time.Instant.now().toString());
+        manifest.put("skills", prepared.skills());
+        byte[] json = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest);
+        s3Store.putManifest(json);
     }
 
     private void publishManifestFailSoft(long revision) {

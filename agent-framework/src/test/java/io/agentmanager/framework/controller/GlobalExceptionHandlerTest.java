@@ -29,6 +29,23 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    void maxUploadSizeWithUnknownLimitShouldDistinguishSingleFileVsRequestSize() {
+        var fileResp = handler.handleMaxUploadSizeExceeded(
+            new MaxUploadSizeExceededException(-1L, new RuntimeException("The field file exceeds its maximum permitted size of 20971520 bytes.")));
+        assertEquals(HttpStatus.PAYLOAD_TOO_LARGE, fileResp.getStatusCode());
+        var fileMsg = String.valueOf(fileResp.getBody().get("message"));
+        assertTrue(fileMsg.contains("单文件上限"), fileMsg);
+        assertTrue(fileMsg.contains("服务端配置值"), fileMsg);
+
+        var reqResp = handler.handleMaxUploadSizeExceeded(
+            new MaxUploadSizeExceededException(-1L, new RuntimeException("the request was rejected because its size (500000000) exceeds the configured maximum (440401920)")));
+        assertEquals(HttpStatus.PAYLOAD_TOO_LARGE, reqResp.getStatusCode());
+        var reqMsg = String.valueOf(reqResp.getBody().get("message"));
+        assertTrue(reqMsg.contains("单次请求上限"), reqMsg);
+        assertTrue(reqMsg.contains("服务端配置值"), reqMsg);
+    }
+
+    @Test
     void illegalArgumentShouldReturnChineseFallbackWhenMessageBlank() {
         var blank = handler.handleIllegalArgument(new IllegalArgumentException("   "));
         assertEquals(HttpStatus.BAD_REQUEST, blank.getStatusCode());

@@ -115,8 +115,55 @@ public class SkillManageService {
         return skillsDir;
     }
 
+    private static final List<String> TEMP_ENTRY_PREFIXES = List.of(
+        "skill-batch-", "skill-upload-", "s3-skill-rollback-", "skill-zip-check-", "user-skill-validate-");
+    private static final java.time.Duration DEFAULT_TEMP_MAX_AGE = java.time.Duration.ofHours(2);
+
     public Path getTempRootDir() {
         return workspaceBaseDir.resolve("tmp");
+    }
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelayString = "${agent.cleanup.temp-gc-interval-ms:3600000}")
+    public void cleanupStaleTempEntries() {
+        cleanupStaleTempEntries(DEFAULT_TEMP_MAX_AGE);
+    }
+
+    int cleanupStaleTempEntries(java.time.Duration maxAge) {
+        Path tmpRoot = getTempRootDir();
+        if (!Files.isDirectory(tmpRoot)) {
+            return 0;
+        }
+        java.time.Instant cutoff = java.time.Instant.now().minus(maxAge != null ? maxAge : DEFAULT_TEMP_MAX_AGE);
+        int removed = 0;
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(tmpRoot)) {
+            for (Path entry : stream) {
+                String name = entry.getFileName().toString();
+                boolean matches = false;
+                for (String prefix : TEMP_ENTRY_PREFIXES) {
+                    if (name.startsWith(prefix)) {
+                        matches = true;
+                        break;
+                    }
+                }
+                if (!matches) {
+                    continue;
+                }
+                try {
+                    if (Files.getLastModifiedTime(entry).toInstant().isBefore(cutoff)) {
+                        SkillZipSupport.deleteRecursive(entry);
+                        removed++;
+                    }
+                } catch (IOException e) {
+                    log.debug("Failed to clean stale temp entry {}: {}", entry, e.getMessage());
+                }
+            }
+        } catch (IOException e) {
+            log.warn("Failed to scan temp root dir {}: {}", tmpRoot, e.getMessage());
+        }
+        if (removed > 0) {
+            log.info("Cleaned {} stale temp entries under {}", removed, tmpRoot);
+        }
+        return removed;
     }
 
     public boolean isSkillsDirWritable() {
@@ -224,6 +271,17 @@ public class SkillManageService {
                     }
                 }
                 entries.add(new S3SkillSyncService.BatchSkillEntry(skillName, skillRoot, dirsToReplace));
+            }
+            for (var entry : entries) {
+                if (entry.dirsToReplace() != null) {
+                    for (var dirName : entry.dirsToReplace()) {
+                        if (!entry.canonicalName().equals(dirName) && seenNames.contains(dirName)) {
+                            throw new IllegalArgumentException(
+                                "批量上传存在目录替换冲突: Skill '" + entry.canonicalName()
+                                + "' 需要替换目录 '" + dirName + "'，与同批次中的 Skill 冲突");
+                        }
+                    }
+                }
             }
             if (isS3Mode()) {
                 long rev = s3SkillSyncService.uploadSkillsBatch(entries);

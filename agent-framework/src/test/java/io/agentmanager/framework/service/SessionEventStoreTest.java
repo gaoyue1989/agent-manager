@@ -669,4 +669,41 @@ class SessionEventStoreTest {
         store.append("sid-fin", "r", "TEXT_BLOCK_DELTA", "{\"delta\":\"later\"}");
         verify(eventLog, times(2)).tailSeq(anyString());
     }
+
+    @Test
+    void nonPositiveRetentionDaysDisablesTtlAndSkipsRedisExpire() {
+        var zeroStore = new SessionEventStore(eventLog, 0);
+        var negStore = new SessionEventStore(eventLog, -5);
+        assertEquals(0L, zeroStore.ttlSeconds());
+        assertEquals(0L, negStore.ttlSeconds());
+
+        var facade = mock(io.agentmanager.framework.redis.RedisConnectionFacade.class);
+        @SuppressWarnings("unchecked")
+        var async = (io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands<String, String>)
+            mock(io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands.class);
+        when(facade.async()).thenReturn(async);
+        when(facade.key(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        var okFuture = io.lettuce.core.RedisFuture.class;
+        @SuppressWarnings("unchecked")
+        io.lettuce.core.RedisFuture<Long> zaddFut = mock(okFuture);
+        @SuppressWarnings("unchecked")
+        io.lettuce.core.RedisFuture<String> xaddFut = mock(okFuture);
+        when(async.zadd(anyString(), org.mockito.ArgumentMatchers.any(io.lettuce.core.ZAddArgs.class),
+            org.mockito.ArgumentMatchers.anyDouble(), anyString())).thenReturn(zaddFut);
+        when(async.xadd(anyString(), org.mockito.ArgumentMatchers.any(io.lettuce.core.XAddArgs.class),
+            org.mockito.ArgumentMatchers.anyMap())).thenReturn(xaddFut);
+        try {
+            when(zaddFut.get(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any())).thenReturn(1L);
+            when(xaddFut.get(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any())).thenReturn("1-0");
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+
+        var redisLog = new RedisEventLog(facade,
+            new io.agentmanager.framework.config.AgentRedisProperties("redis://localhost:6379", 2000, 2000, 1000));
+        int written = redisLog.appendBatch("s-nottl",
+            List.of(new RedisEventLog.Entry(1, "r1", "AGENT_END", "{}")), 0);
+        assertEquals(1, written);
+        verify(async, org.mockito.Mockito.never()).expire(anyString(), org.mockito.ArgumentMatchers.anyLong());
+    }
 }

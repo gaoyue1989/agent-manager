@@ -726,9 +726,13 @@ func (c *Core) platformDefaultEnv(form *AgentForm) map[string]string {
 	env := map[string]string{}
 	sandboxOn := form.Sandbox.sandboxOn()
 	sandboxGroup := platformconfig.GroupKeys("sandbox")
+	platformOnly := platformconfig.PlatformOnlyKeys()
 	if defaults, err := c.GetPlatformDefaults(); err == nil {
 		for k, v := range defaults {
 			if v == "" {
+				continue
+			}
+			if platformOnly[k] || platformOnlyTemplateKeys[k] {
 				continue
 			}
 			if !sandboxOn && sandboxGroup[k] {

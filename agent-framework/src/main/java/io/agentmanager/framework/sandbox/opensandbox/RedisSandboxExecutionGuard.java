@@ -174,6 +174,8 @@ public class RedisSandboxExecutionGuard implements SandboxExecutionGuard {
                 return;
             }
             if (resolved.transientError()) {
+                spec.setPendingSessionId("");
+                spec.setPendingUserKey("");
                 return;
             }
             spec.setPendingSessionId(value != null ? value : "");

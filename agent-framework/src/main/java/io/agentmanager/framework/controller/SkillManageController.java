@@ -128,6 +128,7 @@ public class SkillManageController {
             return err(HttpStatus.BAD_REQUEST, "too_many_files", "单次批量上传最多支持 20 个 Skill 包");
         }
         var zips = new java.util.ArrayList<SkillManageService.UploadedZip>(files.size());
+        var openedStreams = new java.util.ArrayList<java.io.InputStream>(files.size());
         try {
             for (var file : files) {
                 if (file == null || file.isEmpty()) {
@@ -140,7 +141,9 @@ public class SkillManageController {
                 if (file.getSize() > 20 * 1024 * 1024) {
                     return err(HttpStatus.PAYLOAD_TOO_LARGE, "file_too_large", "文件大小超过 20MB 限制");
                 }
-                zips.add(new SkillManageService.UploadedZip(file.getInputStream(), fileName));
+                var in = file.getInputStream();
+                openedStreams.add(in);
+                zips.add(new SkillManageService.UploadedZip(in, fileName));
             }
             var result = manageService.uploadSkillsBatch(zips);
             var resp = new LinkedHashMap<String, Object>();
@@ -153,6 +156,13 @@ public class SkillManageController {
         } catch (IOException e) {
             log.warn("Skill batch upload failed: {}", e.getMessage());
             return err(HttpStatus.INTERNAL_SERVER_ERROR, "upload_failed", "批量上传失败: " + e.getMessage());
+        } finally {
+            for (var in : openedStreams) {
+                try {
+                    in.close();
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 
@@ -173,8 +183,8 @@ public class SkillManageController {
         if (file.getSize() > 20 * 1024 * 1024) {
             return err(HttpStatus.PAYLOAD_TOO_LARGE, "file_too_large", "文件大小超过 20MB 限制");
         }
-        try {
-            var name = manageService.uploadSkill(file.getInputStream(), fileName);
+        try (var in = file.getInputStream()) {
+            var name = manageService.uploadSkill(in, fileName);
             var skill = catalogService.listAll().stream()
                 .filter(s -> name.equals(s.get("name")))
                 .findFirst().orElse(null);

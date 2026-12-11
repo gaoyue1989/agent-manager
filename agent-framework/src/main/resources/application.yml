@@ -22,7 +22,7 @@ spring:
   servlet:
     multipart:
       max-file-size: ${FILE_UPLOAD_MAX_MB:20}MB
-      max-request-size: ${FILE_UPLOAD_MAX_MB:20}MB
+      max-request-size: ${FILE_UPLOAD_REQUEST_MAX_MB:420}MB
   # 版本化 schema/数据迁移（db/migration/V*.sql，数据源取唯一的 DataSource bean）：
   # - 全新库：从 V1 基线起完整重建；
   # - 存量库（有表、无 flyway_schema_history）：baseline 到 baseline-version

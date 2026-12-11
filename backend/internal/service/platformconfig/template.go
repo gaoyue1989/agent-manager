@@ -190,3 +190,15 @@ func Split(values map[string]string, extraSecret map[string]bool) (plain, secret
 	}
 	return plain, secret
 }
+
+func PlatformOnlyKeys() map[string]bool {
+	out := make(map[string]bool)
+	for _, g := range template {
+		for _, f := range g.Fields {
+			if f.PlatformOnly {
+				out[f.EnvKey] = true
+			}
+		}
+	}
+	return out
+}

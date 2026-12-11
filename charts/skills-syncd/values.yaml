@@ -1,8 +1,8 @@
 namespace: ""
 
 image:
-  repository: ghcr.io/gaoyue1989/skills-syncd
-  tag: latest
+  repository: gaoyue1989/skills-syncd
+  tag: "0.1.0"
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []

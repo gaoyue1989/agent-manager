@@ -41,7 +41,7 @@ helm upgrade --install skills-syncd charts/skills-syncd \
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
-| `image.repository` / `image.tag` | `ghcr.io/gaoyue1989/skills-syncd:latest` | 守护进程镜像 |
+| `image.repository` / `image.tag` | `gaoyue1989/skills-syncd:0.1.0` | 守护进程镜像 |
 | `hostRoot` | `/var/lib/agent-skills` | 宿主机技能根目录（须与平台 `SKILLSYNC_HOST_ROOT` 一致） |
 | `interval` | `15s` | 轮询间隔 |
 | `gcKeepVersions` | `2` | 宿主机保留的历史版本目录数 |
@@ -51,3 +51,9 @@ helm upgrade --install skills-syncd charts/skills-syncd \
 | `s3.prefix` | `oaf-skills/` | 多服务技能根前缀 |
 | `s3.existingSecret` | `""` | 已有 Secret 名（默认键 `accessKey` / `secretKey`） |
 | `nodeSelector` / `tolerations` / `affinity` | `{}` / `[]` / `{}` | 节点调度约束 |
+
+## 构建镜像
+
+```bash
+docker build -f skills-syncd/Dockerfile.daemonset -t gaoyue1989/skills-syncd:0.1.0 skills-syncd
+```

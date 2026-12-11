@@ -381,7 +381,7 @@ class S3SkillSyncServiceTest {
         return p;
     }
 
-    private static final class InMemoryS3SkillStore extends S3SkillStore {
+    private static class InMemoryS3SkillStore extends S3SkillStore {
         private final Map<String, StoredObject> objects = new ConcurrentHashMap<>();
         boolean failDownloads = false;
 
@@ -486,7 +486,7 @@ class S3SkillSyncServiceTest {
      * bundle/manifest 与技能对象分表——技能对象的 downloadAllSkills 语义保持纯净
      * （bundle/manifest 键不落入本地回灌目录）。
      */
-    private static final class ManifestCapableStore extends S3SkillStore {
+    private static class ManifestCapableStore extends S3SkillStore {
         final Map<String, StoredObject> objects = new ConcurrentHashMap<>();
         final Map<String, byte[]> bundles = new ConcurrentHashMap<>();
         volatile byte[] lastManifestBytes;
@@ -682,5 +682,81 @@ class S3SkillSyncServiceTest {
             long skillRevision = 0L;
             String deletedSkillsJson = "[]";
         }
+    }
+
+    @Test
+    void publishManifestShouldPrepareOutsideDbRowLock() throws Exception {
+        var events = new java.util.ArrayList<String>();
+        var fakeS3 = new ManifestCapableStore() {
+            @Override
+            public void putBundle(String sha256, byte[] tarGzBytes) {
+                events.add("putBundle");
+                super.putBundle(sha256, tarGzBytes);
+            }
+
+            @Override
+            public void putManifest(byte[] json) throws IOException {
+                events.add("putManifest");
+                super.putManifest(json);
+            }
+        };
+        var fakeDb = new InMemorySyncDb();
+        var rawDs = fakeDb.dataSource();
+        var trackingDs = mock(DataSource.class);
+        when(trackingDs.getConnection()).thenAnswer(inv -> {
+            events.add("getConnection");
+            return rawDs.getConnection();
+        });
+
+        Path skillsDir = tempDir.resolve("skills-two-phase");
+        Path s1 = skillsDir.resolve("alpha");
+        Files.createDirectories(s1);
+        Files.writeString(s1.resolve("SKILL.md"), "---\nname: alpha\n---\n# alpha");
+
+        var storageProps = new SkillStorageProperties(
+            "s3", tempDir.resolve("staging").toString(), "v1", "http://s3:9000", "ak", "sk", "bucket", "prefix", 5000L, "merge");
+        var svc = new S3SkillSyncService(fakeS3, trackingDs, DbTableNames.unprefixed(), storageProps,
+            skillsDir, tempDir.resolve("staging"), providerOf(mock(SkillBundleService.class)));
+        svc.setDisabledSkillsSupplier(() -> {
+            events.add("disabledSupplier");
+            return Set.of();
+        });
+
+        svc.publishManifest(1L);
+
+        int idxDisabled = events.indexOf("disabledSupplier");
+        int idxBundle = events.indexOf("putBundle");
+        int idxConn = events.indexOf("getConnection");
+        int idxManifest = events.indexOf("putManifest");
+        assertTrue(idxDisabled >= 0 && idxBundle >= 0 && idxConn >= 0 && idxManifest >= 0, "events=" + events);
+        assertTrue(idxDisabled < idxConn, "disabledSupplier must run before DB lock: " + events);
+        assertTrue(idxBundle < idxConn, "putBundle must run before DB lock: " + events);
+        assertTrue(idxConn < idxManifest, "putManifest must run under DB lock: " + events);
+    }
+
+    @Test
+    void uploadSkillsBatchShouldNotDeleteOtherEntryCanonicalName() throws Exception {
+        var fakeS3 = new InMemoryS3SkillStore();
+        var fakeDb = new InMemorySyncDb();
+        Path skillsDir = tempDir.resolve("skills-batch-guard");
+        Files.createDirectories(skillsDir);
+        Path srcA = tempDir.resolve("src-a");
+        Path srcB = tempDir.resolve("src-b");
+        Files.createDirectories(srcA);
+        Files.createDirectories(srcB);
+        Files.writeString(srcA.resolve("SKILL.md"), "---\nname: dir-a\n---\n# a");
+        Files.writeString(srcB.resolve("SKILL.md"), "---\nname: skill-b\n---\n# b");
+
+        var storageProps = new SkillStorageProperties(
+            "s3", tempDir.resolve("staging-b").toString(), "v1", "http://s3:9000", "ak", "sk", "bucket", "prefix-b", 5000L, "merge");
+        var svc = new S3SkillSyncService(fakeS3, fakeDb.dataSource(), DbTableNames.unprefixed(), storageProps,
+            skillsDir, tempDir.resolve("staging-b"), providerOf(mock(SkillBundleService.class)));
+        svc.uploadSkillsBatch(List.of(
+            new S3SkillSyncService.BatchSkillEntry("dir-a", srcA, List.of("dir-a")),
+            new S3SkillSyncService.BatchSkillEntry("skill-b", srcB, List.of("dir-a"))
+        ));
+
+        assertTrue(fakeS3.objects.keySet().stream().anyMatch(k -> k.endsWith("dir-a/SKILL.md")));
+        assertTrue(fakeS3.objects.keySet().stream().anyMatch(k -> k.endsWith("skill-b/SKILL.md")));
     }
 }
