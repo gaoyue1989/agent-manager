@@ -105,7 +105,7 @@ public record AgentManagerProperties(
         @DefaultValue("") String reasoningEffort,
         /** 频率惩罚；null = 不下发。绑定空串时 Spring 转为 null（env 未配置即不下发） */
         Double frequencyPenalty,
-        @DefaultValue("always") String structuredOutputMode
+        @DefaultValue("without_tools") String structuredOutputMode
     ) {
         @ConstructorBinding
         public LLMConfig {
@@ -127,7 +127,7 @@ public record AgentManagerProperties(
         ) {
             this(apiKey, modelId, baseUrl, provider, temperature, maxTokens, timeout,
                 enableThinking, contextLength, reasoningEffort, frequencyPenalty,
-                StructuredOutputMode.ALWAYS.wireValue());
+                StructuredOutputMode.WITHOUT_TOOLS.wireValue());
         }
     }
 

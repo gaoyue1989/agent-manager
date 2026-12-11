@@ -12,8 +12,8 @@ let fallbackSource = 'none';
 /** Provider 方言值域（与 ModelController.PROVIDER_DIALECTS 对齐）：决定思考开关/推理强度的下发位置 */
 const PROVIDER_DIALECTS = ['openai', 'vllm', 'sglang', 'glm', 'deepseek'];
 const STRUCTURED_OUTPUT_MODES = [
+  { value: 'without_tools', label: '仅无工具时支持（默认）' },
   { value: 'always', label: '含工具调用也支持' },
-  { value: 'without_tools', label: '仅无工具时支持' },
   { value: 'off', label: '不支持（合成工具回落）' }
 ];
 
@@ -264,7 +264,7 @@ async function openForm(existing) {
   const provider = m.provider || 'openai';
   const providerOptions = PROVIDER_DIALECTS.includes(provider)
     ? PROVIDER_DIALECTS : PROVIDER_DIALECTS.concat([provider]);
-  const structuredOutputMode = m.structured_output_mode || 'always';
+  const structuredOutputMode = m.structured_output_mode || 'without_tools';
 
   window.App.modal.open(
     '<h2>' + (isEdit ? '编辑模型' : '新增模型') + '</h2>'
@@ -358,7 +358,7 @@ async function saveForm(existing) {
     frequencyPenalty,
     timeoutSeconds: num('mfTimeout'),
     contextLength: num('mfCtxLen'),
-    structuredOutputMode: val('mfStructuredOutputMode') || 'always',
+    structuredOutputMode: val('mfStructuredOutputMode') || 'without_tools',
     enableThinking: document.getElementById('mfThinking').checked,
     enabled: document.getElementById('mfEnabled').checked
   };

@@ -192,7 +192,7 @@ class ChatModelFactoryTest {
             new AgentManagerProperties.LLMConfig("k", "m", "http://x/v1", "openai",
                 0.3, 16384, 120, false, 0, "", null), harness);
         assertTrue(defaultModel.supportsNativeStructuredOutput());
-        assertTrue(defaultModel.supportsNativeStructuredOutputWithTools());
+        assertFalse(defaultModel.supportsNativeStructuredOutputWithTools());
     }
 
     @Test
@@ -213,7 +213,7 @@ class ChatModelFactoryTest {
         appender.start();
         logger.addAppender(appender);
         try {
-            assertEquals(StructuredOutputMode.ALWAYS, StructuredOutputMode.resolve("without-tools"));
+            assertEquals(StructuredOutputMode.WITHOUT_TOOLS, StructuredOutputMode.resolve("without-tools"));
             assertTrue(appender.list.stream().anyMatch(e ->
                 e.getLevel() == ch.qos.logback.classic.Level.WARN
                     && e.getFormattedMessage().contains("without-tools")));

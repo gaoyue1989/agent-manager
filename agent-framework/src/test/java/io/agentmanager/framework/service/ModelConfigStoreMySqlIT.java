@@ -110,7 +110,7 @@ class ModelConfigStoreMySqlIT {
             var legacy = store.findById("legacy-1").orElseThrow();
             assertNull(legacy.reasoningEffort());
             assertNull(legacy.frequencyPenalty());
-            assertEquals("always", legacy.structuredOutputMode());
+            assertEquals("without_tools", legacy.structuredOutputMode());
 
             // 迁移后表可正常承载新配置写入
             store.insert(new ModelConfigStore.ModelConfig("new-1", "新行", "sglang",

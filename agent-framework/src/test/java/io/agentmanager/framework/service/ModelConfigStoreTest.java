@@ -22,7 +22,7 @@ import io.agentmanager.framework.config.DbTableNames;
 class ModelConfigStoreTest {
 
     @Test
-    void insertWritesStructuredOutputModeAndDefaultsBlankToAlways() throws Exception {
+    void insertWritesStructuredOutputModeAndDefaultsBlankToWithoutTools() throws Exception {
         var ds = mock(DataSource.class);
         var conn = mock(Connection.class);
         var ps = mock(PreparedStatement.class);
@@ -70,7 +70,7 @@ class ModelConfigStoreTest {
     }
 
     @Test
-    void findByIdMapsStructuredOutputModeAndNormalizesBlankToAlways() throws Exception {
+    void findByIdMapsStructuredOutputModeAndNormalizesBlankToWithoutTools() throws Exception {
         var ds = mock(DataSource.class);
         var conn = mock(Connection.class);
         var ps = mock(PreparedStatement.class);
@@ -104,6 +104,6 @@ class ModelConfigStoreTest {
         var second = store.findById("m2").orElseThrow();
 
         assertEquals("off", first.structuredOutputMode());
-        assertEquals("always", second.structuredOutputMode());
+        assertEquals("without_tools", second.structuredOutputMode());
     }
 }

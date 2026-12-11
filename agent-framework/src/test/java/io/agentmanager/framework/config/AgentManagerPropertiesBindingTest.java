@@ -88,16 +88,16 @@ class AgentManagerPropertiesBindingTest {
     }
 
     @Test
-    void llmBindsStructuredOutputModeAndDefaultsToAlways() {
+    void llmBindsStructuredOutputModeAndDefaultsToWithoutTools() {
         var explicitSource = new MapConfigurationPropertySource(Map.of(
             "agent.llm.model-id", "gpt-4o",
-            "agent.llm.structured-output-mode", "without_tools"));
+            "agent.llm.structured-output-mode", "always"));
         AgentManagerProperties.LLMConfig bound = new Binder(explicitSource)
             .bind("agent.llm", Bindable.of(AgentManagerProperties.LLMConfig.class))
             .get();
 
         assertEquals("gpt-4o", bound.modelId());
-        assertEquals("without_tools", bound.structuredOutputMode());
+        assertEquals("always", bound.structuredOutputMode());
 
         var defaultSource = new MapConfigurationPropertySource(Map.of(
             "agent.llm.model-id", "gpt-4o"));
@@ -105,7 +105,7 @@ class AgentManagerPropertiesBindingTest {
             .bind("agent.llm", Bindable.of(AgentManagerProperties.LLMConfig.class))
             .get();
 
-        assertEquals("always", defaulted.structuredOutputMode());
+        assertEquals("without_tools", defaulted.structuredOutputMode());
     }
 
     private static AgentManagerProperties props(String workspaceDir, String spoolDir) {

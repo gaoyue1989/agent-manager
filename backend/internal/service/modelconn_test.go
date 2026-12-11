@@ -823,8 +823,8 @@ func TestModelConnStructuredOutputModeCRUDAndDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create default: %v", err)
 	}
-	if defView.StructuredOutputMode != store.StructuredOutputAlways {
-		t.Fatalf("default structuredOutputMode = %q, want %q", defView.StructuredOutputMode, store.StructuredOutputAlways)
+	if defView.StructuredOutputMode != store.StructuredOutputWithoutTools {
+		t.Fatalf("default structuredOutputMode = %q, want %q", defView.StructuredOutputMode, store.StructuredOutputWithoutTools)
 	}
 
 	wtView, err := c.CreateModelConnection(ws.ID, CreateModelConnInput{
@@ -850,15 +850,15 @@ func TestModelConnStructuredOutputModeCRUDAndDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotConn, err := c.GetModelConnection(defView.ID)
-	if err != nil || gotConn.StructuredOutputMode != store.StructuredOutputAlways {
+	if err != nil || gotConn.StructuredOutputMode != store.StructuredOutputWithoutTools {
 		t.Fatalf("legacy empty normalize on GetModelConnection: %+v err=%v", gotConn, err)
 	}
 	gotWsConn, err := c.GetModelConnectionInWorkspace(ws.ID, defView.ID)
-	if err != nil || gotWsConn.StructuredOutputMode != store.StructuredOutputAlways {
+	if err != nil || gotWsConn.StructuredOutputMode != store.StructuredOutputWithoutTools {
 		t.Fatalf("legacy empty normalize on GetModelConnectionInWorkspace: %+v err=%v", gotWsConn, err)
 	}
 	listed, err := c.ListModelConnections(ws.ID)
-	if err != nil || len(listed) != 2 || listed[0].StructuredOutputMode != store.StructuredOutputAlways {
+	if err != nil || len(listed) != 2 || listed[0].StructuredOutputMode != store.StructuredOutputWithoutTools {
 		t.Fatalf("legacy empty normalize on ListModelConnections: %+v err=%v", listed, err)
 	}
 

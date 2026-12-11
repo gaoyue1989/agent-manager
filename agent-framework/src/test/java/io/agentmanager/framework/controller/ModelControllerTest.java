@@ -457,14 +457,14 @@ class ModelControllerTest {
     }
 
     @Test
-    void createShouldDefaultStructuredOutputModeToAlwaysAndAcceptValidValues() {
+    void createShouldDefaultStructuredOutputModeToWithoutToolsAndAcceptValidValues() {
         when(store.findByName("M-def")).thenReturn(Optional.empty());
         when(store.findByName("M-wt")).thenReturn(Optional.empty());
 
         var defResp = controller.createModel(new ModelController.UpsertRequest("M-def", "openai", "m",
             "http://x/v1", null, null, null, null, null, null, null, null, null, null));
         assertEquals(200, defResp.getStatusCode().value());
-        assertEquals("always", defResp.getBody().get("structured_output_mode"));
+        assertEquals("without_tools", defResp.getBody().get("structured_output_mode"));
 
         var wtResp = controller.createModel(new ModelController.UpsertRequest("M-wt", "openai", "m",
             "http://x/v1", null, null, null, null, null, null, null, null, null, "without_tools"));
@@ -473,7 +473,7 @@ class ModelControllerTest {
 
         var saved = org.mockito.ArgumentCaptor.forClass(ModelConfigStore.ModelConfig.class);
         verify(store, org.mockito.Mockito.times(2)).insert(saved.capture());
-        assertEquals("always", saved.getAllValues().get(0).structuredOutputMode());
+        assertEquals("without_tools", saved.getAllValues().get(0).structuredOutputMode());
         assertEquals("without_tools", saved.getAllValues().get(1).structuredOutputMode());
     }
 

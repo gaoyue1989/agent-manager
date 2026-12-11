@@ -109,7 +109,7 @@ async function loadConfig() {
         ['LLM_TEMPERATURE', env.llm.temperature],
         ['LLM_MAX_TOKENS', env.llm.max_tokens],
         ['LLM_TIMEOUT', env.llm.timeout],
-        ['LLM_STRUCTURED_OUTPUT_MODE', env.llm.structured_output_mode || 'always'],
+        ['LLM_STRUCTURED_OUTPUT_MODE', env.llm.structured_output_mode || 'without_tools'],
         ['LLM_FALLBACK_MODEL_ID', env.llm.fallback_model_id || '(disabled)']
       ]],
       ['Server', env.server && [

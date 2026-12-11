@@ -134,7 +134,7 @@ func (c *Core) CreateModelConnection(workspaceID uint, in CreateModelConnInput) 
 	}
 	structuredOutputMode := strings.TrimSpace(in.StructuredOutputMode)
 	if structuredOutputMode == "" {
-		structuredOutputMode = store.StructuredOutputAlways
+		structuredOutputMode = store.StructuredOutputWithoutTools
 	} else if !store.IsValidStructuredOutputMode(structuredOutputMode) {
 		return nil, fmt.Errorf("%w: structuredOutputMode must be always, without_tools, or off", ErrInvalidForm)
 	}

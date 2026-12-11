@@ -42,7 +42,7 @@ export const RUNTIME_DEFAULT_FIELDS: RuntimeDefaultField[] = [
   { envKey: "LLM_CONTEXT_LENGTH", label: "上下文窗口", category: "llm", placeholder: "≤0 不下发" },
   { envKey: "LLM_REASONING_EFFORT", label: "推理强度", category: "llm", placeholder: "空=不下发" },
   { envKey: "LLM_FREQUENCY_PENALTY", label: "频率惩罚", category: "llm", placeholder: "空=不下发" },
-  { envKey: "LLM_STRUCTURED_OUTPUT_MODE", label: "结构化输出", category: "llm", placeholder: "always | without_tools | off（默认 always）" },
+  { envKey: "LLM_STRUCTURED_OUTPUT_MODE", label: "结构化输出", category: "llm", placeholder: "without_tools | always | off（默认 without_tools）" },
   // sandbox（模板全量 6 键；SANDBOX_ENABLED 刻意排除：包 frontmatter 三层裁决）
   { envKey: "OPENSANDBOX_SERVER_URL", label: "Server 地址", category: "sandbox", placeholder: "host:8090" },
   { envKey: "OPENSANDBOX_API_KEY", label: "API Key", category: "sandbox", sensitive: true },

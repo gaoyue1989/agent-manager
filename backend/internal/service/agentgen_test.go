@@ -1700,7 +1700,7 @@ func TestBuildFormEnvInjectsStructuredOutputMode(t *testing.T) {
 	}{
 		{mode: store.StructuredOutputWithoutTools, want: store.StructuredOutputWithoutTools},
 		{mode: store.StructuredOutputOff, want: store.StructuredOutputOff},
-		{mode: "", want: store.StructuredOutputAlways},
+		{mode: "", want: store.StructuredOutputWithoutTools},
 	}
 	for _, tc := range cases {
 		def := &store.ModelConnection{

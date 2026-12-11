@@ -202,10 +202,10 @@ func IsValidStructuredOutputMode(raw string) bool {
 
 func NormalizeStructuredOutputMode(raw string) string {
 	switch raw {
-	case StructuredOutputWithoutTools, StructuredOutputOff:
+	case StructuredOutputAlways, StructuredOutputOff:
 		return raw
 	default:
-		return StructuredOutputAlways
+		return StructuredOutputWithoutTools
 	}
 }
 
@@ -221,7 +221,7 @@ type ModelConnection struct {
 	Temperature          float64    `json:"temperature"`
 	MaxTokens            int        `json:"maxTokens"`
 	TimeoutSec           int        `json:"timeoutSeconds"`
-	StructuredOutputMode string     `gorm:"size:32;default:'always'" json:"structuredOutputMode"`
+	StructuredOutputMode string     `gorm:"size:32;default:'without_tools'" json:"structuredOutputMode"`
 	Status               string     `gorm:"size:16" json:"status"` // verified | unverified | failed
 	LastTestedAt         *time.Time `json:"lastTestedAt"`
 	CreatedAt            time.Time  `json:"createdAt"`

@@ -66,7 +66,7 @@ public class ModelConfigStore {
                            Instant createdAt, Instant updatedAt) {
             this(id, name, provider, modelId, baseUrl, apiKey, temperature, maxTokens,
                 timeoutSeconds, enableThinking, reasoningEffort, frequencyPenalty, contextLength,
-                StructuredOutputMode.ALWAYS.wireValue(), enabled, createdAt, updatedAt);
+                StructuredOutputMode.WITHOUT_TOOLS.wireValue(), enabled, createdAt, updatedAt);
         }
 
         /** 兼容旧调用（既有测试 14 参签名）：新采样参数缺省 = 不下发 */
@@ -76,7 +76,7 @@ public class ModelConfigStore {
                            Instant createdAt, Instant updatedAt) {
             this(id, name, provider, modelId, baseUrl, apiKey, temperature, maxTokens,
                 timeoutSeconds, enableThinking, null, null, contextLength,
-                StructuredOutputMode.ALWAYS.wireValue(), enabled, createdAt, updatedAt);
+                StructuredOutputMode.WITHOUT_TOOLS.wireValue(), enabled, createdAt, updatedAt);
         }
     }
 

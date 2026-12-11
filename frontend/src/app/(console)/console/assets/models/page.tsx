@@ -9,8 +9,8 @@ import { Badge, Btn, Card, Note, PageHead } from "@/components/ui";
 import Drawer from "@/components/Drawer";
 
 const STRUCTURED_OUTPUT_LABELS: Record<StructuredOutputMode, string> = {
-  always: "含工具调用也支持",
   without_tools: "仅无工具时支持",
+  always: "含工具调用也支持",
   off: "不支持（合成工具回落）",
 };
 
@@ -36,7 +36,7 @@ function ConnForm({ ws, editing, onDone }: {
     apiKey: "",
     temperature: editing?.temperature ?? 0.3,
     maxTokens: String(editing?.maxTokens ?? 16384),
-    structuredOutputMode: editing?.structuredOutputMode ?? "always",
+    structuredOutputMode: editing?.structuredOutputMode ?? "without_tools",
   });
   const [keyInput, setKeyInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -199,7 +199,7 @@ export default function ModelsPage() {
               <td className="p-2.5 font-mono text-xs">{cn.modelId}</td>
               <td className="p-2.5 max-w-[220px] truncate font-mono text-[11px] text-gray-500" title={cn.baseUrl}>{cn.baseUrl}</td>
               <td className="p-2.5 text-xs text-gray-600">
-                {STRUCTURED_OUTPUT_LABELS[cn.structuredOutputMode ?? "always"] ?? STRUCTURED_OUTPUT_LABELS.always}
+                {STRUCTURED_OUTPUT_LABELS[cn.structuredOutputMode ?? "without_tools"] ?? STRUCTURED_OUTPUT_LABELS.without_tools}
               </td>
               <td className="p-2.5" title={cn.lastTestedAt
                 ? `最近验证：${formatDateTime(cn.lastTestedAt)}${cn.status === "failed" ? "（上次测试失败）" : ""}`

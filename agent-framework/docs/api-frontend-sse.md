@@ -1418,7 +1418,7 @@ GET /skills/manage
 | `contextLength` | Number | | ≤0 不传给模型 |
 | `reasoningEffort` | String | | 推理强度（如 `low`/`medium`/`high`，按 provider 方言校验）；空串=清除不下发 |
 | `frequencyPenalty` | Number | | 频率惩罚，范围 [-2, 2]；不可撤销下发（置空不回退已下发值） |
-| `structuredOutputMode` | String | | 原生结构化输出模式：`always`（默认，含工具调用也支持）/ `without_tools`（仅无工具时支持）/ `off`（不支持，合成工具回落）；写入严格校验（非法或 PATCH 空串返回 400 `invalid_config`），PATCH 缺省不变 |
+| `structuredOutputMode` | String | | 原生结构化输出模式：`without_tools`（默认，仅无工具时支持）/ `always`（含工具调用也支持）/ `off`（不支持，合成工具回落）；写入严格校验（非法或 PATCH 空串返回 400 `invalid_config`），PATCH 缺省不变 |
 | `enabled` | Boolean | | 默认 true |
 
 错误码：400 `invalid_config` / `duplicate_name`；502 `model_test_failed`。

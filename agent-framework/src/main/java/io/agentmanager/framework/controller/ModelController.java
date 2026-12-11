@@ -133,7 +133,7 @@ public class ModelController {
                 "error", "duplicate_name", "message", "model name already exists: " + name));
         }
         var structuredOutputMode = body.structuredOutputMode() == null
-            ? StructuredOutputMode.ALWAYS.wireValue()
+            ? StructuredOutputMode.WITHOUT_TOOLS.wireValue()
             : StructuredOutputMode.parseStrict(body.structuredOutputMode()).orElseThrow().wireValue();
         var cfg = new ModelConfigStore.ModelConfig(
             UUID.randomUUID().toString(), name,

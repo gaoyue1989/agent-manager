@@ -66,7 +66,7 @@ public enum StructuredOutputMode {
 
     public static StructuredOutputMode resolve(String raw) {
         if (raw == null || raw.isBlank()) {
-            return ALWAYS;
+            return WITHOUT_TOOLS;
         }
         var normalized = raw.trim().toLowerCase(Locale.ROOT);
         for (var mode : values()) {
@@ -74,7 +74,7 @@ public enum StructuredOutputMode {
                 return mode;
             }
         }
-        log.warn("Invalid structured_output_mode '{}', falling back to '{}'", raw.trim(), ALWAYS.wireValue());
-        return ALWAYS;
+        log.warn("Invalid structured_output_mode '{}', falling back to '{}'", raw.trim(), WITHOUT_TOOLS.wireValue());
+        return WITHOUT_TOOLS;
     }
 }
