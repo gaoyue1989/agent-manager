@@ -148,8 +148,8 @@ func TestWorkspaceConfigTemplateGroupRoutes(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET llm: %d %s", w.Code, w.Body.String())
 	}
-	if got := len(out["data"].([]interface{})); got != 10 {
-		t.Fatalf("llm fields = %d, want 10", got)
+	if got := len(out["data"].([]interface{})); got != 11 {
+		t.Fatalf("llm fields = %d, want 11", got)
 	}
 	w, _ = authJSON(t, r, http.MethodGet, base+"/bogus", memberTok, nil)
 	if w.Code != http.StatusNotFound {
