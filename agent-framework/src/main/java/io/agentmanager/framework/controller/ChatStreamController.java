@@ -855,7 +855,9 @@ public class ChatStreamController {
                                 && !route.context().canonicalKey().isBlank()) {
                             sessionKey = route.context().canonicalKey();
                         }
-                    } catch (Exception ignored) {
+                    } catch (Exception e) {
+                        log.warn("[chat] previewRoute failed for outputSchema turn, falling back to raw sessionId (sid={}): {}",
+                            finalSessionId, e.getMessage());
                     }
                     var structuredCtx = RuntimeContext.builder(runtimeContext)
                         .sessionId(sessionKey)
@@ -872,7 +874,8 @@ public class ChatStreamController {
                         event -> handleEventAndEmit(event, finalSessionId, replyId, lease,
                             finalUserId, sink, turnEnded, turnStartedAt, sandboxRebuildNotified,
                             turnBucketKeys, emittedFileIds, toolSummary, forwardedPrefix, body.skills(),
-                            effectiveSystemPrompt, usage, directReturnSignal, directReturnJoiner, stageProgress),
+                            effectiveSystemPrompt, usage, directReturnSignal, directReturnJoiner, stageProgress,
+                            outputSchema != null),
                         e -> {
                             log.warn("session chat stream error (sid={}): {}", finalSessionId, e.getMessage());
                             cancelHeartbeat(heartbeat);
@@ -996,7 +999,8 @@ public class ChatStreamController {
                                     io.agentmanager.framework.service.TurnUsageTracker usage,
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
                                     io.agentmanager.framework.service.DirectReturnDeltaJoiner directReturnJoiner,
-                                    io.agentmanager.framework.service.StageProgressTracker stageProgress) {
+                                    io.agentmanager.framework.service.StageProgressTracker stageProgress,
+                                    boolean structuredOutputRequested) {
         // 为何丢租约必须立刻停写、终态帧为何不落库：见 TurnFinalizer#stopIfLeaseLost
         if (TurnFinalizer.stopIfLeaseLost(eventBus, lease, sessionId, sink, "[chat]")) {
             if (turnStopWatcher != null) {
@@ -1137,7 +1141,8 @@ public class ChatStreamController {
             ? agentEndPayload(event, sessionId, usage, turnStartedAt.get())
             : payloadForEvent(event, sessionId);
         eventBus.emit(sessionId, event, replyId, payloadOverride);
-        if (event instanceof io.agentscope.core.event.AgentResultEvent resultEvent
+        if (structuredOutputRequested
+                && event instanceof io.agentscope.core.event.AgentResultEvent resultEvent
                 && !AgentEventSseSerializer.isRemoteForwarded(event)) {
             var structuredData = StructuredEventBridge.extractStructuredData(resultEvent.getResult());
             if (structuredData != null) {

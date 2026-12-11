@@ -10,11 +10,11 @@
 
 | 枚举值 | 界面文案 | SDK 能力映射（`OpenAIChatModel.Builder`） | 默认 | 适用场景 |
 |---|---|---|---|---|
-| `always` | 含工具调用也支持 | `nativeStructuredOutput(true)` + `nativeStructuredOutputWithTools(true)` | 可选 | GPT-4o / 新版 vLLM / SGLang 等同时支持 `response_format` 与 `tools` 的端点 |
-| `without_tools` | 仅无工具时支持 | `nativeStructuredOutput(true)` + `nativeStructuredOutputWithTools(false)` | | 支持纯文本原生 JSON Schema，但与 `tools` 同传会报错的端点；含工具轮次自动走合成工具回落 |
+| `always` | 含工具调用也支持 | `nativeStructuredOutput(true)` + `nativeStructuredOutputWithTools(true)` | | GPT-4o / 新版 vLLM / SGLang 等同时支持 `response_format` 与 `tools` 的端点 |
+| `without_tools` | 仅无工具时支持 | `nativeStructuredOutput(true)` + `nativeStructuredOutputWithTools(false)` | **默认** | 支持纯文本原生 JSON Schema，但与 `tools` 同传会报错的端点；含工具轮次自动走合成工具回落 |
 | `off` | 不支持（合成工具回落） | `nativeStructuredOutput(false)` + `nativeStructuredOutputWithTools(false)` | | 不支持 `response_format: json_schema` 的老旧或兼容层受限端点，统一由 SDK 合成工具提取结构化结果 |
 
-> **能力范围说明**：当前已打通「控制台模型连接 → 控制面下发与环境变量注入 → 业务运行时持久化与 `ChatModelFactory` 装配 → Debug 页」全链路配置；`POST /threads/chat` 暂未直接暴露请求级 `outputSchema` 触发参数，由 SDK / 业务链路请求结构化输出时按对应模型的该项配置自动生效。
+> **能力范围说明**：当前已打通「控制台模型连接 → 控制面下发与环境变量注入 → 业务运行时持久化与 `ChatModelFactory` 装配 → Debug 页」全链路配置，并在 `POST /threads/chat` 与 Debug Console Chat 面板提供请求级 `outputSchema` 参数（详见 §2.5），按对应模型的 `structuredOutputMode` 自动决策原生 `response_format` 或合成工具回落。
 
 ---
 
@@ -39,7 +39,7 @@
 入口：访问业务 Agent 的独立调试台 `{Endpoint}/debug/`
 
 1. **托管模型配置**：进入 **Models** 模块：
-   - 点击「新增模型」或托管模型行的「编辑」，在**「结构化输出」**下拉框选择三态值（新增默认 `含工具调用也支持`）。
+   - 点击「新增模型」或托管模型行的「编辑」，在**「结构化输出」**下拉框选择三态值（新增默认 `仅无工具时支持` / `without_tools`）。
    - 保存后实时写入 `model_config` 表并失效本副本缓存（多副本 `ModelCatalog` 在 ≤30s TTL 内收敛）。
    - 列表「采样参数」列会展示 `structured=always` / `structured=without_tools` / `structured=off`。
 2. **查看系统模型生效值**：进入 **系统配置（Config）** 模块，在环境变量 `LLM` 分组查看 `LLM_STRUCTURED_OUTPUT_MODE` 当前值。
@@ -82,6 +82,31 @@ curl http://localhost:8100/models/system
 - **工作空间运行时默认配置**：`/console/workspace-config`（`PUT /api/v1/console/workspaces/:ws/config/runtime-defaults` 或 `templates/llm`）的「模型参数」页签已收录该键，用于跨集群导出 L1 默认值。
 - **值域校验**：经控制面 API 写入非空值时严格校验为 `always | without_tools | off`（非法 400）；若绕过控制面直接向 Pod 注入非法非空值，运行时 `StructuredOutputMode.resolve()` 会打印 `WARN` 日志并回落 `without_tools`。
 
+### 2.5 请求级触发（`POST /threads/chat` 与 Debug Chat）
+
+调用 `POST /threads/chat` 时传入可选字段 `outputSchema`（非空 JSON Schema 对象，序列化后上限 `32KB`，与 `presetTurn` 互斥）即可触发本轮结构化输出：
+
+```bash
+curl -s -N -X POST http://localhost:8100/threads/chat \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "message": "提取主体与结论",
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "subject": {"type": "string"},
+        "conclusion": {"type": "string"}
+      },
+      "required": ["subject", "conclusion"]
+    }
+  }'
+```
+
+- **校验与错误码**：非对象或空对象返回 SSE error 帧 `invalid_output_schema`；超过 32KB 返回 `output_schema_too_large`；与 `presetTurn` 同传返回 `preset_turn_conflict`。
+- **SSE 结构化输出帧**：模型产出结构化结果后，服务端在 `AGENT_RESULT` 之后、`AGENT_END` 之前追加合成帧 `{"type":"structured_output","session_id":"...","data":{...}}`，该帧经 EventBus 落库并支持 `/subscribe` 回放；`TEXT_BLOCK_DELTA` 等常规流式事件照常下发。
+- **参数兼容与限制**：`model`、`skills`、`tools`、`systemPrompt`、`fileIds` 在 `outputSchema` 轮次均照常生效；但该路径当前**不支持 HITL 人工确认挂起/恢复**（`permission_ask` / `confirm-stream`）。
+- **Debug Console 快捷调试**：在 `{Endpoint}/debug/` 的 **Chat** 面板可展开「结构化输出（outputSchema）」输入框填入 JSON Schema，流式结果中会单独高亮展示 `structured_output` 卡片。
+
 ---
 
 ## 3. 生效优先级与存量升级
@@ -101,7 +126,7 @@ curl http://localhost:8100/models/system
 
 | 现象 | 可能原因 | 处理建议 |
 |---|---|---|
-| 上游推理引擎报错不支持同时使用 `response_format` 与 `tools` | 端点仅支持无工具原生结构化输出，但模型模式仍为默认 `without_tools` | 将对应模型切换为 `without_tools`（仅无工具时支持）；若仍报不支持 `json_schema`，切换为 `off` |
+| 上游推理引擎报错不支持同时使用 `response_format` 与 `tools` | 端点仅支持无工具原生结构化输出，但模型模式被配置为 `always` | 将对应模型切换为 `without_tools`（仅无工具时支持）；若仍报不支持 `json_schema`，切换为 `off` |
 | 在控制台改了模型连接的「结构化输出」，线上 Agent 行为没变 | 控制台改模型连接不会后台主动推送已发布 Agent（控制面/业务面解耦原则） | 托管模型在「模型连接 → Agent 使用情况」点**重新下发**；若为 Agent 默认模型，需在 Agent 编辑页重新保存发布以刷新 `LLM_STRUCTURED_OUTPUT_MODE` |
 | 手工设置环境变量 `LLM_STRUCTURED_OUTPUT_MODE` 未生效 | 值拼写错误（如写成 `without-tools` 或 `false`） | 检查业务 Pod 启动日志中的 `WARN Invalid structured_output_mode '...'`，改为合法值 `always` / `without_tools` / `off` |
 
