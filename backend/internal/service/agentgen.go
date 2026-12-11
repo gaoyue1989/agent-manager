@@ -756,6 +756,7 @@ func (c *Core) buildFormEnv(workspaceID uint, def *store.ModelConnection, form *
 		// 旧键同步覆盖：agent-framework 系统默认模型读 LLM_MODEL_ID（部署实测：平台
 		// defaults 里的旧 LLM_MODEL_ID 不覆盖会让系统模型与勾选连接不一致，对话 400）
 		env["LLM_MODEL_ID"] = def.ModelID
+		env["LLM_STRUCTURED_OUTPUT_MODE"] = store.NormalizeStructuredOutputMode(def.StructuredOutputMode)
 		if def.APIKey != "" {
 			env["LLM_API_KEY"] = def.APIKey
 			secretKeys = append(secretKeys, "LLM_API_KEY")

@@ -30,8 +30,8 @@ func TestRuntimeDefaultsKeySpace(t *testing.T) {
 	core, done := newRuntimeCore(t)
 	defer done()
 
-	if got := len(runtimeDefaultKeys); got != 40 {
-		t.Fatalf("runtime default key space = %d, want 40 (32 template + 8 export)", got)
+	if got := len(runtimeDefaultKeys); got != 41 {
+		t.Fatalf("runtime default key space = %d, want 41 (33 template + 8 export)", got)
 	}
 	for _, k := range []string{"SKILLSYNC_MODE", "SKILLSYNC_HOST_ROOT", "SANDBOX_TASK_EXECUTOR_IMAGE", "SANDBOX_EXECD_IMAGE"} {
 		if _, ok := runtimeDefaultKeys[k]; ok {
@@ -243,8 +243,8 @@ func TestRuntimeTemplateGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(llm) != 10 {
-		t.Fatalf("llm fields = %d, want 10", len(llm))
+	if len(llm) != 11 {
+		t.Fatalf("llm fields = %d, want 11", len(llm))
 	}
 	sbx, err := core.GetRuntimeTemplateGroup(1, "sandbox")
 	if err != nil || len(sbx) != 10 {

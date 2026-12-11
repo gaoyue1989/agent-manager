@@ -97,3 +97,16 @@ func TestSandboxInstallerImageKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestStructuredOutputModeKey(t *testing.T) {
+	f := Lookup("LLM_STRUCTURED_OUTPUT_MODE")
+	if f == nil {
+		t.Fatal("LLM_STRUCTURED_OUTPUT_MODE must exist in template")
+	}
+	if f.Required || f.Sensitive {
+		t.Fatalf("LLM_STRUCTURED_OUTPUT_MODE must be optional and non-sensitive, got %+v", f)
+	}
+	if !GroupKeys("llm")["LLM_STRUCTURED_OUTPUT_MODE"] {
+		t.Fatal("LLM_STRUCTURED_OUTPUT_MODE must belong to llm group")
+	}
+}

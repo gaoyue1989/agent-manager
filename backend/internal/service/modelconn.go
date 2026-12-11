@@ -24,14 +24,15 @@ import (
 
 // CreateModelConnInput 新建连接入参。
 type CreateModelConnInput struct {
-	Name        string  `json:"name"`
-	Provider    string  `json:"provider"`
-	ModelID     string  `json:"modelId"`
-	BaseURL     string  `json:"baseUrl"`
-	APIKey      string  `json:"apiKey"`
-	Temperature float64 `json:"temperature"`
-	MaxTokens   int     `json:"maxTokens"`
-	TimeoutSec  int     `json:"timeoutSeconds"`
+	Name                 string  `json:"name"`
+	Provider             string  `json:"provider"`
+	ModelID              string  `json:"modelId"`
+	BaseURL              string  `json:"baseUrl"`
+	APIKey               string  `json:"apiKey"`
+	Temperature          float64 `json:"temperature"`
+	MaxTokens            int     `json:"maxTokens"`
+	TimeoutSec           int     `json:"timeoutSeconds"`
+	StructuredOutputMode string  `json:"structuredOutputMode"`
 }
 
 // ModelConnView 连接视图（apiKey 一律掩码回显，明文永不直出）。
@@ -52,6 +53,7 @@ func maskKey(k string) string {
 }
 
 func connView(c *Core, m store.ModelConnection) ModelConnView {
+	m.StructuredOutputMode = store.NormalizeStructuredOutputMode(m.StructuredOutputMode)
 	v := ModelConnView{ModelConnection: m, APIKeyMasked: maskKey(m.APIKey)}
 	c.DB.Model(&store.ModelDelivery{}).Where("connection_id = ? AND status = ?", m.ID, "synced").
 		Count(&v.DeliveryCount)
@@ -64,6 +66,7 @@ func (c *Core) GetModelConnection(id uint) (*store.ModelConnection, error) {
 	if err := c.DB.First(&m, id).Error; err != nil {
 		return nil, ErrNotFound
 	}
+	m.StructuredOutputMode = store.NormalizeStructuredOutputMode(m.StructuredOutputMode)
 	return &m, nil
 }
 
@@ -73,6 +76,7 @@ func (c *Core) GetModelConnectionInWorkspace(workspaceID, id uint) (*store.Model
 	if err := c.DB.Where("id = ? AND workspace_id = ?", id, workspaceID).First(&m).Error; err != nil {
 		return nil, ErrNotFound
 	}
+	m.StructuredOutputMode = store.NormalizeStructuredOutputMode(m.StructuredOutputMode)
 	return &m, nil
 }
 
@@ -128,10 +132,16 @@ func (c *Core) CreateModelConnection(workspaceID uint, in CreateModelConnInput) 
 	if in.Provider == "" {
 		in.Provider = "openai"
 	}
+	structuredOutputMode := strings.TrimSpace(in.StructuredOutputMode)
+	if structuredOutputMode == "" {
+		structuredOutputMode = store.StructuredOutputAlways
+	} else if !store.IsValidStructuredOutputMode(structuredOutputMode) {
+		return nil, fmt.Errorf("%w: structuredOutputMode must be always, without_tools, or off", ErrInvalidForm)
+	}
 	m := store.ModelConnection{WorkspaceID: workspaceID, Name: in.Name,
 		Provider: in.Provider, ModelID: in.ModelID, BaseURL: in.BaseURL, APIKey: in.APIKey,
 		Temperature: in.Temperature, MaxTokens: in.MaxTokens, TimeoutSec: in.TimeoutSec,
-		Status: "unverified"}
+		StructuredOutputMode: structuredOutputMode, Status: "unverified"}
 	if m.Temperature == 0 {
 		m.Temperature = 0.3
 	}
@@ -150,13 +160,14 @@ func (c *Core) CreateModelConnection(workspaceID uint, in CreateModelConnInput) 
 
 // PatchModelConnInput 更新入参（apiKey 传 "" = 清除；改字段后 delivery 全部置 pending）。
 type PatchModelConnInput struct {
-	Name        *string  `json:"name"`
-	ModelID     *string  `json:"modelId"`
-	BaseURL     *string  `json:"baseUrl"`
-	APIKey      *string  `json:"apiKey"`
-	Temperature *float64 `json:"temperature"`
-	MaxTokens   *int     `json:"maxTokens"`
-	TimeoutSec  *int     `json:"timeoutSeconds"`
+	Name                 *string  `json:"name"`
+	ModelID              *string  `json:"modelId"`
+	BaseURL              *string  `json:"baseUrl"`
+	APIKey               *string  `json:"apiKey"`
+	Temperature          *float64 `json:"temperature"`
+	MaxTokens            *int     `json:"maxTokens"`
+	TimeoutSec           *int     `json:"timeoutSeconds"`
+	StructuredOutputMode *string  `json:"structuredOutputMode"`
 }
 
 // UpdateModelConnection 局部更新；配置变更 → 全部 delivery 置 pending（页面重新下发）。
@@ -192,6 +203,13 @@ func (c *Core) UpdateModelConnection(workspaceID, id uint, in PatchModelConnInpu
 	}
 	if in.TimeoutSec != nil {
 		updates["timeout_sec"] = *in.TimeoutSec
+	}
+	if in.StructuredOutputMode != nil {
+		mode := strings.TrimSpace(*in.StructuredOutputMode)
+		if !store.IsValidStructuredOutputMode(mode) {
+			return nil, fmt.Errorf("%w: structuredOutputMode must be always, without_tools, or off", ErrInvalidForm)
+		}
+		updates["structured_output_mode"] = mode
 	}
 	if len(updates) > 0 {
 		if err := c.DB.Model(&m).Updates(updates).Error; err != nil {
@@ -491,7 +509,9 @@ func (c *Core) DeliverOne(d *store.ModelDelivery) error {
 	payload := map[string]interface{}{
 		"name": conn.Name, "provider": conn.Provider, "modelId": conn.ModelID,
 		"baseUrl": conn.BaseURL, "temperature": conn.Temperature,
-		"maxTokens": conn.MaxTokens, "timeoutSeconds": conn.TimeoutSec, "enabled": true,
+		"maxTokens": conn.MaxTokens, "timeoutSeconds": conn.TimeoutSec,
+		"structuredOutputMode": store.NormalizeStructuredOutputMode(conn.StructuredOutputMode),
+		"enabled":              true,
 	}
 	if conn.APIKey != "" {
 		payload["apiKey"] = conn.APIKey

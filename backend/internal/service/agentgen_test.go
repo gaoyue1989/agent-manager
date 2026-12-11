@@ -1688,3 +1688,33 @@ func TestCrossWorkspaceIsolationInAgentGenAndPublish(t *testing.T) {
 		t.Fatalf("expected ErrNotFound for cross-workspace Publish, got %v", err)
 	}
 }
+
+func TestBuildFormEnvInjectsStructuredOutputMode(t *testing.T) {
+	c, _, done := newTestCore(t)
+	defer done()
+	ws := seedWs(t, c, "ws-soenv01", "结构化输出注入空间")
+
+	cases := []struct {
+		mode string
+		want string
+	}{
+		{mode: store.StructuredOutputWithoutTools, want: store.StructuredOutputWithoutTools},
+		{mode: store.StructuredOutputOff, want: store.StructuredOutputOff},
+		{mode: "", want: store.StructuredOutputAlways},
+	}
+	for _, tc := range cases {
+		def := &store.ModelConnection{
+			BaseURL:              "https://api.example.com/v1",
+			ModelID:              "gpt-4o",
+			APIKey:               "sk-test",
+			StructuredOutputMode: tc.mode,
+		}
+		env, _, err := c.buildFormEnv(ws.ID, def, &AgentForm{})
+		if err != nil {
+			t.Fatalf("buildFormEnv(mode=%q): %v", tc.mode, err)
+		}
+		if env["LLM_STRUCTURED_OUTPUT_MODE"] != tc.want {
+			t.Fatalf("mode=%q: LLM_STRUCTURED_OUTPUT_MODE = %q, want %q", tc.mode, env["LLM_STRUCTURED_OUTPUT_MODE"], tc.want)
+		}
+	}
+}

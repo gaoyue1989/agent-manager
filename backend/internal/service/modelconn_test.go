@@ -811,3 +811,141 @@ func TestOpenAIEndpointDoesNotFollowRedirect(t *testing.T) {
 		t.Fatalf("redirect target must not be contacted, hits=%d", targetHits)
 	}
 }
+
+func TestModelConnStructuredOutputModeCRUDAndDelivery(t *testing.T) {
+	c, _, done := newTestCore(t)
+	defer done()
+	ws := seedWs(t, c, "ws-1000so01", "结构化输出空间")
+
+	defView, err := c.CreateModelConnection(ws.ID, CreateModelConnInput{
+		Name: "def-so", ModelID: "gpt-4o", BaseURL: "https://api.example.com/v1",
+	})
+	if err != nil {
+		t.Fatalf("create default: %v", err)
+	}
+	if defView.StructuredOutputMode != store.StructuredOutputAlways {
+		t.Fatalf("default structuredOutputMode = %q, want %q", defView.StructuredOutputMode, store.StructuredOutputAlways)
+	}
+
+	wtView, err := c.CreateModelConnection(ws.ID, CreateModelConnInput{
+		Name: "wt-so", ModelID: "gpt-4o", BaseURL: "https://api.example.com/v1",
+		StructuredOutputMode: store.StructuredOutputWithoutTools,
+	})
+	if err != nil {
+		t.Fatalf("create without_tools: %v", err)
+	}
+	if wtView.StructuredOutputMode != store.StructuredOutputWithoutTools {
+		t.Fatalf("without_tools structuredOutputMode = %q", wtView.StructuredOutputMode)
+	}
+
+	if _, err := c.CreateModelConnection(ws.ID, CreateModelConnInput{
+		Name: "bad-so", ModelID: "gpt-4o", BaseURL: "https://api.example.com/v1",
+		StructuredOutputMode: "bogus",
+	}); err == nil {
+		t.Fatal("invalid structuredOutputMode on create should fail")
+	}
+
+	if err := c.DB.Model(&store.ModelConnection{}).Where("id = ?", defView.ID).
+		Update("structured_output_mode", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	gotConn, err := c.GetModelConnection(defView.ID)
+	if err != nil || gotConn.StructuredOutputMode != store.StructuredOutputAlways {
+		t.Fatalf("legacy empty normalize on GetModelConnection: %+v err=%v", gotConn, err)
+	}
+	gotWsConn, err := c.GetModelConnectionInWorkspace(ws.ID, defView.ID)
+	if err != nil || gotWsConn.StructuredOutputMode != store.StructuredOutputAlways {
+		t.Fatalf("legacy empty normalize on GetModelConnectionInWorkspace: %+v err=%v", gotWsConn, err)
+	}
+	listed, err := c.ListModelConnections(ws.ID)
+	if err != nil || len(listed) != 2 || listed[0].StructuredOutputMode != store.StructuredOutputAlways {
+		t.Fatalf("legacy empty normalize on ListModelConnections: %+v err=%v", listed, err)
+	}
+
+	if _, err := c.UpdateModelConnection(ws.ID, wtView.ID, PatchModelConnInput{
+		StructuredOutputMode: strPtr(""),
+	}); err == nil {
+		t.Fatal("empty structuredOutputMode on patch should fail")
+	}
+	if _, err := c.UpdateModelConnection(ws.ID, wtView.ID, PatchModelConnInput{
+		StructuredOutputMode: strPtr("ALWAYS"),
+	}); err == nil {
+		t.Fatal("uppercase structuredOutputMode on patch should fail")
+	}
+
+	var mu sync.Mutex
+	var postModes []string
+	var patchModes []string
+	var existing []map[string]interface{}
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/models":
+			_, _ = w.Write([]byte(`{"default_model":"system","models":[` + joinJSONMaps(existing) + `]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/models":
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if v, ok := body["structuredOutputMode"].(string); ok {
+				postModes = append(postModes, v)
+			}
+			body["id"] = "remote-so-1"
+			existing = append(existing, body)
+			b, _ := json.Marshal(body)
+			_, _ = w.Write(b)
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/models/"):
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if v, ok := body["structuredOutputMode"].(string); ok {
+				patchModes = append(patchModes, v)
+			}
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer agent.Close()
+
+	svc := &store.ServiceEntity{
+		K8sName: "oaf-so-deliver", DisplayName: "so-deliver",
+		WorkspaceID: ws.ID, Status: store.StatusRunning, ClusterURL: agent.URL,
+	}
+	if err := c.DB.Create(svc).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := c.DeliverConnectionToService(ws.ID, wtView.ID, svc.ID); err != nil {
+		t.Fatalf("initial deliver: %v", err)
+	}
+
+	patched, err := c.UpdateModelConnection(ws.ID, wtView.ID, PatchModelConnInput{
+		StructuredOutputMode: strPtr(store.StructuredOutputOff),
+	})
+	if err != nil {
+		t.Fatalf("patch structuredOutputMode: %v", err)
+	}
+	if patched.StructuredOutputMode != store.StructuredOutputOff {
+		t.Fatalf("patched structuredOutputMode = %q, want %q", patched.StructuredOutputMode, store.StructuredOutputOff)
+	}
+
+	var delivery store.ModelDelivery
+	if err := c.DB.Where("connection_id = ? AND service_id = ?", wtView.ID, svc.ID).First(&delivery).Error; err != nil {
+		t.Fatal(err)
+	}
+	if delivery.Status != "pending" {
+		t.Fatalf("delivery status after structuredOutputMode update = %q, want pending", delivery.Status)
+	}
+
+	if _, err := c.DeliverConnectionToService(ws.ID, wtView.ID, svc.ID); err != nil {
+		t.Fatalf("re-deliver after patch: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(postModes) != 1 || postModes[0] != store.StructuredOutputWithoutTools {
+		t.Fatalf("POST structuredOutputMode = %v, want [%s]", postModes, store.StructuredOutputWithoutTools)
+	}
+	if len(patchModes) != 1 || patchModes[0] != store.StructuredOutputOff {
+		t.Fatalf("PATCH structuredOutputMode = %v, want [%s]", patchModes, store.StructuredOutputOff)
+	}
+}
