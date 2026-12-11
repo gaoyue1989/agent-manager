@@ -18,7 +18,7 @@
 | `m8-workspace-assets.sh` | API Key 签发/作用域/吊销、邀请成员矩阵、模板开关、包技能 warnings/issues（#163/#164） |
 | `m9-skill-center.sh` | Skill 中心：Markdown 创建/校验、版本状态机（draft→published→offline→reline）、zip 上传/下载、市场源/安装、Agent 引用 `source=skill`（同名去重 #173）、draft/停用引用 400、删除保护 409、skill-usages、member 403 |
 | `m10-sandbox.sh` | 沙箱配置：enabled true/false/未声明、资源注入与空/负值归一、`SANDBOX_ENABLED` 不落 env、总览三层来源（env > package > default）、edit-form 回显、keyword/member/404 |
-| `m11-workspace-config.sh` | 工作空间配置 + 跨集群导出：runtime-defaults 读写（40 键 = 32 模板键 + 8 导出键，三态语义）、templates 分组/registry/mcp-connectors 骨架端点、成员/owner 权限矩阵、跨集群导出面（源包视图/冻结标记/预填/导出单/values.yaml 下载/#226 注入断言） |
+| `m11-workspace-config.sh` | 工作空间配置 + 跨集群导出：runtime-defaults 读写（41 键 = 33 模板键 + 8 导出键，三态语义）、templates 分组/registry/mcp-connectors 骨架端点、成员/owner 权限矩阵、跨集群导出面（源包视图/冻结标记/预填/导出单/values.yaml 下载/#226 注入断言） |
 | `m12-sandbox-admin.sh` | 沙箱管理面（sandbox-pool-opensandbox-design §9.4）：settings 沙箱组 3 新键 + `SANDBOX_TIMEOUT_MINUTES` placeholder 30、admin 代理八端点（含同名创建池 409 透传/非法名与容量链 400）、mock 载荷断言（预设 Pod 模板）、console 只读过滤（含 mysql 造数正向断言）、故障注入 501→503/401→502、未配置 503 引导；上游用集群内 mock-sandbox（仅 CI overlay，缺 svc 时 exit 2 SKIP），API 级断言（页面级由黑盒走查承载） |
 | `run-all.sh` | 顺序执行；子脚本 `exit 2` 记为 SKIP，FAIL 汇总后非零退出；CI 分片表在此（`--shard <名>` 跑单分片，`--check-shards` 校验模块与分片表双向一致） |
 

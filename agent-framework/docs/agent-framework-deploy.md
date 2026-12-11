@@ -162,6 +162,7 @@ Tomcat started on port 8100
 | `LLM_CONTEXT_LENGTH` | int | `0` | | 模型上下文窗口大小（tokens，≤0 不传给模型，绑 `agent.llm.context-length`） |
 | `LLM_REASONING_EFFORT` | string | 空 | | 推理强度（如 `minimal`/`medium`/`high`；空 = 不传，2026-09-27 新增，绑 `agent.llm.reasoning-effort`） |
 | `LLM_FREQUENCY_PENALTY` | float | 空 | | 频率惩罚（空 = 不传，2026-09-27 新增，绑 `agent.llm.frequency-penalty`） |
+| `LLM_STRUCTURED_OUTPUT_MODE` | string | `always` | | 原生结构化输出模式：`always`（含工具调用也支持）/ `without_tools`（仅无工具时支持）/ `off`（不支持，合成工具回落），绑 `agent.llm.structured-output-mode`；非法非空值打 `WARN` 日志回落 `always` |
 | `LLM_FALLBACK_MODEL_ID` | string | — | | 部署级备用模型：引用 `model_config` 托管模型 id，主模型重试耗尽（429/5xx/超时/网络，由 `ExecutionConfig` 先耗尽）后自动切换；空 = 不启用 env 备用（DB 侧 `model_config.is_fallback` 仍可生效且优先于本变量）（绑 `agent.llm.fallback-model-id`）。主/备用/默认模型均由 `SessionModelMiddleware` 每次模型调用动态解析包裹（agent 构建期不再调用 SDK 原生 fallbackModel，避免双重包裹；默认模型即 DB `model_config.is_default`，未配置回落系统模型）——DB 侧改动下一次模型调用即生效，本环境变量为启动期注入、改动需重启进程（详见 [model-fallback-design.md](model-fallback-design.md)） |
 
 #### 4.1.2 服务 / Spring

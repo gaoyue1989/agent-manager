@@ -1058,25 +1058,26 @@ curl "http://localhost:8100/models"
 
 ### GET /models/{id}
 
-模型详情（托管模型含 `api_key_masked` 掩码，不返回明文；系统模型 `read_only=true`）。404 `model_not_found`。
+模型详情（托管模型含 `api_key_masked` 掩码与 `structured_output_mode`，不返回明文；系统模型 `read_only=true` 且返回 `structured_output_mode`）。404 `model_not_found`。
 
 ### POST /models
 
-新增托管模型。`name`/`modelId`/`baseUrl` 必填；`apiKey` 留空/null = 复用系统 `LLM_API_KEY`。
+新增托管模型。`name`/`modelId`/`baseUrl` 必填；`apiKey` 留空/null = 复用系统 `LLM_API_KEY`；`structuredOutputMode` 缺省 `always`，写入严格校验 `always | without_tools | off`（非法 400 `invalid_config`）。
 
 ```bash
 curl -X POST http://localhost:8100/models -H 'Content-Type: application/json' -d '{
   "name": "DeepSeek-V3", "modelId": "deepseek-v3", "baseUrl": "https://api.example.com/v1",
-  "apiKey": "<占位符>", "temperature": 0.3, "maxTokens": 16384, "enabled": true
+  "apiKey": "<占位符>", "temperature": 0.3, "maxTokens": 16384,
+  "structuredOutputMode": "always", "enabled": true
 }'
 ```
 
-**响应:** 托管模型详情（含 `id`，掩码 key）。错误：`400 invalid_config` / `400 duplicate_name`。
+**响应:** 托管模型详情（含 `id`，掩码 key，`structured_output_mode`）。错误：`400 invalid_config` / `400 duplicate_name`。
 
 ### PATCH /models/{id}
 
 局部更新：字段缺省=不变；`apiKey=""`=清空回落系统密钥；`reasoningEffort=""`=清除不下发；
-`frequencyPenalty` 范围 [-2, 2]；系统模型 → `400 system_model_readonly`。
+`frequencyPenalty` 范围 [-2, 2]；`structuredOutputMode` 仅接受 `always | without_tools | off`（空串或非法值 400 `invalid_config`）；系统模型 → `400 system_model_readonly`。
 
 ### DELETE /models/{id}
 
@@ -1226,7 +1227,7 @@ Turn 租约（同一 session 执行段串行化）。Token + 短 TTL + 续租，
 ### model_config
 
 托管模型配置（会话可切换模型的配置来源，见 [session-model-switch-design.md](session-model-switch-design.md)）。
-Flyway V3 建表、V4 补采样参数列；`api_key` 为**明文列**（内网库，读接口一律掩码返回）。
+Flyway V3 建表、V4 补采样参数列、V28 补 `structured_output_mode` 列；`api_key` 为**明文列**（内网库，读接口一律掩码返回）。
 
 | 列 | 类型 | 说明 |
 |----|------|------|
@@ -1241,6 +1242,7 @@ Flyway V3 建表、V4 补采样参数列；`api_key` 为**明文列**（内网�
 | `reasoning_effort` | VARCHAR(16) NULL | 推理强度（V4；NULL=不下发，空串清除） |
 | `frequency_penalty` | DOUBLE NULL | 频率惩罚 [-2, 2]（V4；NULL=不下发） |
 | `context_length` | INT | >0 才传给模型 |
+| `structured_output_mode` | VARCHAR(32) | 原生结构化输出模式（V28，默认 `'always'`；值域 `always` / `without_tools` / `off`） |
 | `enabled` | TINYINT(1) | 会话可选开关 |
 | `created_at` / `updated_at` | DATETIME(3) | — |
 

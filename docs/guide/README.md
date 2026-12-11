@@ -12,6 +12,7 @@
 | 02 | [Agent 各个功能详细介绍与配置手册](02-agent-features-and-config.md) | OAF 包与热加载、多模型与备用切换、工具/MCP/三态权限(HITL)/结果直返、Skill 体系、记忆与压缩、会话上下文与预置问答、OpenSandbox 沙箱、浏览器人工接管、文件交付、多 Agent 协同与协议面、阶段进度与追踪 | 业务使用方、架构师、对接开发 |
 | 03 | [Agent 调试、验证与排错指南](03-agent-debugging.md) | 控制台调试 Tab 与运行时独立 Debug Console（11 大模块）、独立运营监控页 `/monitor/`、AG-UI 调试页 `/debug-agui/`、全链路调试实战、cURL 冒烟脚本、高频故障排错清单 | 业务使用方、测试、开发与运维 |
 | 04 | [前端从 0 对接指南（Durable SSE & AG-UI）](04-frontend-integration.md) | Endpoint 与网关鉴权（API Key / JWT）、Durable SSE 核心对话/渲染/HITL/断连续传/单轮停止/文件上传下载、进阶扩展（会话上下文/预置问答/MCP Apps/浏览器接管）、AG-UI 协议对接、上线检查清单 | 前端开发、客户端/集成开发 |
+| 专题 | [模型结构化输出模式使用指南](model-structured-output-guide-261211.md) | `always` / `without_tools` / `off` 三态语义、控制台/Debug 页/REST API/环境变量四种配置方式、下发与生效优先级、升级兼容与排障清单 | 业务使用方、研发与运维 |
 
 ---
 

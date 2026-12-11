@@ -375,6 +375,7 @@ Store/Bridge 层把 DB/Redis 异常吞成默认值（catch → `false`/`null`）
 | `LLM_REASONING_EFFORT` | — | | 推理强度（如 low/medium/high）；空 = 不下发，值集因端点而异 |
 | `LLM_FREQUENCY_PENALTY` | — | | 频率惩罚 [-2.0, 2.0]；空 = 不下发 |
 | `LLM_CONTEXT_LENGTH` | `0` | | 模型上下文窗口大小（tokens，≤0 视为未配置，不传给模型） |
+| `LLM_STRUCTURED_OUTPUT_MODE` | `always` | | 原生结构化输出模式（`always` \| `without_tools` \| `off`），经 `StructuredOutputMode` 映射至 `OpenAIChatModel.Builder` 的 `nativeStructuredOutput` / `nativeStructuredOutputWithTools`；非法非空值打 `WARN` 日志回落 `always` |
 | `LLM_FALLBACK_MODEL_ID` | — | | 部署级备用模型：引用 `model_config` 托管模型 id，主模型重试耗尽（429/5xx/超时/网络）后首个信号失败即切换；空 = 不启用。**DB `is_fallback`（`PUT /models/{id}/fallback`）优先**，未配置时使用本项；两者均由 `SessionModelMiddleware` 每次调用动态解析（无需 reload；仅托管模型，不支持 system） |
 | `AGENT_CONFIG_DIR` | `/config` | | Agent 配置目录 |
 | `SERVER_HOST` | `0.0.0.0` | | 监听地址 |
@@ -591,8 +592,8 @@ Store/Bridge 层把 DB/Redis 异常吞成默认值（catch → `false`/`null`）
 | POST | `/threads/chat` | 无状态单次流 SSE 对话（唯一对话入口，{message?, userId?, sessionId?, fileIds?, model?, skills?, tools?, presetTurn?, systemPrompt?}；不传 sessionId 自动生成 UUID 并首发 `session_created`；Turn 租约排队 waiting 帧；model 传值即绑定本会话并本 turn 生效；skills=本轮技能白名单（缺省=全部、`[]`=无技能、未知名忽略，仅本轮生效，per-call SkillFilter overlay；HITL 挂起时暂存 `confirm_context.skills_json`、confirm 恢复轮继承（issue #264）；A2A `message.metadata.skills` 同口径，旧客户端 `"a,b"` 逗号串归一为 List（issue #266））；tools=本轮工具白名单（session-tool-list-design §2：作用域限 MCP+自定义、内置恒可见，缺省=全部、`[]`=仅内置、未知名忽略、内置名 WARN 不生效，仅本轮生效不落库，ToolFilterMiddleware onReasoning 收敛 + onActing 兜底 DENY；裸名/全名 `mcp__{server}__{tool}` 皆可，可传清单见 `GET /tools` 的 `sessionTools`；A2A `message.metadata.tools` 同口径）；presetTurn={question, answer} 预置一问一答轮次（不触达真实模型，与 message/fileIds 互斥，见 3.7）；systemPrompt=本轮动态系统提示词（≤65536，`AGENT_TURN_SYSTEM_PROMPT_ENABLED=false` 时忽略并 WARN；挂起时快照进 confirm_context.system_prompt，Flyway V25）） |
 | GET | `/models` | 会话可选模型列表（系统模型 + 托管模型；?all=true 含禁用以供管理页恢复；`default_model`=默认对话模型 id，`fallback_model`/`fallback_source`=有效备用模型与来源 db/env/none） |
 | GET | `/models/{id}` | 模型详情（托管模型 key 掩码；系统模型只读视图） |
-| POST | `/models` | 新增托管模型（name/modelId/baseUrl 必填；采样参数可空：`reasoningEffort` 格式 `^[a-z0-9_]{1,16}$`、`frequencyPenalty` ∈[-2,2]、`provider` ∈方言枚举；重复 name 400） |
-| PATCH | `/models/{id}` | 更新托管模型（字段缺省=不变；`apiKey=""`=清空回落系统密钥；`reasoningEffort=""`=清除不下发） |
+| POST | `/models` | 新增托管模型（name/modelId/baseUrl 必填；采样参数可空：`reasoningEffort` 格式 `^[a-z0-9_]{1,16}$`、`frequencyPenalty` ∈[-2,2]、`provider` ∈方言枚举、`structuredOutputMode` ∈`always\|without_tools\|off` 缺省 `always`；重复 name 400） |
+| PATCH | `/models/{id}` | 更新托管模型（字段缺省=不变；`apiKey=""`=清空回落系统密钥；`reasoningEffort=""`=清除不下发；`structuredOutputMode` 写入严格校验三态枚举） |
 | DELETE | `/models/{id}` | 删除托管模型（引用会话自动回落默认模型） |
 | PUT | `/models/{id}/default` | 设置全局默认对话模型（id=system 回落系统模型；禁用模型 400 `model_disabled`；未绑定模型的会话实时生效） |
 | PUT | `/models/{id}/fallback` | 设置备用模型（id=system 清除 DB 覆盖回落 `LLM_FALLBACK_MODEL_ID`；禁用模型 400；下一次模型调用生效） |

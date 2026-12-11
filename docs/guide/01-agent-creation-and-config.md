@@ -32,7 +32,8 @@
    - **连接名称**：便于识别的名称（如 `deepseek-v3-prod`）。
    - **Base URL** 与 **Model ID**：上游 LLM 服务地址与模型标识。
    - **API Key**：敏感字段，落库与下发均自动路由至 K8s Secret，页面仅掩码回显（编辑时留空保持不变，填单个空格可清除）。
-   - **采样参数（可选）**：`temperature`、`maxTokens`。（注：`provider` 方言、`timeoutSeconds`、`contextLength`、`enableThinking`、`reasoningEffort`、`frequencyPenalty` 为运行时 `/models` 托管模型或平台默认环境变量的高级参数，不在控制台连接抽屉中直接展示。）
+   - **采样参数（可选）**：`temperature`、`maxTokens`（编辑态须为大于 0 的整数）。（注：`provider` 方言、`timeoutSeconds`、`contextLength`、`enableThinking`、`reasoningEffort`、`frequencyPenalty` 为运行时 `/models` 托管模型或平台默认环境变量的高级参数，不在控制台连接抽屉中直接展示。）
+   - **结构化输出（`structuredOutputMode`）**：三态下拉——`含工具调用也支持`（`always`，默认）、`仅无工具时支持`（`without_tools`）、`不支持（合成工具回落）`（`off`）；默认模型连接创建/更新 Agent 时自动注入 `LLM_STRUCTURED_OUTPUT_MODE`，修改后重置下发状态并可在「Agent 使用情况」重新下发，详见 [模型结构化输出模式使用指南](model-structured-output-guide-261211.md)。
 2. 保存后可点击连通性测试，确认返回正常延迟与回复。
 3. 支持在「Agent 使用情况」视图中一键将空间内新增的模型连接下发至已有 Agent 运行时，供会话级动态切换。
 
