@@ -132,7 +132,7 @@ Accept: text/event-stream
 | `tools` | Array\<String\> | ❌ | 本轮可用工具白名单（缺省 = 全部；`[]` = 仅内置；仅本轮生效、不落库；作用域限 MCP+自定义工具，内置工具恒可见；名单可用裸名或 `mcp__{server}__{tool}`，可传清单见 GET /tools 的 sessionTools） |
 | `presetTurn` | Object（{question, answer}） | ❌ | 预置一问一答轮：question/answer 原样写入会话历史、不触达真实模型；与 message/fileIds/outputSchema 互斥（冲突报 `preset_turn_conflict`；question/answer 缺失报 `preset_turn_invalid`） |
 | `systemPrompt` | String | ❌ | 本轮 system prompt 覆盖（仅 `AGENT_TURN_SYSTEM_PROMPT_ENABLED=true` 时生效，关闭时忽略；超长报 `system_prompt_too_long`） |
-| `outputSchema` | Object | ❌ | 本轮结构化输出 JSON Schema（非空 JSON 对象，≤ 32KB；非法报 `invalid_output_schema`，超限报 `output_schema_too_large`，与 `presetTurn` 冲突报 `preset_turn_conflict`）；支持 `model`/`skills`/`tools`/`systemPrompt`/`fileIds`，不支持 HITL 确认挂起/恢复 |
+| `outputSchema` | Object | ❌ | 本轮结构化输出 JSON Schema（非空 JSON 对象，≤ 32KB；非法报 `invalid_output_schema`，超限报 `output_schema_too_large`，与 `presetTurn` 冲突报 `preset_turn_conflict`）；支持 `model`/`skills`/`tools`/`systemPrompt`/`fileIds`，命中 ASK 工具时正常下发 `permission_ask` 供确认恢复（恢复轮不再施加 `outputSchema`） |
 
 **新会话 SSE 响应示例（2026-11-11 起每帧带 `session_id`；末帧 AGENT_END 带 turn 级汇总）：**
 

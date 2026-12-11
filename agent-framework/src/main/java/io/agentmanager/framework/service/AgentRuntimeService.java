@@ -864,7 +864,7 @@ public class AgentRuntimeService {
      * SDK 网关 turn 闸门（LocalSessionTurnGate 每key一把）随之按会话互斥。
      * peerId 须与 ChatStreamController 传入 ChatUiRequest.withPeer 的值一致（PathSafe 后）。
      */
-    String channelGatewaySessionId(String peerId) {
+    public String channelGatewaySessionId(String peerId) {
         return SessionKeyNamespace.channelGatewaySessionId(peerId);
     }
 

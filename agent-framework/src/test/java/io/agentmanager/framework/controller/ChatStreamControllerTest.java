@@ -2435,4 +2435,44 @@ class ChatStreamControllerTest {
         assertTrue(frames.stream().anyMatch(f -> f != null && f.contains("\"type\":\"AGENT_END\"")));
         verify(chatChannel, never()).dispatchStream(any(InboundMessage.class));
     }
+
+    @Test
+    void outputSchemaTurnEmitsPermissionAskAndStoresConfirmContextWhenToolAsks() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var schema = mapper.readTree("{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}}}");
+        var sessionId = "test-so-ask";
+        when(turnLeaseStore.tryAcquire(sessionId)).thenReturn("tok-so-ask");
+        when(runtimeService.channelGatewaySessionId(sessionId)).thenReturn("gw-aabbccddeeff");
+        var harnessAgent = mock(io.agentscope.harness.agent.HarnessAgent.class);
+        when(runtimeService.getAgent(sessionId)).thenReturn(harnessAgent);
+
+        var reasoningMsg = io.agentscope.core.message.Msg.builder()
+            .role(io.agentscope.core.message.MsgRole.ASSISTANT)
+            .content(List.of(new io.agentscope.core.message.ToolUseBlock("tc-ask-1", "dangerous_op", Map.of("x", 1))))
+            .build();
+        var askResultMsg = io.agentscope.core.message.Msg.builder()
+            .role(io.agentscope.core.message.MsgRole.ASSISTANT)
+            .generateReason(io.agentscope.core.message.GenerateReason.PERMISSION_ASKING)
+            .build();
+        when(harnessAgent.stream(anyList(), any(io.agentscope.core.agent.StreamOptions.class),
+            eq(schema), any(io.agentscope.core.agent.RuntimeContext.class)))
+            .thenReturn(Flux.just(
+                new io.agentscope.core.agent.Event(io.agentscope.core.agent.EventType.REASONING, reasoningMsg, true),
+                new io.agentscope.core.agent.Event(io.agentscope.core.agent.EventType.AGENT_RESULT, askResultMsg, true)));
+
+        var frames = controller.chat(
+            new ChatStreamController.ChatRequest("执行高危操作", "alice", sessionId, null, null, null, null,
+                null, null, schema),
+            null, null, null)
+            .map(org.springframework.http.codec.ServerSentEvent::data)
+            .collectList()
+            .block();
+
+        assertTrue(frames != null && frames.stream().anyMatch(f -> f != null
+            && f.contains("\"type\":\"permission_ask\"") && f.contains("dangerous_op")));
+        assertTrue(frames.stream().noneMatch(f -> f != null && f.contains("\"type\":\"structured_output\"")));
+        assertTrue(frames.stream().anyMatch(f -> f != null && f.contains("\"type\":\"AGENT_END\"")));
+        verify(runtimeService).storeConfirmContext(eq(sessionId),
+            any(io.agentscope.core.event.RequireUserConfirmEvent.class), isNull());
+    }
 }

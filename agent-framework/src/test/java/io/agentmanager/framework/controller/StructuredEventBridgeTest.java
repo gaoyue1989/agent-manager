@@ -16,9 +16,11 @@ import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.Event;
 import io.agentscope.core.agent.EventType;
 import io.agentscope.core.event.AgentEventType;
+import io.agentscope.core.event.RequireUserConfirmEvent;
 import io.agentscope.core.event.TextBlockDeltaEvent;
 import io.agentscope.core.event.ToolCallStartEvent;
 import io.agentscope.core.event.ToolResultEndEvent;
+import io.agentscope.core.message.GenerateReason;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.TextBlock;
@@ -98,5 +100,43 @@ class StructuredEventBridgeTest {
             .toList();
         assertEquals(1, texts.size());
         assertTrue(texts.get(0).contains("\"city\":\"上海\""));
+    }
+
+    @Test
+    void adaptEmitsRequireUserConfirmOnPermissionAskingWithPendingTools() {
+        var reasoningMsg = Msg.builder()
+            .role(MsgRole.ASSISTANT)
+            .content(List.of(
+                new ToolUseBlock("tc-ok", "read_info", Map.of("id", "1")),
+                new ToolUseBlock("tc-ask", "delete_record", Map.of("id", "2"))))
+            .build();
+        var doneToolResult = Msg.builder()
+            .role(MsgRole.TOOL)
+            .content(List.of(
+                new ToolResultBlock("tc-ok", "read_info", List.of(TextBlock.builder().text("ok").build()),
+                    null, ToolResultState.SUCCESS)))
+            .build();
+        var askResult = Msg.builder()
+            .role(MsgRole.ASSISTANT)
+            .generateReason(GenerateReason.PERMISSION_ASKING)
+            .build();
+
+        var events = StructuredEventBridge.adapt(Flux.just(
+            new Event(EventType.REASONING, reasoningMsg, true),
+            new Event(EventType.TOOL_RESULT, doneToolResult, true),
+            new Event(EventType.AGENT_RESULT, askResult, true)
+        ), "sid-ask", "rid-ask").collectList().block();
+
+        assertNotNull(events);
+        var confirmEvents = events.stream()
+            .filter(e -> e instanceof RequireUserConfirmEvent)
+            .map(e -> (RequireUserConfirmEvent) e)
+            .toList();
+        assertEquals(1, confirmEvents.size());
+        assertEquals(1, confirmEvents.get(0).getToolCalls().size());
+        assertEquals("delete_record", confirmEvents.get(0).getToolCalls().get(0).getName());
+        assertEquals("tc-ask", confirmEvents.get(0).getToolCalls().get(0).getId());
+        assertTrue(events.stream().noneMatch(e -> e instanceof TextBlockDeltaEvent));
+        assertEquals(AgentEventType.AGENT_END, events.get(events.size() - 1).getType());
     }
 }

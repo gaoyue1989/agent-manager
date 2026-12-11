@@ -847,24 +847,16 @@ public class ChatStreamController {
                     if (agent == null) {
                         throw new IllegalStateException("no active agent");
                     }
-                    String sessionKey = finalSessionId;
-                    try {
-                        var route = currentChatChannel.previewRoute(inbound);
-                        if (route != null && route.context() != null
-                                && route.context().canonicalKey() != null
-                                && !route.context().canonicalKey().isBlank()) {
-                            sessionKey = route.context().canonicalKey();
-                        }
-                    } catch (Exception e) {
-                        log.warn("[chat] previewRoute failed for outputSchema turn, falling back to raw sessionId (sid={}): {}",
-                            finalSessionId, e.getMessage());
+                    String gwSessionId = runtimeService.channelGatewaySessionId(finalSessionId);
+                    if (gwSessionId == null || gwSessionId.isBlank()) {
+                        gwSessionId = finalSessionId;
                     }
                     var structuredCtx = RuntimeContext.builder(runtimeContext)
-                        .sessionId(sessionKey)
-                        .userId(finalUserId)
+                        .sessionId(gwSessionId)
+                        .userId(finalSessionId)
                         .build();
                     eventFlux = StructuredEventBridge.adapt(
-                        agent.stream(messages, StructuredEventBridge.streamOptions(), outputSchema, structuredCtx),
+                        StructuredEventBridge.streamStructured(agent, messages, outputSchema, structuredCtx),
                         finalSessionId, replyId);
                 } else {
                     eventFlux = currentChatChannel.dispatchStream(inbound);

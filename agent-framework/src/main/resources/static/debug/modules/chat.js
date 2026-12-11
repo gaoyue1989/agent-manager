@@ -859,6 +859,10 @@ function handleEvent(data) {
       renderer.renderFileReadyCard(r, data);
       break;
     }
+    case 'structured_output': {
+      renderer.renderStructuredOutputCard(r, data);
+      break;
+    }
     case 'cancelled': {
       if (stoppingBuffer.length > 0) flushStoppingBuffer();
       stopConfirmPending = false;
