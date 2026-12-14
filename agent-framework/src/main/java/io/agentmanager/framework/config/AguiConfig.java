@@ -12,7 +12,7 @@ import io.agentmanager.framework.controller.AguiEventCodec;
  * pa 编码引擎与配置绑定；关闭时零装配（端点 404、无 codec bean、无存储行为变化）。
  */
 @Configuration(proxyBeanMethods = false)
-@ConditionalOnProperty(name = "agent.agui.enabled", havingValue = "true")
+@ConditionalOnProperty(name = "agent.agui.enabled", havingValue = "true", matchIfMissing = true)
 @EnableConfigurationProperties(AguiProperties.class)
 public class AguiConfig {
 

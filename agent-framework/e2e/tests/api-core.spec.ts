@@ -911,14 +911,12 @@ test('SKL-L1 会话级技能白名单收敛进 <available_skills>，下一轮恢
   expect(skillBlockOf(sys3), '缺省恢复轮未恢复 demo-skill（收敛跨轮泄漏）').toContain('demo-skill');
 });
 
-// SKL-L2（负例·无 LLM，MOD 组风格）：/agui 默认关闭（AGENT_AGUI_ENABLED 缺省 false，
-// core 组实例不注入该 flag）——装配态守卫在 AguiConfigTest（ApplicationContextRunner），
-// 此处钉黑盒面：未开启实例的 /agui/runs 不得被服务（404/500，与 T8 未启用协议 /tasks
-// 同款宽容词表——关闭态路径未映射，GlobalExceptionHandler catch-all 吞 NoResourceFound
-// 呈 500；装配守卫回归时控制器复活，这里拿到 2xx/SSE 即红），挡「新增无守卫 agui 端点」类回归。
-test('SKL-L2 /agui 未开启实例不被服务（缺省关闭装配）', async ({ request }) => {
+test('SKL-L2 /agui 默认开启装配并受理请求', async ({ request }) => {
   const res = await request.post('/agui/runs', { data: { threadId: 't', messages: [] } });
-  expect([404, 500]).toContain(res.status());
+  expect(res.status()).toBe(200);
+  const body = await res.text();
+  expect(body).toContain('RUN_ERROR');
+  expect(body).toContain('invalid_input_error');
 });
 
 // ---------- TL-L 组：会话级工具白名单运行面（session-tool-list-design，ToolFilterMiddleware） ----------

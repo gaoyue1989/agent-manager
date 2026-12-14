@@ -67,7 +67,7 @@ import reactor.core.publisher.FluxSink;
 
 @RestController
 @RequestMapping("/agui")
-@ConditionalOnProperty(name = "agent.agui.enabled", havingValue = "true")
+@ConditionalOnProperty(name = "agent.agui.enabled", havingValue = "true", matchIfMissing = true)
 public class AguiRunController {
 
     private static final Logger log = LoggerFactory.getLogger(AguiRunController.class);
