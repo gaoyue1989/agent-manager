@@ -18,8 +18,9 @@ import java.util.Map;
  */
 public record UserHeaderRule(Map<String, String> headers,
                              Map<String, String> arguments,
-                             boolean denyOnMissing) {
+                             boolean denyOnMissing,
+                             boolean redactTraceArguments) {
 
     /** 空规则：常驻装饰（_meta 剥离）但无注入映射——resolve 恒空，纯 passthrough */
-    public static final UserHeaderRule EMPTY = new UserHeaderRule(Map.of(), Map.of(), true);
+    public static final UserHeaderRule EMPTY = new UserHeaderRule(Map.of(), Map.of(), true, false);
 }

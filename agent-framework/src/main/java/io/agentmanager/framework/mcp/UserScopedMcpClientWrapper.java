@@ -85,7 +85,9 @@ import reactor.core.publisher.Mono;
         }
         var injected = injectArguments(toolName, arguments, meta);
         var outboundArguments = injected.outbound();
-        var tracedArguments = redactForTracing(outboundArguments, injected.injectedKeys());
+        var tracedArguments = rule.redactTraceArguments()
+            ? redactForTracing(outboundArguments, injected.injectedKeys())
+            : outboundArguments;
         var outboundMeta = stripForwardKeys(meta);
         // MCP 出站调用追踪（chat-trace-observability-design §1）：本方法已是最内层装饰器、
         // 唯一同时知道 server 名/最终出站参数/注入头清单的地方，span 在此创建（execute_tool

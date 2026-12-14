@@ -403,6 +403,7 @@ userHeaders:
   arguments:
     taskId: reqHeader:taskid
   on-missing: deny
+  redact-trace-arguments: false
 ```
 
 **direct_return（结果直返，与 `permissions` 正交）**：`tools` 列出远端工具裸名。命中的工具执行
@@ -433,7 +434,8 @@ userHeaders:
   同名 header 原值透传——**headers/arguments 单通道，不进 `_meta`**；平台 denylist
   （`cookie`/hop-by-hop/`x-forwarded-*`/`sec-*` 等）声明即剔除；未声明不捕获。
   `on-missing: deny`（缺省，缺值拒绝调用，fail-closed，仅作用于 headers 通道）|
-  `passthrough`（缺值跳过该头）。凭据类值（如 `Authorization`）只可走 headers 通道——
+  `passthrough`（缺值跳过该头）；`redact-trace-arguments: false`（缺省 `false`，
+  设为 `true` 时在 `mcp.call_tool` trace span 的 `mcp.call.arguments` 中将注入参数值脱敏为 `[REDACTED]`）。凭据类值（如 `Authorization`）只可走 headers 通道——
   arguments 注入值可能经下游结果/错误回显进模型上下文与 checkpoint。
   详见 agent-framework/docs/mcp-user-scoped-headers-plan.md、mcp-chat-header-forward-design.md
   与 mcp-header-arguments-injection-design.md。

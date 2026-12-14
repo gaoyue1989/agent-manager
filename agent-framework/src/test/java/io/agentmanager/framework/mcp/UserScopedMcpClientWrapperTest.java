@@ -74,7 +74,7 @@ class UserScopedMcpClientWrapperTest {
     }
 
     private static UserScopedMcpClientWrapper wrapper(McpClientWrapper delegate, Map<String, String> headers, boolean deny) {
-        return new UserScopedMcpClientWrapper(delegate, new UserHeaderRule(headers, Map.of(), deny));
+        return new UserScopedMcpClientWrapper(delegate, new UserHeaderRule(headers, Map.of(), deny, false));
     }
 
     @Test
@@ -294,7 +294,7 @@ class UserScopedMcpClientWrapperTest {
     /** 仅声明 arguments 映射的 wrapper（参数通道无 fail-closed，deny/passthrough 无关） */
     private static UserScopedMcpClientWrapper argWrapper(McpClientWrapper delegate,
                                                          Map<String, String> arguments) {
-        return new UserScopedMcpClientWrapper(delegate, new UserHeaderRule(Map.of(), arguments, false));
+        return new UserScopedMcpClientWrapper(delegate, new UserHeaderRule(Map.of(), arguments, false, false));
     }
 
     @Test
@@ -435,7 +435,7 @@ class UserScopedMcpClientWrapperTest {
         // headers + arguments 双通道同调用并发：HTTP header 与工具入参各自生效，_meta 恒剥离
         var delegate = new RecordingClient();
         var scoped = new UserScopedMcpClientWrapper(delegate, new UserHeaderRule(
-            Map.of("X-Task-Id", "reqHeader:taskid"), Map.of("taskId", "reqHeader:taskid"), true));
+            Map.of("X-Task-Id", "reqHeader:taskid"), Map.of("taskId", "reqHeader:taskid"), true, false));
         var meta = Map.<String, Object>of("userId", "alice", "reqHeader:taskid", "1001-1757858");
 
         StepVerifier.create(scoped.callTool("echo", Map.of(), meta))
