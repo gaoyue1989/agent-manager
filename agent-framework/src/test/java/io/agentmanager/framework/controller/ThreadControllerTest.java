@@ -115,13 +115,13 @@ class ThreadControllerTest {
         // 并回显会话模型列 su.model（会话模型切换，见 docs/session-model-switch-design.md）
         // 排序/展示时间以 session_user.updated_at（每轮 chat 刷新）为准，续聊会话靠前；
         // A2A 槽位 "{tenant}__{sid}" 无冒号、JOIN 不命中时也不退化成创建时间
-        verify(conn).prepareStatement("SELECT su.session_id, su.remark, su.model, "
+        verify(conn).prepareStatement("SELECT su.session_id, su.remark, su.model, su.protocol, "
             + "GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) AS updated_at "
             + "FROM session_user su LEFT JOIN agent_state a "
             + "ON SUBSTRING_INDEX(a.session_id, ':', 1) = su.session_id "
             + "OR SUBSTRING_INDEX(a.session_id, ':', -1) = su.session_id "
             + "WHERE su.user_id = ? "
-            + "GROUP BY su.session_id, su.remark, su.model, su.updated_at, su.created_at "
+            + "GROUP BY su.session_id, su.remark, su.model, su.protocol, su.updated_at, su.created_at "
             + "ORDER BY GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) DESC");
         verify(ps).setString(1, "alice");
 

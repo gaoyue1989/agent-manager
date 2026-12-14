@@ -219,6 +219,14 @@ public class AguiRunController {
                 "thread_not_found: session '" + threadId + "' not found"));
         }
 
+        if (!isNewSession && SessionUserStore.PROTOCOL_NATIVE.equals(
+                sessionUserStore.findProtocolBySession(threadId))) {
+            log.info("[agui] reject native session on agui endpoint: threadId={}", threadId);
+            return Flux.just(runErrorSSE(threadId, runId,
+                "protocol_mismatch: session '" + threadId + "' is bound to protocol 'native'",
+                "PROTOCOL_MISMATCH"));
+        }
+
         var forwardHeaders = io.agentmanager.framework.mcp.ChatRequestHeaders.capture(
             requestHeaders, mcpToolRegistrar != null ? mcpToolRegistrar.getForwardHeaderNames() : null);
 
@@ -247,7 +255,7 @@ public class AguiRunController {
             }
         }
 
-        sessionUserStore.upsert(threadId, userId);
+        sessionUserStore.upsert(threadId, userId, SessionUserStore.PROTOCOL_AGUI);
 
         if (sandboxLifecycle != null) {
             var quotaReject = sandboxLifecycle.precheck(userId, threadId);
@@ -455,7 +463,9 @@ public class AguiRunController {
                     mcpToolRegistrar::displayNameFor,
                     delta -> {
                         String pa = codec.encode(delta, codecCtx);
-                        eventBus.emitAgui(threadId, delta, runId, payloadForEvent(delta), pa);
+                        if (pa != null && !pa.isEmpty()) {
+                            eventBus.emitRaw(threadId, runId, delta.getType().name(), pa);
+                        }
                     })
                 : null;
             var renderer = new AguiTailRenderer(threadId, runId);
@@ -668,7 +678,9 @@ public class AguiRunController {
                     mcpToolRegistrar::displayNameFor,
                     delta -> {
                         String pa = codec.encode(delta, codecCtx);
-                        eventBus.emitAgui(threadId, delta, runId, payloadForEvent(delta), pa);
+                        if (pa != null && !pa.isEmpty()) {
+                            eventBus.emitRaw(threadId, runId, delta.getType().name(), pa);
+                        }
                     })
                 : null;
             var renderer = new AguiTailRenderer(threadId, runId);
@@ -780,7 +792,7 @@ public class AguiRunController {
         return results;
     }
 
-    @GetMapping(value = "/threads/{threadId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @GetMapping("/threads/{threadId}/events")
     public Flux<ServerSentEvent<String>> events(
             @PathVariable String threadId,
             @RequestParam(value = "afterSeq", defaultValue = "0") int afterSeq,
@@ -791,6 +803,9 @@ public class AguiRunController {
                 sessionUserStore, sid, headerUserId)) {
             throw new org.springframework.web.server.ResponseStatusException(
                 org.springframework.http.HttpStatus.NOT_FOUND, "Session '" + sid + "' not found");
+        }
+        if (SessionUserStore.PROTOCOL_NATIVE.equals(sessionUserStore.findProtocolBySession(sid))) {
+            throw new ProtocolMismatchException(sid, SessionUserStore.PROTOCOL_NATIVE);
         }
         var rid = runId == null || runId.isBlank() ? null : PathSafe.sanitize(runId);
         var renderer = new AguiTailRenderer(sid, rid == null ? "" : rid);
@@ -905,25 +920,28 @@ public class AguiRunController {
             if (stopRequested) {
                 String paCancel = codec.encodeCustom(sessionId, replyId, "platform.control",
                     Map.of("kind", "cancelled", "reason", "user_stopped"));
-                eventBus.emitSyntheticAgui(sessionId, replyId, "cancelled",
-                    "{\"type\":\"cancelled\",\"reason\":\"user_stopped\"}", paCancel);
+                eventBus.emitRaw(sessionId, replyId, "cancelled", paCancel != null ? paCancel : "[]");
             } else if (sandboxOutputAutoPresenter != null
                     && runtimeService.findPendingConfirm(sessionId) == null) {
                 emitAutoPresentedSandboxOutputs(sessionId, replyId, userId, forwardedPrefix, emittedFileIds);
             }
         }
 
-        var payloadOverride = payloadForEvent(event);
         String pa;
         if (AgentEventSseSerializer.isRemoteForwarded(event)) {
-            String rawNative = payloadOverride != null ? payloadOverride : AgentEventSseSerializer.payload(event);
+            String rawNative = AgentEventSseSerializer.payload(event);
             Object parsedNative = parseJsonOrString(rawNative);
             pa = codec.encodeCustom(sessionId, replyId, "remote_agent_event",
                 Map.of("source", event.getSource(), "event", parsedNative));
         } else {
             pa = codec.encode(event, codecCtx);
         }
-        eventBus.emitAgui(sessionId, event, replyId, payloadOverride, pa);
+        if (pa != null && !pa.isEmpty()) {
+            eventBus.emitRaw(sessionId, replyId, event.getType().name(), pa);
+        } else if (event.getType() == AgentEventType.AGENT_END
+                && !AgentEventSseSerializer.isRemoteForwarded(event)) {
+            eventBus.emitRaw(sessionId, replyId, event.getType().name(), "[]");
+        }
 
         if (!AgentEventSseSerializer.isRemoteForwarded(event) && event instanceof ToolCallStartEvent tcStart) {
             var meta = mcpToolRegistrar.resolveToolCallMeta(tcStart.getToolCallName());
@@ -984,7 +1002,7 @@ public class AguiRunController {
         var quotaEx = findQuotaExhausted(e);
         if (quotaEx != null) {
             String pa = codec.encodeRunError(sessionId, replyId, quotaEx.sseFrameJson(), "USER_QUOTA_EXHAUSTED");
-            eventBus.emitSyntheticAgui(sessionId, replyId, "error", quotaEx.sseFrameJson(), pa);
+            eventBus.emitRaw(sessionId, replyId, "error", pa != null ? pa : "[]");
             recordTurnError(sessionId, replyId, quotaEx.getMessage());
             return;
         }
@@ -996,14 +1014,13 @@ public class AguiRunController {
             .SandboxFailureClassifier.sseErrorFrame(e);
         if (sandboxFrame != null) {
             String pa = codec.encodeRunError(sessionId, replyId, sandboxFrame, "SANDBOX_CREATE_FAILED");
-            eventBus.emitSyntheticAgui(sessionId, replyId, "error", sandboxFrame, pa);
+            eventBus.emitRaw(sessionId, replyId, "error", pa != null ? pa : "[]");
             recordTurnError(sessionId, replyId, "sandbox_create_failed: " + e.getMessage());
             return;
         }
         var errText = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-        String nativeErr = "{\"type\":\"error\",\"error\":" + AgentEventSseSerializer.jsonEsc(errText) + "}";
         String pa = codec.encodeRunError(sessionId, replyId, errText, "PLATFORM_ERROR");
-        eventBus.emitSyntheticAgui(sessionId, replyId, "error", nativeErr, pa);
+        eventBus.emitRaw(sessionId, replyId, "error", pa != null ? pa : "[]");
         recordTurnError(sessionId, replyId, errText);
     }
 
@@ -1049,16 +1066,6 @@ public class AguiRunController {
         return true;
     }
 
-    private String payloadForEvent(AgentEvent event) {
-        if (event instanceof ToolCallStartEvent tc) {
-            var meta = mcpToolRegistrar.resolveToolCallMeta(tc.getToolCallName());
-            if (meta != null) {
-                return AgentEventSseSerializer.payload(event, null, meta);
-            }
-        }
-        return null;
-    }
-
     private void emitSyntheticAgui(String sessionId, String replyId, String type, String payload) {
         Object value = null;
         try {
@@ -1066,7 +1073,9 @@ public class AguiRunController {
         } catch (Exception ignored) {
         }
         String pa = codec.encodeCustom(sessionId, replyId, type, value);
-        eventBus.emitSyntheticAgui(sessionId, replyId, type, payload, pa);
+        if (pa != null && !pa.isEmpty()) {
+            eventBus.emitRaw(sessionId, replyId, type, pa);
+        }
     }
 
     private io.agentmanager.framework.service.FileDeliveryService fileDelivery() {
@@ -1363,15 +1372,19 @@ public class AguiRunController {
     }
 
     static ServerSentEvent<String> runErrorSSE(String threadId, String runId, String message) {
+        return runErrorSSE(threadId, runId, message, "PLATFORM_ERROR");
+    }
+
+    static ServerSentEvent<String> runErrorSSE(String threadId, String runId, String message, String code) {
         String data;
         try {
             data = ENCODER.encodeToJson(
                 new io.agentscope.core.agui.event.AguiEvent.RunError(threadId, runId,
-                    message, "PLATFORM_ERROR"));
+                    message, code));
         } catch (Exception e) {
             data = "{\"type\":\"RUN_ERROR\",\"threadId\":\"" + threadId
-                + "\",\"runId\":\"" + runId + "\",\"message\":"
-                + AgentEventSseSerializer.jsonEsc(message) + "}";
+                + "\",\"runId\":\"" + runId + "\",\"code\":\"" + code
+                + "\",\"message\":" + AgentEventSseSerializer.jsonEsc(message) + "}";
         }
         return ServerSentEvent.<String>builder().data(data).build();
     }

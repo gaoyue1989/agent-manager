@@ -176,6 +176,10 @@ public class ConfirmController {
                 "error", "thread_not_found",
                 "message", "Session '" + sessionId + "' not found"));
         }
+        if (SessionUserStore.PROTOCOL_AGUI.equals(sessionUserStore.findProtocolBySession(sessionId))) {
+            return ResponseEntity.status(409).body(
+                new ProtocolMismatchException(sessionId, SessionUserStore.PROTOCOL_AGUI).payload409());
+        }
 
         // MCP 请求级透传头（mcp-chat-header-forward-design §6.5）：confirm 是新的在线请求，
         // 重新捕获、不存历史；远程键路由不经本地恢复，捕获值只作用于本地恢复段
@@ -254,7 +258,7 @@ public class ConfirmController {
      *   <li>onCancel 仅取消 SSE 订阅，不 dispose agent 管道</li>
      * </ol>
      */
-    @PostMapping(value = "/confirm-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PostMapping("/confirm-stream")
     public Flux<ServerSentEvent<String>> confirmStream(
             @PathVariable String sessionId,
             @org.springframework.web.bind.annotation.RequestHeader(value = "X-User-Id", required = false) String headerUserId,
@@ -272,6 +276,9 @@ public class ConfirmController {
             throw new org.springframework.web.server.ResponseStatusException(
                 org.springframework.http.HttpStatus.NOT_FOUND,
                 "Session '" + sessionId + "' not found");
+        }
+        if (SessionUserStore.PROTOCOL_AGUI.equals(sessionUserStore.findProtocolBySession(finalSessionId))) {
+            throw new ProtocolMismatchException(finalSessionId, SessionUserStore.PROTOCOL_AGUI);
         }
 
         // MCP 请求级透传头（mcp-chat-header-forward-design §6.5）：confirm 是新的在线请求，

@@ -91,7 +91,7 @@ class AguiRunControllerParityTest {
         lenient().when(turnLeaseStore.renewInterval()).thenReturn(Duration.ofSeconds(20));
         lenient().when(turnLeaseStore.ttl()).thenReturn(Duration.ofSeconds(60));
         when(runtimeService.findPendingConfirm(anyString())).thenReturn(null);
-        when(eventStore.append(anyString(), anyString(), anyString(), anyString(), any())).thenReturn(1);
+        when(eventStore.append(anyString(), anyString(), anyString(), anyString())).thenReturn(1);
         when(eventStore.findMaxSeq(anyString())).thenReturn(0);
         when(eventStore.findLatest(anyString())).thenReturn(null);
         when(eventStore.queryAfter(anyString(), anyString(), anyInt())).thenReturn(Flux.empty());

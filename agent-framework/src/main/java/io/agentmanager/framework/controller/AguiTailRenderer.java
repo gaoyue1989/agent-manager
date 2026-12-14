@@ -57,18 +57,13 @@ public final class AguiTailRenderer implements TailFrameRenderer {
     /** 原渲染入口（接口增传 sessionId 前的签名；AG-UI 语义不消费会话归属） */
     private List<ServerSentEvent<String>> renderEnveloped(SessionEventStore.EnvelopedEvent e) {
         var frames = new ArrayList<ServerSentEvent<String>>();
-        String id = String.valueOf(e.seq());
-        if (e.aguiPayload() != null && !e.aguiPayload().isEmpty()) {
-            for (String json : splitJsonArray(e.aguiPayload())) {
-                frames.add(ServerSentEvent.<String>builder().data(json).id(id).build());
-            }
+        if (e.payload() == null || e.payload().isEmpty()) {
             return frames;
         }
-        // §6.3 native-only 降级：CUSTOM(platform.native_event)
-        frames.add(ServerSentEvent.<String>builder()
-            .data(customJson("platform.native_event", parsePayload(e.payload())))
-            .id(id)
-            .build());
+        String id = String.valueOf(e.seq());
+        for (String json : splitJsonArray(e.payload())) {
+            frames.add(ServerSentEvent.<String>builder().data(json).id(id).build());
+        }
         return frames;
     }
 
@@ -101,18 +96,6 @@ public final class AguiTailRenderer implements TailFrameRenderer {
             // SDK 编码失败（极罕见）：退化为手拼最小 CUSTOM 帧，保证收流语义可达
             return "{\"type\":\"CUSTOM\",\"threadId\":\"" + threadId + "\",\"runId\":\""
                 + runId + "\",\"name\":\"" + name + "\",\"value\":null}";
-        }
-    }
-
-    /** p 原文 → JSON 值（解析失败按字符串承载） */
-    private Object parsePayload(String payload) {
-        if (payload == null) {
-            return null;
-        }
-        try {
-            return MAPPER.readTree(payload);
-        } catch (Exception e) {
-            return payload;
         }
     }
 

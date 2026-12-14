@@ -98,34 +98,11 @@ public class SessionEventBus {
      * payloadOverride 为 null 时按原词表序列化，行为与 3 参版本完全一致。
      */
     public int emit(String sessionId, AgentEvent event, String replyId, String payloadOverride) {
-        return emitCore(sessionId, event, replyId, payloadOverride, null);
-    }
-
-    /**
-     * 双编码发射（agui-native-parity-design §4 D2）：native payload（p）之外同 seq 追加
-     * AG-UI 帧数组（pa）。仅 AG-UI 轮调用——native 轮走 {@link #emit}，pa 恒为 null。
-     *
-     * <p>pa 由调用方（AguiRunController）经 SDK converter registry 预先算好传入：与响应流
-     * 同源同序（实时与回放零漂移），失败降级为 native-only（R8：调用方传 null 即降级）。
-     */
-    public int emitAgui(String sessionId, AgentEvent event, String replyId,
-                        String payloadOverride, String aguiPayload) {
-        return emitCore(sessionId, event, replyId, payloadOverride, aguiPayload);
-    }
-
-    private int emitCore(String sessionId, AgentEvent event, String replyId,
-                         String payloadOverride, String aguiPayload) {
-        // session_id 构建期注入（chat-trace-observability-design §3.2）：事件发源地经
-        // payload(event, sessionId) 构建的帧已携带，此处 has 短路；payloadOverride/旧调用方
-        // 构建的帧由写路径兜底补齐
         String payload = payloadOverride != null ? payloadOverride
             : AgentEventSseSerializer.payload(event, sessionId);
         String type = event.getType().name();
-        // replyId/session_id 注入前移到写路径（A1 + §3.2）：落库 p 字段与广播 data 从此同源
-        // （同一份字符串），读端对存量行兜底注入即可，不再逐帧重序列化。
-        // 非 delta 事件额外注入 turnId（订阅过滤用）；delta 保持零重写。
         payload = AgentEventSseSerializer.withSessionContext(payload, sessionId, replyId, !isDelta(type));
-        int seq = eventStore.append(sessionId, replyId, type, payload, aguiPayload);
+        int seq = eventStore.append(sessionId, replyId, type, payload);
 
         if (log.isDebugEnabled()) {
             log.debug("[EventBus] emit: sid={}, seq={}, type={}, replyId={}", sessionId, seq, type, replyId);
@@ -134,7 +111,7 @@ public class SessionEventBus {
         if (seq >= 1) {
             var sink = sinks.get(sessionId);
             if (sink != null) {
-                var enveloped = new SessionEventStore.EnvelopedEvent(seq, type, payload, replyId, aguiPayload);
+                var enveloped = new SessionEventStore.EnvelopedEvent(seq, type, payload, replyId);
                 var result = sink.tryEmitNext(enveloped);
                 if (result.isFailure()) {
                     log.debug("SessionEventBus: emit to sink failed (sid={}, result={})",
@@ -142,9 +119,6 @@ public class SessionEventBus {
                 }
             }
         } else {
-            // 持久化失败（seq=-1）：不广播。实时渲染一条回放永远补不出来的帧，只会让
-            // 实时与回放两份视图分叉；这里只 debug 记一笔，失败细节已由 RedisEventLog.fail
-            // 按 ERROR/WARN 分级打过，避免 Redis 故障期每事件一条的重复噪音（A3）
             log.debug("[EventBus] emit skipped broadcast (persist failed): sid={}, type={}, replyId={}",
                 sessionId, type, replyId);
         }
@@ -158,10 +132,8 @@ public class SessionEventBus {
      * 同上流程，但不来自 AgentEvent。
      */
     public int emitSynthetic(String sessionId, String replyId, String type, String payload) {
-        // 同 emit：注入前移到写路径，落库与广播共用同一份字符串（A1）；合成帧均为里程碑，
-        // 并在此兜底补 session_id（手拼字符串帧构建期不带，§3.2）
         payload = AgentEventSseSerializer.withSessionContext(payload, sessionId, replyId, true);
-        int seq = eventStore.append(sessionId, replyId, type, payload, null);
+        int seq = eventStore.append(sessionId, replyId, type, payload);
 
         log.debug("[EventBus] emitSynthetic: sid={}, seq={}, type={}, replyId={}", sessionId, seq, type, replyId);
 
@@ -172,7 +144,6 @@ public class SessionEventBus {
                 sink.tryEmitNext(enveloped);
             }
         } else {
-            // 同 emit（A3）：持久化失败不广播，不留一条回放永远补不出来的实时帧
             log.debug("[EventBus] emitSynthetic skipped broadcast (persist failed): sid={}, type={}, replyId={}",
                 sessionId, type, replyId);
         }
@@ -181,26 +152,23 @@ public class SessionEventBus {
         return seq;
     }
 
-    /**
-     * 双编码合成帧（agui-native-parity-design §4 D7）：AG-UI 轮的合成帧
-     * （tool_call_summary / tool_result_preview / file_ready）在 native 词表之外同步携带
-     * AG-UI CUSTOM 帧（pa）。{@code aguiPayload} 为 CUSTOM 事件 JSON 数组（可空 =
-     * native-only 降级）。
-     */
-    public int emitSyntheticAgui(String sessionId, String replyId, String type, String payload,
-                                 String aguiPayload) {
-        payload = AgentEventSseSerializer.withSessionContext(payload, sessionId, replyId, true);
-        int seq = eventStore.append(sessionId, replyId, type, payload, aguiPayload);
+    public int emitRaw(String sessionId, String replyId, String type, String payload) {
+        int seq = eventStore.append(sessionId, replyId, type, payload);
 
-        log.debug("[EventBus] emitSyntheticAgui: sid={}, seq={}, type={}, replyId={}",
-            sessionId, seq, type, replyId);
+        if (log.isDebugEnabled()) {
+            log.debug("[EventBus] emitRaw: sid={}, seq={}, type={}, replyId={}", sessionId, seq, type, replyId);
+        }
 
         if (seq >= 1) {
             var sink = sinks.get(sessionId);
             if (sink != null) {
-                sink.tryEmitNext(new SessionEventStore.EnvelopedEvent(seq, type, payload, replyId, aguiPayload));
+                sink.tryEmitNext(new SessionEventStore.EnvelopedEvent(seq, type, payload, replyId));
             }
+        } else {
+            log.debug("[EventBus] emitRaw skipped broadcast (persist failed): sid={}, type={}, replyId={}",
+                sessionId, type, replyId);
         }
+
         touchActive(sessionId);
         return seq;
     }
