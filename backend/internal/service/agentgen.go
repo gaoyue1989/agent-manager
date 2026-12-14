@@ -732,7 +732,7 @@ func (c *Core) platformDefaultEnv(form *AgentForm) map[string]string {
 			if v == "" {
 				continue
 			}
-			if platformOnly[k] || platformOnlyTemplateKeys[k] {
+			if platformOnly[k] {
 				continue
 			}
 			if !sandboxOn && sandboxGroup[k] {

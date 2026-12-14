@@ -206,17 +206,13 @@ class ProtocolBindingTest {
             codec,
             props);
 
-        var frames = controller.runs(
+        var runEx = assertThrows(ProtocolMismatchException.class, () ->
+            controller.runs(
                 new AguiRunController.AguiRunRequest("s-native", "r-1",
                     List.of(new AguiRunController.AguiMessageDTO("m1", "user", "hi")), null),
-                "alice", null, new HttpHeaders())
-            .collectList().block(Duration.ofSeconds(5));
-        assertNotNull(frames);
-        assertEquals(1, frames.size());
-        assertNotNull(frames.get(0).data());
-        assertTrue(frames.get(0).data().contains("RUN_ERROR"));
-        assertTrue(frames.get(0).data().contains("PROTOCOL_MISMATCH"));
-        assertTrue(frames.get(0).data().contains("protocol_mismatch"));
+                "alice", null, new HttpHeaders()));
+        assertEquals(SessionUserStore.PROTOCOL_NATIVE, runEx.sessionProtocol());
+        assertEquals("protocol_mismatch", runEx.payload409().get("error"));
 
         var ex = assertThrows(ProtocolMismatchException.class, () ->
             controller.events("s-native", 0, null, "alice"));
