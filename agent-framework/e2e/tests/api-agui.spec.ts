@@ -80,7 +80,8 @@ test('AG2 会话级协议绑定与跨协议拦截 + 公共端点互通', async (
   expect(rTypes).toContain('RUN_FINISHED');
 
   const nativeSid = sessionIdFor(`ag2-nat-${uniq()}`);
-  const nativeTurn = await chat({ sessionId: nativeSid, message: '[E2E:plain]', userId: U });
+  const nativeTurn = chat({ sessionId: nativeSid, message: '[E2E:plain]', userId: U });
+  await nativeTurn.closed;
   expect(nativeTurn.frames.length).toBeGreaterThan(0);
 
   const crossRun = aguiRun({ threadId: nativeSid, message: '[E2E:plain]', userId: U });
