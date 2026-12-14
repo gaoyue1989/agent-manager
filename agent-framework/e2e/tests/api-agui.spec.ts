@@ -38,24 +38,61 @@ test('AG1 run 基础帧序：RUN_STARTED→TEXT→RUN_FINISHED', async () => {
 
 // ---------- AG2：跨面可见（P4） ----------
 
-test('AG2 AG-UI 轮对 native 面全程可见', async () => {
+test('AG2 会话级协议绑定与跨协议拦截 + 公共端点互通', async () => {
   const sid = sessionIdFor(`ag2-${uniq()}`);
   const run = aguiRun({ threadId: sid, message: '[E2E:plain]', userId: U });
   await waitAguiTerminal(run);
-  // native history 看到该轮（消息轨 + pendingConfirm=null）
+
+  const threads = await (await fetch(`${BASE}/threads`, { headers: userHeaders(U) })).json() as Array<Record<string, unknown>>;
+  const row = threads.find(t => t.session_id === sid);
+  expect(row?.protocol).toBe('agui');
+
   const h = await history(sid, BASE, U);
   expect(JSON.stringify(h)).toContain('E2E:plain');
-  // native /subscribe 回放同一轮：p 帧（native 词表）齐全
-  const replay = await (await fetch(`${BASE}/threads/${encodeURIComponent(sid)}/subscribe?afterSeq=0`,
-    { headers: userHeaders(U) })).text();
-  expect(replay).toContain('AGENT_START');
-  expect(replay).toContain('TEXT_BLOCK_DELTA');
-  // AG-UI 续传端点回放：pa 帧齐全（RUN_STARTED..RUN_FINISHED）
+  const st = await status(sid, BASE, U);
+  expect(st.state).toBe('completed');
+
+  const subResp = await fetch(`${BASE}/threads/${encodeURIComponent(sid)}/subscribe?afterSeq=0`,
+    { headers: userHeaders(U) });
+  expect(subResp.status).toBe(409);
+  expect(await subResp.text()).toContain('protocol_mismatch');
+
+  const chatResp = await fetch(`${BASE}/threads/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...userHeaders(U) },
+    body: JSON.stringify({ sessionId: sid, message: '[E2E:plain]', userId: U }),
+  });
+  expect(chatResp.status).toBe(409);
+  expect(await chatResp.text()).toContain('protocol_mismatch');
+
+  const confirmResp = await fetch(`${BASE}/threads/${encodeURIComponent(sid)}/confirm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...userHeaders(U) },
+    body: JSON.stringify({ results: [] }),
+  });
+  expect(confirmResp.status).toBe(409);
+  expect(await confirmResp.text()).toContain('protocol_mismatch');
+
   const aguiReplay = aguiEvents(sid, 0, undefined, U, BASE);
   await waitAguiTerminal(aguiReplay);
   const rTypes = aguiReplay.frames.map(f => f.type);
   expect(rTypes).toContain('RUN_STARTED');
   expect(rTypes).toContain('RUN_FINISHED');
+
+  const nativeSid = sessionIdFor(`ag2-nat-${uniq()}`);
+  const nativeTurn = await chat({ sessionId: nativeSid, message: '[E2E:plain]', userId: U });
+  expect(nativeTurn.frames.length).toBeGreaterThan(0);
+
+  const crossRun = aguiRun({ threadId: nativeSid, message: '[E2E:plain]', userId: U });
+  await waitAguiTerminal(crossRun);
+  const crossErr = crossRun.frames.find(f => f.type === 'RUN_ERROR');
+  expect(crossErr).toBeTruthy();
+  expect(String(crossErr!.message)).toContain('protocol_mismatch');
+
+  const crossEventsResp = await fetch(`${BASE}/agui/threads/${encodeURIComponent(nativeSid)}/events?afterSeq=0`,
+    { headers: userHeaders(U) });
+  expect(crossEventsResp.status).toBe(409);
+  expect(await crossEventsResp.text()).toContain('protocol_mismatch');
 });
 
 // ---------- AG3：HITL interrupt（P3 产生面） ----------

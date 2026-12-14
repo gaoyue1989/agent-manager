@@ -343,6 +343,10 @@ public final class AgentEventSseSerializer {
                 || isBlank(sessionId) && isBlank(replyId)) {
             return payload;
         }
+        var trimmed = payload.stripLeading();
+        if (trimmed.startsWith("[")) {
+            return payload;
+        }
         try {
             var node = MAPPER.readTree(payload);
             if (node == null || !node.isObject()) {

@@ -462,8 +462,12 @@ public class ChatStreamController {
                 + "' not found"));
         }
 
-        // 记录会话-用户映射
-        sessionUserStore.upsert(finalSessionId, finalUserId);
+        if (!isNewSession && SessionUserStore.PROTOCOL_AGUI.equals(
+                sessionUserStore.findProtocolBySession(finalSessionId))) {
+            throw new ProtocolMismatchException(finalSessionId, SessionUserStore.PROTOCOL_AGUI);
+        }
+
+        sessionUserStore.upsert(finalSessionId, finalUserId, SessionUserStore.PROTOCOL_NATIVE);
 
         // 沙箱配额预检（sandbox-pool-opensandbox-design §4.3）：在 session_user.upsert 之后
         // 取 userKey（finalUserId = 网关解析后的真实用户，与 binding.user_key 同源）。

@@ -18,7 +18,7 @@ export interface ParityCheckResult {
 
 export const PARITY_CASES: Array<{ id: string; name: string }> = [
   { id: "P1", name: "基础流式对话对等（AG-UI vs /threads/chat）" },
-  { id: "P2", name: "跨面可见性（AG-UI → /history & /subscribe）" },
+  { id: "P2", name: "会话协议绑定（/history 互通 + /subscribe 409 拦截）" },
   { id: "P3", name: "断联续传（POST /agui/runs 中断 → GET /agui/threads/{id}/events）" },
   { id: "P4", name: "模型校验对等（非法 model 拒绝语义一致）" },
   { id: "P5", name: "附件上传与 forwardedProps.fileIds 注入" },
@@ -123,10 +123,10 @@ export async function runParitySuite(
       { headers: userId ? { "X-User-Id": userId } : {} }
     );
     const subText = await resp.text();
-    if (!subText.includes("AGENT_START") || !subText.includes("TEXT_BLOCK_DELTA")) {
-      throw new Error("原生 /subscribe 缺少 p 帧");
+    if (resp.status !== 409 || !subText.includes("protocol_mismatch")) {
+      throw new Error(`原生 /subscribe 应返回 409 protocol_mismatch，实际 HTTP ${resp.status}`);
     }
-    return `history=${msgCount}条消息, /subscribe 包含原生 AGENT_START + TEXT_BLOCK_DELTA`;
+    return `history=${msgCount}条消息, /subscribe 按协议隔离返回 409 protocol_mismatch`;
   });
 
   await runOne(2, async () => {

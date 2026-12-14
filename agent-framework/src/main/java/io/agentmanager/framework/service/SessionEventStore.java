@@ -117,14 +117,7 @@ public class SessionEventStore {
     /** 索引重建冷却：同一 session 最快每 60s 重建一次 */
     private static final long INDEX_REPAIR_COOLDOWN_MS = 60_000;
 
-    /** 攒批缓冲中的一行（尚未落库）；aguiPayload 为 AG-UI 帧数组 JSON（native 轮为 null） */
-    private record PendingRow(int seq, String replyId, String eventType, String payload,
-                              String aguiPayload) {
-        /** 兼容 4 参构造（native-only 行） */
-        PendingRow(int seq, String replyId, String eventType, String payload) {
-            this(seq, replyId, eventType, payload, null);
-        }
-    }
+    private record PendingRow(int seq, String replyId, String eventType, String payload) {}
 
     public SessionEventStore(RedisEventLog eventLog) {
         this(eventLog, 7, DEFAULT_BATCH_SIZE, DEFAULT_FLUSH_INTERVAL_MS);
@@ -276,23 +269,8 @@ public class SessionEventStore {
      * @return 分配的 seq（从 1 开始递增）；-1 表示刷出失败
      */
     public int append(String sessionId, String replyId, String eventType, String payload) {
-        return append(sessionId, replyId, eventType, payload, null);
-    }
-
-    /**
-     * 同上，可携带 AG-UI 协议帧（pa，agui-native-parity-design §4 D2）。
-     *
-     * <p>双编码与攒批的关系：攒批/里程碑/终态判定仍只看 {@code eventType}（native 词表名，
-     * 信封 {@code t} 字段）——AG-UI 帧只是 payload 的第二编码，与刷出时机同进同出，
-     * 不产生额外的写放大或刷出点。
-     *
-     * @param aguiPayload 该事件的 AG-UI 事件 JSON 数组（如 {@code [{"type":"TEXT_MESSAGE_START",…}]}）；
-     *                    null 表示 native-only 行（native 轮、或该事件无可映射的 AG-UI 帧）
-     */
-    public int append(String sessionId, String replyId, String eventType, String payload,
-                      String aguiPayload) {
         int seq = nextSeq(sessionId);
-        var row = new PendingRow(seq, replyId, eventType, payload, aguiPayload);
+        var row = new PendingRow(seq, replyId, eventType, payload);
 
         List<PendingRow> toFlush = null;
         synchronized (pending) {
@@ -381,8 +359,7 @@ public class SessionEventStore {
         }
         var entries = new ArrayList<RedisEventLog.Entry>(rows.size());
         for (var r : rows) {
-            entries.add(new RedisEventLog.Entry(r.seq(), r.eventType(), r.replyId(), r.payload(),
-                r.aguiPayload()));
+            entries.add(new RedisEventLog.Entry(r.seq(), r.eventType(), r.replyId(), r.payload()));
         }
         return eventLog.appendBatch(sessionId, entries, (int) ttlSeconds());
     }
@@ -579,7 +556,7 @@ public class SessionEventStore {
     }
 
     private static EnvelopedEvent toEnveloped(RedisEventLog.Event e) {
-        return new EnvelopedEvent(e.seq(), e.type(), e.payload(), e.replyId(), e.aguiPayload());
+        return new EnvelopedEvent(e.seq(), e.type(), e.payload(), e.replyId());
     }
 
     /**
@@ -687,11 +664,5 @@ public class SessionEventStore {
      * @param aguiPayload AG-UI 帧数组 JSON（仅 AG-UI 轮；native 轮为 null，读侧降级见
      *                    agui-native-parity-design §6.3）
      */
-    public record EnvelopedEvent(int seq, String type, String payload, String replyId,
-                                 String aguiPayload) {
-        /** 兼容 4 参构造（存量调用点与测试：native-only 事件） */
-        public EnvelopedEvent(int seq, String type, String payload, String replyId) {
-            this(seq, type, payload, replyId, null);
-        }
-    }
+    public record EnvelopedEvent(int seq, String type, String payload, String replyId) {}
 }

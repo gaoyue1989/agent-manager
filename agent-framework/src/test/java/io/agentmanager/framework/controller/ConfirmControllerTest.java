@@ -294,7 +294,7 @@ class ConfirmControllerTest {
         assertTrue(frames.stream().anyMatch(f -> f.data() != null && f.data().contains("lease_lost")),
             frames.toString());
         // 用 any() 而非 anyString()：后者不匹配 null，会漏检「终态帧被落库」
-        verify(eventStore, never()).append(any(), any(), any(), any(), isNull());
+        verify(eventStore, never()).append(any(), any(), any(), any());
         // 两次调用是设计使然（先拆流、后幂等空转）
         verify(eventStore, atLeastOnce()).abandonTurn("t1");
         verify(eventStore, never()).finishTurn("t1");
@@ -309,7 +309,7 @@ class ConfirmControllerTest {
         when(turnLeaseStore.acquire(eq("t1"), any())).thenReturn("tok-c1");
         // 持久化成功返回合法 seq（append 真实语义从 1 起；mock 默认 0 在 A3 后不广播——
         // 那正是本应被消除的「永不落库却实时可见」瑕疵帧）
-        when(eventStore.append(anyString(), anyString(), anyString(), anyString(), isNull())).thenReturn(1);
+        when(eventStore.append(anyString(), anyString(), anyString(), anyString())).thenReturn(1);
         var controller = new ConfirmController(runtimeService, turnLeaseStore, eventBus, sessionUserStore, mcpToolRegistrar, remoteConfirmBridge);
         var frame = controller.confirmStream("t1", null, null, new ConfirmController.ConfirmRequest(List.of(
             Map.of("tool_call_id", "call-1", "confirmed", true)))).blockFirst();
@@ -327,7 +327,7 @@ class ConfirmControllerTest {
                     "reply-dr", "c-dr", "mcp__order__render_confirm_card"),
                 (io.agentscope.core.event.AgentEvent) new io.agentscope.core.event.AgentEndEvent("reply-dr")));
         when(turnLeaseStore.acquire(eq("t1"), any())).thenReturn("tok-dr");
-        when(eventStore.append(anyString(), anyString(), anyString(), anyString(), isNull())).thenReturn(1);
+        when(eventStore.append(anyString(), anyString(), anyString(), anyString())).thenReturn(1);
         var controller = new ConfirmController(runtimeService, turnLeaseStore, eventBus, sessionUserStore, mcpToolRegistrar, remoteConfirmBridge);
 
         var payloads = controller.confirmStream("t1", null, null, new ConfirmController.ConfirmRequest(List.of(
@@ -373,7 +373,7 @@ class ConfirmControllerTest {
             .thenReturn(reactor.core.publisher.Flux.just(
                 (io.agentscope.core.event.AgentEvent) new io.agentscope.core.event.AgentEndEvent("reply-2")));
         when(turnLeaseStore.acquire(eq("t1"), any())).thenReturn("tok-sw1");
-        when(eventStore.append(anyString(), anyString(), anyString(), anyString(), isNull())).thenReturn(1);
+        when(eventStore.append(anyString(), anyString(), anyString(), anyString())).thenReturn(1);
 
         var intentStore = mock(io.agentmanager.framework.service.TurnIntentStore.class);
         var watcher = mock(io.agentmanager.framework.service.TurnStopWatcher.class);
@@ -408,7 +408,7 @@ class ConfirmControllerTest {
             .thenReturn(reactor.core.publisher.Flux.just(
                 (io.agentscope.core.event.AgentEvent) new io.agentscope.core.event.AgentEndEvent("reply-2")));
         when(turnLeaseStore.acquire(eq("t1"), any())).thenReturn("tok-fwd");
-        when(eventStore.append(anyString(), anyString(), anyString(), anyString(), isNull())).thenReturn(1);
+        when(eventStore.append(anyString(), anyString(), anyString(), anyString())).thenReturn(1);
         when(mcpToolRegistrar.getForwardHeaderNames()).thenReturn(java.util.Set.of("authorization"));
 
         var requestHeaders = new org.springframework.http.HttpHeaders();
@@ -471,7 +471,7 @@ class ConfirmControllerTest {
         when(agent.streamEvents(anyList(), any(io.agentscope.core.agent.RuntimeContext.class)))
             .thenReturn(reactor.core.publisher.Flux.just(ask));
         when(turnLeaseStore.acquire(eq("t1"), any())).thenReturn("tok-ask1");
-        when(eventStore.append(anyString(), anyString(), anyString(), anyString(), isNull())).thenReturn(1);
+        when(eventStore.append(anyString(), anyString(), anyString(), anyString())).thenReturn(1);
 
         var controller = new ConfirmController(runtimeService, turnLeaseStore, eventBus,
             sessionUserStore, mcpToolRegistrar, remoteConfirmBridge);
@@ -505,7 +505,7 @@ class ConfirmControllerTest {
         when(agent.streamEvents(anyList(), any(io.agentscope.core.agent.RuntimeContext.class)))
             .thenReturn(events.asFlux().doOnSubscribe(s -> subscribed.countDown()));
         when(turnLeaseStore.acquire(eq("t1"), any())).thenReturn("tok-c2");
-        when(eventStore.append(anyString(), anyString(), anyString(), anyString(), isNull())).thenReturn(1);
+        when(eventStore.append(anyString(), anyString(), anyString(), anyString())).thenReturn(1);
 
         var controller = new ConfirmController(runtimeService, turnLeaseStore, eventBus,
             sessionUserStore, mcpToolRegistrar, remoteConfirmBridge);
@@ -519,7 +519,7 @@ class ConfirmControllerTest {
         events.tryEmitNext((io.agentscope.core.event.AgentEvent)
             new io.agentscope.core.event.AgentEndEvent("reply-3").withSource("gw-1/order-agent"));
         verify(eventStore, org.mockito.Mockito.timeout(2000))
-            .append(eq("t1"), any(), eq("AGENT_END"), any(), isNull());
+            .append(eq("t1"), any(), eq("AGENT_END"), any());
         sleep(200);
 
         verify(eventStore, never()).finishTurn("t1");

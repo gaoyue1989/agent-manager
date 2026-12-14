@@ -31,6 +31,8 @@ public class SessionUserStore {
      * 据此放行，见 SessionAccessGuard）。
      */
     public static final String PLACEHOLDER_USER = "unknown";
+    public static final String PROTOCOL_NATIVE = "native";
+    public static final String PROTOCOL_AGUI = "agui";
 
     /** 允许经 {@link #upsertColumn}/{@link #findColumnBySession} 读写的列白名单（防 SQL 拼接注入） */
     private static final java.util.Set<String> UPDATABLE_COLUMNS = java.util.Set.of("model", "remark");
@@ -55,17 +57,28 @@ public class SessionUserStore {
      * @param userId    用户 ID
      */
     public void upsert(String sessionId, String userId) {
+        upsert(sessionId, userId, PROTOCOL_NATIVE);
+    }
+
+    public void upsert(String sessionId, String userId, String protocol) {
+        var effectiveProtocol = (protocol == null || protocol.isBlank()) ? PROTOCOL_NATIVE : protocol;
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement("""
-                INSERT INTO __TBL_session_user__ (session_id, user_id, created_at, updated_at)
-                VALUES (?, ?, NOW(3), NOW(3))
-                ON DUPLICATE KEY UPDATE user_id = VALUES(user_id), updated_at = NOW(3)
+                INSERT INTO __TBL_session_user__ (session_id, user_id, protocol, created_at, updated_at)
+                VALUES (?, ?, ?, NOW(3), NOW(3))
+                ON DUPLICATE KEY UPDATE
+                  protocol = IF(user_id = ?, VALUES(protocol), protocol),
+                  user_id = VALUES(user_id),
+                  updated_at = NOW(3)
                 """.replace("__TBL_session_user__", tableNames.sessionUser()))) {
             ps.setString(1, sessionId);
             ps.setString(2, userId);
+            ps.setString(3, effectiveProtocol);
+            ps.setString(4, PLACEHOLDER_USER);
             ps.executeUpdate();
         } catch (Exception e) {
-            log.warn("SessionUserStore: upsert failed for sid={}, uid={}: {}", sessionId, userId, e.getMessage());
+            log.warn("SessionUserStore: upsert failed for sid={}, uid={}, protocol={}: {}",
+                sessionId, userId, effectiveProtocol, e.getMessage());
         }
     }
 
@@ -137,6 +150,34 @@ public class SessionUserStore {
             try (var rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return rs.getString("user_id");
+                }
+            }
+        }
+        return null;
+    }
+
+    public String findProtocolBySession(String sessionId) {
+        try {
+            return findProtocolBySessionStrict(sessionId);
+        } catch (Exception e) {
+            log.warn("SessionUserStore: findProtocolBySession failed for sid={}: {}", sessionId, e.getMessage());
+            return null;
+        }
+    }
+
+    public String findProtocolBySessionStrict(String sessionId) throws java.sql.SQLException {
+        try (var conn = dataSource.getConnection();
+             var ps = conn.prepareStatement(
+                 "SELECT user_id, protocol FROM " + tableNames.sessionUser() + " WHERE session_id = ?")) {
+            ps.setString(1, sessionId);
+            try (var rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    var uid = rs.getString("user_id");
+                    if (uid == null || PLACEHOLDER_USER.equals(uid)) {
+                        return null;
+                    }
+                    var p = rs.getString("protocol");
+                    return (p == null || p.isBlank()) ? PROTOCOL_NATIVE : p;
                 }
             }
         }

@@ -67,7 +67,7 @@ class TurnStopServiceTest {
         when(runtimeService.findPendingConfirm("s1")).thenReturn(null);
         when(leaseStore.isHeldStrict("s1")).thenReturn(true);
         when(eventStore.findLatestStrict("s1"))
-            .thenReturn(new SessionEventStore.EnvelopedEvent(7, "TEXT_BLOCK_DELTA", "{}", "rid-live", null));
+            .thenReturn(new SessionEventStore.EnvelopedEvent(7, "TEXT_BLOCK_DELTA", "{}", "rid-live"));
         when(stopStore.request("s1", "rid-live", "u1"))
             .thenReturn(TurnStopStore.RequestOutcome.REQUESTED);
 

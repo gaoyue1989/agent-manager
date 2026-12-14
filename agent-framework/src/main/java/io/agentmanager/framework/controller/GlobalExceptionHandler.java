@@ -164,6 +164,22 @@ public class GlobalExceptionHandler {
         return new ResponseEntity<>(body, headers, HttpStatus.CONFLICT);
     }
 
+    @ExceptionHandler(ProtocolMismatchException.class)
+    public ResponseEntity<String> handleProtocolMismatch(ProtocolMismatchException e) {
+        log.warn("[ExceptionHandler] protocol_mismatch: sid={}, sessionProtocol={}",
+            e.sessionId(), e.sessionProtocol());
+        String body;
+        try {
+            body = MAPPER.writeValueAsString(e.payload409());
+        } catch (Exception ex) {
+            body = "{\"error\":\"protocol_mismatch\",\"message\":\"protocol_mismatch\",\"sessionProtocol\":\""
+                + e.sessionProtocol() + "\"}";
+        }
+        var headers = new org.springframework.http.HttpHeaders();
+        headers.setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
+        return new ResponseEntity<>(body, headers, HttpStatus.CONFLICT);
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleUnhandledException(Exception e) {
         log.error("[ExceptionHandler] unhandled exception: {} - {}", e.getClass().getSimpleName(), e.getMessage(), e);

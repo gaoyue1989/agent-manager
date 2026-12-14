@@ -83,7 +83,7 @@ class AguiRunControllerTest {
         lenient().when(turnLeaseStore.ttl()).thenReturn(Duration.ofSeconds(60));
         when(runtimeService.findPendingConfirm(anyString())).thenReturn(null);
         // 真实 SessionEventBus 包 mock store：append 返回 1 才会广播（A3：seq=0 不广播）
-        when(eventStore.append(anyString(), anyString(), anyString(), anyString(), any())).thenReturn(1);
+        when(eventStore.append(anyString(), anyString(), anyString(), anyString())).thenReturn(1);
         when(eventStore.findMaxSeq(anyString())).thenReturn(0);
         when(eventStore.findLatest(anyString())).thenReturn(null);
         when(eventStore.queryAfter(anyString(), anyString(), anyInt())).thenReturn(Flux.empty());
@@ -147,18 +147,16 @@ class AguiRunControllerTest {
     }
 
     @Test
-    void runsShouldPersistDirectReturnFlagInNativeToolCallStartPayload() {
-        var threadId = "agui-dr-t1";
-        when(mcpToolRegistrar.resolveToolCallMeta("mcp__order__render_confirm_card"))
-            .thenReturn(new McpToolRegistrar.ToolCallMeta(null, null, true));
+    void runsShouldPersistSingleEncodedAguiPayloadArray() {
+        var threadId = "agui-se-t1";
         when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-1");
         when(runtimeService.getAgent(threadId)).thenReturn(agent);
         lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
         when(chatChannel.dispatchStream(any(InboundMessage.class)))
             .thenReturn(Flux.just(
-                (AgentEvent) new io.agentscope.core.event.ToolCallStartEvent("reply-dr", "c-dr",
+                (AgentEvent) new io.agentscope.core.event.ToolCallStartEvent("reply-se", "c-se",
                     "mcp__order__render_confirm_card"),
-                (AgentEvent) new AgentEndEvent("reply-dr")));
+                (AgentEvent) new AgentEndEvent("reply-se")));
 
         controller.runs(
                 new AguiRunController.AguiRunRequest(threadId, null,
@@ -168,10 +166,11 @@ class AguiRunControllerTest {
 
         var payloadCap = ArgumentCaptor.forClass(String.class);
         verify(eventStore, org.mockito.Mockito.atLeastOnce())
-            .append(eq(threadId), anyString(), anyString(), payloadCap.capture(), any());
+            .append(eq(threadId), anyString(), anyString(), payloadCap.capture());
         assertTrue(payloadCap.getAllValues().stream()
-                .anyMatch(payload -> payload != null && payload.contains("\"directReturn\":true")),
-            "AG-UI 面落库的 native TOOL_CALL_START 载荷应携带 directReturn: " + payloadCap.getAllValues());
+                .allMatch(payload -> payload != null && payload.startsWith("[")));
+        assertTrue(payloadCap.getAllValues().stream()
+                .anyMatch(payload -> payload.contains("TOOL_CALL_START")));
     }
 
     @Test

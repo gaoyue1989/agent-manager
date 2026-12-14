@@ -86,7 +86,7 @@ class Issues938To976Batch3VerificationTest {
             if (n == 2) {
                 return Flux.error(new RuntimeException("transient redis disconnect"));
             }
-            return Flux.just(new SessionEventStore.EnvelopedEvent(1, "done", "{\"type\":\"done\"}", "r1", null));
+            return Flux.just(new SessionEventStore.EnvelopedEvent(1, "done", "{\"type\":\"done\"}", "r1"));
         });
         var leaseStore = mock(TurnLeaseStore.class);
         when(leaseStore.isHeld("s1")).thenReturn(true);

@@ -183,12 +183,12 @@ public class ThreadController {
                 // 更新时间中的较大者：会话续聊后立即靠前；A2A 槽位为 "{tenant}__{sid}"（无冒号），
                 // JOIN 臂命中不了时仍能靠 su.updated_at 反映最新活动，而不是退化成创建时间。
                 try (var ps = conn.prepareStatement(
-                        "SELECT su.session_id, su.remark, su.model, "
+                        "SELECT su.session_id, su.remark, su.model, su.protocol, "
                             + "GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) AS updated_at "
                             + "FROM " + tableNames().sessionUser() + " su LEFT JOIN " + tableNames().agentState() + " a "
                             + AGENT_STATE_JOIN
                             + "WHERE su.user_id = ? "
-                            + "GROUP BY su.session_id, su.remark, su.model, su.updated_at, su.created_at "
+                            + "GROUP BY su.session_id, su.remark, su.model, su.protocol, su.updated_at, su.created_at "
                             + "ORDER BY GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) DESC")) {
                     ps.setString(1, userId);
                     var rs = ps.executeQuery();
@@ -196,6 +196,7 @@ public class ThreadController {
                         var sid = rs.getString("session_id");
                         var remark = rs.getString("remark");
                         var model = rs.getString("model");
+                        var protocol = rs.getString("protocol");
                         var updatedAt = rs.getTimestamp("updated_at");
                         var m = new LinkedHashMap<String, Object>();
                         m.put("session_id", sid);
@@ -203,6 +204,7 @@ public class ThreadController {
                         m.put("user_id", userId);
                         m.put("title", remark != null ? remark : "");
                         m.put("model", model != null ? model : "");
+                        m.put("protocol", protocol != null && !protocol.isBlank() ? protocol : SessionUserStore.PROTOCOL_NATIVE);
                         m.put("updated_at", TimeDisplay.format(updatedAt));
                         result.add(m);
                     }
@@ -211,16 +213,17 @@ public class ThreadController {
                 // 无 userId 过滤：返回全部会话，附带 user_id + title（从 session_user 表查）
                 try (var stmt = conn.createStatement();
                      var rs = stmt.executeQuery(
-                         "SELECT su.session_id, su.user_id, su.remark, su.model, "
+                         "SELECT su.session_id, su.user_id, su.remark, su.model, su.protocol, "
                              + "GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) AS updated_at "
                              + "FROM " + tableNames().sessionUser() + " su LEFT JOIN " + tableNames().agentState() + " a "
                              + AGENT_STATE_JOIN
-                             + "GROUP BY su.session_id, su.user_id, su.remark, su.model, su.updated_at, su.created_at "
+                             + "GROUP BY su.session_id, su.user_id, su.remark, su.model, su.protocol, su.updated_at, su.created_at "
                              + "ORDER BY GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) DESC")) {
                     while (rs.next()) {
                         var sid = rs.getString("session_id");
                         var remark = rs.getString("remark");
                         var model = rs.getString("model");
+                        var protocol = rs.getString("protocol");
                         var updatedAt = rs.getTimestamp("updated_at");
                         var m = new LinkedHashMap<String, Object>();
                         m.put("session_id", sid);
@@ -228,6 +231,7 @@ public class ThreadController {
                         m.put("user_id", rs.getString("user_id"));
                         m.put("title", remark != null ? remark : "");
                         m.put("model", model != null ? model : "");
+                        m.put("protocol", protocol != null && !protocol.isBlank() ? protocol : SessionUserStore.PROTOCOL_NATIVE);
                         m.put("updated_at", TimeDisplay.format(updatedAt));
                         result.add(m);
                     }
