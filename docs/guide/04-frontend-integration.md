@@ -33,13 +33,16 @@
 
 ## 2. 对接协议选型
 
-| 对比项 | 方案 A：平台原生 Durable SSE（推荐） | 方案 B：标准 AG-UI 协议面 |
-|--------|--------------------------------------|---------------------------|
-| **开启状态** | 默认开启，零配置 | 需配置 `AGENT_AGUI_ENABLED=true`（默认关闭） |
-| **核心端点** | `POST /threads/chat`、`GET /threads/{sid}/subscribe`、`POST /threads/{sid}/confirm-stream` | `POST /agui/runs`、`GET /agui/threads/{id}/events` |
-| **适用场景** | 自研对话 UI，需完整利用 HITL、文件卡片、MCP Apps、阶段进度、结果直返、会话上下文、预置问答、浏览器接管等全部能力 | 已有 CopilotKit 或标准 AG-UI 客户端，追求标准协议零适配 |
+| 对比项 | 方案 A：标准 AG-UI 协议面（默认开启，推荐） | 方案 B：平台原生 Durable SSE |
+|--------|---------------------------------------------|------------------------------|
+| **开启状态** | 默认开启（`AGENT_AGUI_ENABLED=true`，零配置） | 默认开启，零配置 |
+| **核心端点** | `POST /agui/runs`、`GET /agui/threads/{id}/events` | `POST /threads/chat`、`GET /threads/{sid}/subscribe`、`POST /threads/{sid}/confirm-stream` |
+| **配套 SDK** | `@oaf/agui-client`（`packages/agui-client`，基于 `@ag-ui/client`） / CopilotKit v2 | 浏览器 `fetch` + `ReadableStream` |
+| **适用场景** | 新接入业务前端、CopilotKit 或标准 AG-UI 客户端，完整支持 HITL、断联续传、文件卡片、MCP Apps、远程子 Agent 与协作式停止 | 已有自研原生 SSE 前端，或需使用 `presetTurn` / `outputSchema` / 浏览器人工接管等原生专有扩展 |
 
-以下 §3–§8 以**方案 A（原生 Durable SSE）**为主线展开，§9 单独说明**方案 B（AG-UI）**对接要点。
+> **会话级协议锁定约束**：每个会话在首次创建时即锁定所属协议（`agui` 或 `native`，落库 `session_user.protocol`），**不支持同一会话在两套协议间混用**。向已绑定 `native` 的会话发送 `/agui/runs` 或 `/agui/threads/{id}/events`，或向已绑定 `agui` 的会话发送 `/threads/chat` / `/threads/{sid}/subscribe` / `/threads/{sid}/confirm-stream`，服务端均会返回 `409`（`protocol_mismatch`）拦截。只读历史（`GET /threads/{sid}/history`）、状态（`GET /threads/{sid}/status`）与单轮停止（`POST /threads/{sid}/stop`）跨协议通用。
+
+新项目推荐优先阅读 **§9 标准 AG-UI 协议对接**（搭配 `@oaf/agui-client` 快速接入）；§3–§8 详细说明原生 Durable SSE 与共享端点（文件上传、会话管理、MCP Apps、浏览器接管）的底层契约。
 
 ---
 
@@ -303,19 +306,78 @@ export function resolveFileDownloadUrl(agentBase: string, downloadUrl: string): 
 
 ---
 
-## 9. 方案 B：标准 AG-UI 协议对接
+## 9. 方案 A：标准 AG-UI 协议对接（默认开启，推荐）
 
-若前端采用 CopilotKit 或标准 AG-UI SDK，在 Agent 环境变量中开启 `AGENT_AGUI_ENABLED=true` 后可直接接入：
+AG-UI 协议面已默认开启（`AGENT_AGUI_ENABLED=true`，无需额外配置即可直连），推荐业务前端优先通过标准 AG-UI 协议与平台轻量适配器包 `@oaf/agui-client`（`packages/agui-client`）接入：
+
+### 9.1 使用 `@oaf/agui-client` 快速接入
+
+```ts
+import {
+  PlatformAguiAgent,
+  AGUI_CUSTOM_EVENT_NAMES,
+  buildHitlResumePayload,
+  replayAguiEvents,
+  stopAguiTurn,
+  uploadAguiFile,
+} from "@oaf/agui-client";
+
+const agentBase = "https://{gateway-host}/agent/{short}";
+
+const agent = new PlatformAguiAgent({
+  url: `${agentBase}/agui/runs`,
+  threadId: "agui-session-001",
+  headers: {
+    "X-User-Id": "u-1001",
+    Authorization: "Bearer ak-...",
+  },
+  getOptions: () => ({
+    model: "system",
+    fileIds: [],
+    skills: undefined,
+    tools: undefined,
+    systemPrompt: "请使用简洁中文回答。",
+  }),
+});
+
+const frames = await replayAguiEvents(agentBase, "agui-session-001", {
+  afterSeq: 0,
+  userId: "u-1001",
+  onFrame: (frame) => {
+    if (frame.data.type === "CUSTOM" && frame.data.name === AGUI_CUSTOM_EVENT_NAMES.FILE_READY) {
+      console.log("file ready:", frame.data.value);
+    }
+  },
+});
+
+const resume = buildHitlResumePayload({
+  interruptId: "run-1:tool-call-1",
+  approved: true,
+  acceptRule: true,
+});
+
+await stopAguiTurn(agentBase, "agui-session-001", { userId: "u-1001" });
+```
+
+### 9.2 协议端点与事件契约
 
 - **运行端点**：`POST {AGENT_BASE}/agui/runs`（SSE）
-  - 请求体为标准 `RunAgentInput`：`{ threadId, runId?, messages[], resume[]?, forwardedProps?: { model?, fileIds?, skills?, tools? } }`（`threadId` 即平台 `sessionId`，服务端自动维护历史，仅提取最后一条 user 消息文本；`threadId` 留空 = 服务端新建会话，`RUN_STARTED` 回传 threadId）。`forwardedProps` 四键语义同原生面 §3.1：`model` 为托管模型 id、`fileIds` 为 `POST /files/upload` 返回值、`skills`/`tools` 为本轮白名单（缺省 = 全部、`[]` = 禁用）；顶层同名字段亦接受，同名时 `forwardedProps` 优先。服务端按首条 user 文本自动生成会话标题。
+  - 请求体为标准 `RunAgentInput`：`{ threadId, runId?, messages[], resume[]?, forwardedProps?: { model?, fileIds?, skills?, tools?, systemPrompt? } }`（`threadId` 即平台 `sessionId`，服务端自动维护历史，仅提取最后一条 user 消息文本；`threadId` 留空 = 服务端新建会话，`RUN_STARTED` 回传 `threadId`）。`forwardedProps` 五键语义同原生面 §3.1：`model` 为托管模型 id、`fileIds` 为 `POST /files/upload` 返回值、`skills`/`tools` 为本轮白名单（缺省 = 全部、`[]` = 禁用）、`systemPrompt` 为本轮动态系统提示词（需服务端开启 `AGENT_TURN_SYSTEM_PROMPT_ENABLED=true`，否则忽略）；顶层同名字段亦接受，同名时 `forwardedProps` 优先。服务端按首条 user 文本自动生成会话标题，并在首次建会时将 `session_user.protocol` 锁定为 `agui`。
   - 产出标准 AG-UI 事件：`RUN_STARTED`、`TEXT_MESSAGE_*`、`REASONING_MESSAGE_*`、`TOOL_CALL_*`、`TOOL_CALL_RESULT`、`RUN_FINISHED`、`RUN_ERROR`；平台增强事件（`token_usage`、`tool_call_summary`、`tool_result_preview`、`file_ready`、`stage_progress`、`turn_progress_summary`、`subagent.*`）均通过 `CUSTOM` 事件对等透出。
-  - 增强事件还包括：`mcp_app_ui`（MCP Apps 卡片元数据 `toolCallId`/`toolName`/`server`/`resourceUri`，渲染方式见 §8.3）、`remote_agent_event`（远程子 Agent 事件，载荷 `{source, event}`，须按 `source` 路由到子面板、**不可据此结束主 run**）、`platform.control`（`kind=cancelled`，本轮被停止时发出）、`subagent_exposed`（本地子 Agent 收口帧）；远程 HITL 恢复时另可能收到 `confirm_routed`。以上均为 `CUSTOM` 事件（`name` = 事件名，`value` = 载荷）。
-- **HITL 恢复（与原生面双面互认）**：收到 `RUN_FINISHED(outcome="interrupt")` 后，再次请求 `POST /agui/runs` 并传 `resume: [{ interruptId, status: "resolved", payload: { approved: true } }]`。
-- **断连续传**：`GET {AGENT_BASE}/agui/threads/{threadId}/events?afterSeq={seq}&runId={runId}`。
+  - 增强事件还包括：`mcp_app_ui`（MCP Apps 卡片元数据 `toolCallId`/`toolName`/`server`/`resourceUri`，渲染方式见 §8.3）、`remote_agent_event`（远程子 Agent 事件，载荷 `{source, event}`，须按 `source` 路由到子面板、**不可据此结束主 run**）、`platform.control`（`kind=cancelled` 或 `interrupted`）、`subagent_exposed`（本地子 Agent 收口帧）；远程 HITL 恢复时另可能收到 `confirm_routed`。以上均为 `CUSTOM` 事件（`name` = 事件名，`value` = 载荷）。
+- **HITL 恢复**：收到 `RUN_FINISHED(outcome="interrupt")` 后，再次请求 `POST /agui/runs` 并传 `resume: [{ interruptId, status: "resolved", payload: { approved: true, editedArgs?, reason?, acceptRule? } }]`（可直接用 `buildHitlResumePayload` 构造）。注意会话锁定为 `agui` 后，仅通过 `/agui/runs` 的 `resume[]` 恢复，不可向 `/threads/{sid}/confirm-stream` 提交（会返回 `409 protocol_mismatch`）。
+- **断连续传**：`GET {AGENT_BASE}/agui/threads/{threadId}/events?afterSeq={seq}&runId={runId}`（或使用 `replayAguiEvents`）。AG-UI 会话在 Redis 中采用单编码存储（仅落 AG-UI 帧），不再双写 native 帧。
 - **单轮停止**：AG-UI run 同样调 `POST {AGENT_BASE}/threads/{threadId}/stop`（运行中与排队中均生效，返回码语义同 §6.2）。终态判定分两种：**运行中**停止收到 `CUSTOM(platform.control){kind:"cancelled"}` 后紧跟 `RUN_FINISHED`，此时关流；**排队中**停止只收到 `CUSTOM(platform.control){kind:"cancelled"}` 即关流，**不再有 `RUN_FINISHED`**。
-- **对接自测**：运行时自带 AG-UI 调试页 `{AGENT_BASE}/debug-agui/`（CopilotKit v2 真实客户端，含事件流 / 一键对等验证 P1–P8 / 多 Agent / 跨面检查页签），同样依赖 `AGENT_AGUI_ENABLED=true`，可在对接前验证 AG-UI 面与原生面（`/threads/chat`）的对等性。
-- **可运行示例**：`demo/copilotkit-agui-minimal`（`src/App.tsx` 约 30 行，CopilotKit HttpAgent 最小接入）与 `demo/copilotkit-agui-full`（forwardedProps 透传、HITL、MCP Apps、子 Agent/远程 Agent 隔离、续传、停止的全特性示例，含分模块讲解 README）。
+- **对接自测（独立调试页开关）**：运行时自带的 AG-UI 调试页 `{AGENT_BASE}/debug-agui/`（CopilotKit v2 真实客户端，含事件流 / 一键对等验证 / 多 Agent 页签）已与协议面解耦，**默认关闭**，需在测试环境显式设置 `AGENT_DEBUG_AGUI_ENABLED=true` 后才会装配路由（生产环境建议保持关闭）。
+- **可运行示例与 SDK**：`packages/agui-client`（`@oaf/agui-client` 轻量适配器包）、`demo/copilotkit-agui-minimal`（`src/App.tsx` 约 30 行，CopilotKit HttpAgent 最小接入）与 `demo/copilotkit-agui-full`（`forwardedProps` 透传、HITL、MCP Apps、子 Agent/远程 Agent 隔离、续传、停止的全特性示例）。
+
+### 9.3 一期边界与二期规划特性
+
+以下 AG-UI 扩展特性**不在一期范围**，将于二期按需评估支持：
+
+- **前端工具（Frontend Tools）**：当前 `tools[]` 仅作服务端工具白名单过滤（ToolMergeMode 固定 `AGENT_ONLY`），不支持将客户端声明的前端可执行工具注入模型或回调浏览器执行；
+- **共享状态（Shared State）**：暂不支持 `STATE_SNAPSHOT` / `STATE_DELTA` 双向状态同步协议；
+- **标准内联多模态块**：用户侧图片/文件输入统一通过 `POST /files/upload` + `forwardedProps.fileIds` 传入，暂不解析 `messages[].content` 内的标准 AG-UI 多模态二进制块（document/image/audio/video inline blocks）。
 
 ---
 
