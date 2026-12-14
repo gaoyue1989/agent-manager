@@ -10,6 +10,7 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { api, type ApiKeyView, type ServiceDetail, type PackageRec, type PodInfo } from "@/lib/api";
 import { useConsoleWs, useConsoleWsRole, useMe } from "@/lib/useMe";
 import { Badge, Btn, Card, CopyBtn, Note, PageHead, Tag } from "@/components/ui";
+import { buildAguiClientSnippet, buildAguiRunsEndpoint, isAguiProtocol, normalizeThreadProtocol, type ThreadProtocol } from "@/lib/thread-protocol";
 import ChatPane from "@/components/chat/ChatPane";
 import PackageUploadButton from "@/components/PackageUploadButton";
 
@@ -203,12 +204,12 @@ function PodTable({ pods }: { pods: PodInfo[] }) {
   );
 }
 
-type ThreadRow = { session_id: string; title?: string; user_id?: string; model?: string; message_count?: number; updated_at?: string };
+type ThreadRow = { session_id: string; title?: string; user_id?: string; model?: string; protocol?: string; message_count?: number; updated_at?: string };
 
 function ThreadsTab({ shortName, uid }: { shortName: string; uid: string }) {
   const [rows, setRows] = useState<ThreadRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [replayTo, setReplayTo] = useState("");
+  const [replayTarget, setReplayTarget] = useState<{ sid: string; protocol: ThreadProtocol } | null>(null);
   const [loadErr, setLoadErr] = useState("");
   const [actionErr, setActionErr] = useState("");
   const load = useCallback(async () => {
@@ -236,15 +237,16 @@ function ThreadsTab({ shortName, uid }: { shortName: string; uid: string }) {
     await load();
   };
 
-  if (replayTo) {
+  if (replayTarget) {
     return (
       <>
-        <Btn data-testid="threads-back" onClick={() => setReplayTo("")}>返回会话列表</Btn>
+        <Btn data-testid="threads-back" onClick={() => setReplayTarget(null)}>返回会话列表</Btn>
         <div className="mt-3">
           <ChatPane agentBase={`/agent/${shortName}`} persistKey={`oaf-debug-sid-${shortName}`}
-            title="会话回放" subtitle={`回放 ${replayTo}`}
-            initialSessionId={replayTo}
-            userId={uid} testId="replay-pane" key={replayTo} />
+            title="会话回放" subtitle={`回放 ${replayTarget.sid}`}
+            initialSessionId={replayTarget.sid}
+            initialProtocol={replayTarget.protocol}
+            userId={uid} testId="replay-pane" key={replayTarget.sid} />
         </div>
       </>
     );
@@ -260,7 +262,16 @@ function ThreadsTab({ shortName, uid }: { shortName: string; uid: string }) {
         <tbody>
           {rows.map((t) => (
             <tr key={t.session_id} className="border-b last:border-0 hover:bg-gray-50">
-              <td className="p-2.5 font-mono text-xs">{t.session_id.slice(0, 24)}{t.session_id.length > 24 ? "…" : ""}</td>
+              <td className="p-2.5 font-mono text-xs">
+                <span className="inline-flex items-center gap-1.5">
+                  <span>{t.session_id.slice(0, 24)}{t.session_id.length > 24 ? "…" : ""}</span>
+                  {isAguiProtocol(t.protocol) && (
+                    <span data-testid="threads-row-protocol-agui" className="rounded bg-indigo-50 px-1.5 py-0.5 font-sans text-[10px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200">
+                      AG-UI
+                    </span>
+                  )}
+                </span>
+              </td>
               <td className="p-2.5">{t.title || "—"}</td>
               <td className="p-2.5 font-mono text-xs">{t.user_id || uid}</td>
               <td className="p-2.5 text-xs">{t.model || "system"}</td>
@@ -268,7 +279,7 @@ function ThreadsTab({ shortName, uid }: { shortName: string; uid: string }) {
               <td className="p-2.5 text-xs text-gray-500">{formatDateTime(t.updated_at)}</td>
               <td className="p-2.5 text-right">
                 <span className="inline-flex gap-1">
-                  <Btn sm data-testid={`thread-replay-${t.session_id}`} onClick={() => setReplayTo(t.session_id)}>回放</Btn>
+                  <Btn sm data-testid={`thread-replay-${t.session_id}`} onClick={() => setReplayTarget({ sid: t.session_id, protocol: normalizeThreadProtocol(t.protocol) })}>回放</Btn>
                   <Btn sm kind="danger" onClick={() => removeThread(t.session_id)}>删除</Btn>
                 </span>
               </td>
@@ -507,6 +518,26 @@ function CredentialsTab({ ws, sid, detail, writable }: { ws: number; sid: number
           {keys.length === 0 && <tr><td colSpan={5} className="p-6 text-center text-sm text-gray-400">本 Agent 暂无调用凭证</td></tr>}
         </tbody>
       </table>
+      </div>
+      <div className="mt-4 rounded-lg border border-indigo-200/80 bg-indigo-50/40 p-3.5" data-testid="agui-integration-guide">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold text-gray-900">标准 AG-UI 协议（默认开启，推荐）</span>
+            <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">AG-UI</span>
+          </div>
+          <CopyBtn sm text={buildAguiClientSnippet(detail.endpoint, detail.shortName, keys[0]?.keyPrefix)} />
+        </div>
+        <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-gray-600">
+          <span>运行端点：</span>
+          <code className="rounded bg-white px-2 py-0.5 font-mono text-[11.5px] text-indigo-700 ring-1 ring-indigo-200/70">
+            {buildAguiRunsEndpoint(detail.endpoint, detail.shortName)}
+          </code>
+          <CopyBtn sm text={buildAguiRunsEndpoint(detail.endpoint, detail.shortName)} />
+        </div>
+        <div className="mb-1.5 text-xs text-gray-500">使用 <code className="font-mono">@oaf/agui-client</code>（兼容 CopilotKit v2 / 标准 AG-UI 客户端）最小接入示例：</div>
+        <pre className="overflow-x-auto rounded-lg bg-[#0d1526] p-3 font-mono text-[11.5px] leading-6 text-[#c9d6f2]">
+{buildAguiClientSnippet(detail.endpoint, detail.shortName, keys[0]?.keyPrefix)}
+        </pre>
       </div>
       <div className="mt-3.5">
         <div className="mb-1.5 text-xs text-gray-400">调用示例（A2A JSON-RPC · 二期网关生效后需携带 Bearer）</div>

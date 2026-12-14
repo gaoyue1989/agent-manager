@@ -1,7 +1,11 @@
 # AG-UI 原生接口·生产对等设计
 
-> **现状核对**：2026-10-24 编制；**同日已实施 M0–M6 全量落地**（实施记录见文末 §17），
-> 索引状态见 docs/README.md。文档主体保留编制时点表述。
+> **现状核对**：2026-10-24 编制，同日实施 M0–M6（见文末 §17）；**2026-12 一期演进（Phase 1–4，#1105–#1107 及 PR-4）已合入 master**：
+> 1. **默认开启**：`AGENT_AGUI_ENABLED` 默认值已切换为 `true`（`agent.agui.enabled=true`）；
+> 2. **会话级协议绑定 + Redis 单编码**：Flyway `V29` 为 `session_user` 新增 `protocol` 列（`native` / `agui`），会话创建即锁定协议，跨协议调用 `/threads/chat`、`/subscribe`、`/confirm-stream` 或 `/agui/*` 返回 `409 protocol_mismatch`；Redis Stream 改为按会话协议单编码存储（不再双写 `p+pa`）；
+> 3. **调试页解耦与透传对齐**：`/debug-agui` 独立受 `AGENT_DEBUG_AGUI_ENABLED`（默认 `false`）控制，与协议面解耦；`forwardedProps.systemPrompt` 与原生面 `systemPrompt` 对齐；
+> 4. **客户端包与文档切换**：抽离 `packages/agui-client`（`@oaf/agui-client`），控制台会话列表展示 `AG-UI` 协议标识并在 Agent 详情页提供标准 AG-UI 接入引导。
+> 以下文档主体保留初始设计编制时点表述。
 > SDK 基线：`io.agentscope:2.0.3`（`agentscope-extensions-agui` 本地 m2 已有 jar；`agentscope-agui-spring-boot-starter` 未引入且**本设计决定不引入**，见 D1）。
 > 官方文档：https://java.agentscope.io/v2/zh/integration/protocol/agui
 > 前置评估链：本文档是「AG-UI 原生暴露」三档（裸挂 / 桥接 / 生产对等）中的**生产对等档**正式设计；
@@ -247,13 +251,16 @@ e2e 双副本用例见 §11 M5 与 §12.4 UA8。
 
 | 键 | 默认 | 说明 |
 |----|------|------|
-| `enabled` | `false` | 总开关（`@ConditionalOnProperty`，关闭零开销） |
+| `enabled`（`AGENT_AGUI_ENABLED`） | `true` | 总开关（Phase 3 起默认开启，`@ConditionalOnProperty` `matchIfMissing=true`；设 `false` 可关闭） |
+| `debug-enabled`（`AGENT_DEBUG_AGUI_ENABLED`） | `false` | `/debug-agui` 调试页独立开关（Phase 2 与协议面解耦，生产默认关闭） |
 | `path` | `/agui` | 端点前缀（runs / threads/{id}/events） |
 | `run-timeout` | `10m` | 对齐 SDK 默认 |
 | `emit-token-usage` | `true` | CUSTOM(token_usage) |
 | `emit-tool-call-args` | `true` | TOOL_CALL_ARGS 增量 |
 | `enable-reasoning` | `true` | REASONING_MESSAGE_*（THINKING 映射） |
 | `emit-subagent-events-as-native` | `false` | 子 agent 走 `subagent.*` CUSTOM |
+
+> 数据库迁移：Phase 1 引入 Flyway `V29`（`session_user.protocol` 列，默认 `native`），实现会话级协议锁定与 Redis 单编码存储。
 
 不引入 `interrupt-on-disconnect` 配置——自建 controller 天然「断连不杀 run」，语义固定。
 

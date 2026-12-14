@@ -142,7 +142,7 @@ config/                                  # AGENT_CONFIG_DIR（默认 /config）
 | GET | `/mcp` | MCP 服务器列表 |
 | GET | `/tools` | 工具列表 |
 | GET | `/debug` | 调试页面（302 → `/debug/`） |
-| GET | `/debug-agui` | AG-UI 调试页面（302 → `/debug-agui/`；页面无条件装配，功能依赖 `AGENT_AGUI_ENABLED=true`） |
+| GET | `/debug-agui` | AG-UI 调试页面（302 → `/debug-agui/`；**默认关闭**，需显式开启 `AGENT_DEBUG_AGUI_ENABLED=true`，与协议面解耦） |
 | GET | `/debug/user-skills` | 全量用户技能索引（运维/调试；触顶截断带 `truncated=true`） |
 | GET | `/debug/monitor/overview`、`/sessions`、`/messages`、`/tools`、`/qa-export` | 运营监控数据（Monitor 页：跨用户范围汇总 / 会话列表 / 消息检索 / 工具调用明细 / 问答 CSV 导出） |
 | GET/PUT/POST/DELETE | `/skills/manage`、`/skills/{name}/toggle`、`/skills/upload`、`/skills/{name}/content` | 包内技能管理（只读挂载下返回 `X-Skills-Read-Only` / `X-Skills-Toggle-Writable`，启停经共享库 `skill_state` 持久化） |
@@ -171,7 +171,7 @@ config/                                  # AGENT_CONFIG_DIR（默认 /config）
 | PUT | `/sandbox/env` | 写沙箱容器 execd env 文件（userId+sessionId 定位；平台后端内网调用；值不落盘/不落日志/不出现于响应） |
 | POST | `/` | A2A JSON-RPC（message/send, message/stream, tasks/get, tasks/cancel, tasks/resubscribe） |
 | POST/GET | `/tasks*` | Agent Protocol 远程子 agent 服务端（**默认关闭**：`AGENT_PROTOCOL_ENABLED=true` 才注册；`X-Agent-Protocol-Token` 认证；提交/快照/wait/cancel/events/resume） |
-| POST/GET | `/agui/runs`、`/agui/threads/{id}/events` | AG-UI 协议面（RunAgentInput → SSE AguiEvent 流 + 续传端点；**默认关闭**：`AGENT_AGUI_ENABLED=true` 启用） |
+| POST/GET | `/agui/runs`、`/agui/threads/{id}/events` | AG-UI 协议面（RunAgentInput → SSE AguiEvent 流 + 续传端点；**默认开启**：`AGENT_AGUI_ENABLED=true`，Flyway `V29` 会话级协议绑定 + Redis 单编码存储，跨协议返回 `409 protocol_mismatch`） |
 
 ---
 
@@ -255,7 +255,7 @@ TurnLeaseStore.acquire()  ── 抢租约（wait 15s 发 waiting 帧，120s 超
 | `OPENSANDBOX_API_KEY` | — | ✓(沙箱) | OpenSandbox API 密钥 |
 | `FILE_*` | 见 file-upload-download-plan | | 文件上传/下载/存储后端（`FILE_STORAGE_TYPE=local/s3`，上传上限 20MB 等） |
 | `AGENT_CLEANUP_*` | 见 api.md | | confirm TTL / turn 租约 / 审计与会话保留期 |
-| `AGENT_AGUI_*` | `false`/`true`/`true`/`true`/`false` | | AG-UI 协议面（`AGENT_AGUI_ENABLED` 总开关 / `EMIT_TOKEN_USAGE` / `EMIT_TOOL_CALL_ARGS` / `ENABLE_REASONING` / `EMIT_SUBAGENT_EVENTS_AS_NATIVE`） |
+| `AGENT_AGUI_*` / `AGENT_DEBUG_AGUI_ENABLED` | `true`/`true`/`true`/`true`/`false` / `false` | | AG-UI 协议面（`AGENT_AGUI_ENABLED`=`true` 默认开启 / `EMIT_TOKEN_USAGE` / `EMIT_TOOL_CALL_ARGS` / `ENABLE_REASONING` / `EMIT_SUBAGENT_EVENTS_AS_NATIVE`；`AGENT_DEBUG_AGUI_ENABLED`=`false` 控制 `/debug-agui` 独立调试页） |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | | 设即启用 OTel Java Agent 追踪（**勿**设 `OTEL_TRACES_EXPORTER`） |
 
 ---

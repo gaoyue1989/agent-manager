@@ -13,6 +13,7 @@ import { appendAssistantImageBlock, appendAssistantTextBlock, buildHistoryAssist
 import { appendStageStep, groupRenderItems, setTurnSummary } from "@/lib/stage-progress";
 import { classifyConfirmFailure, createConfirmCard, type ConfirmCard, type ConfirmResult } from "@/lib/confirm-card";
 import { isQuotaError, makeQuotaError, parseQuota409, quotaFromSseError, stopThreadUrl } from "@/lib/sandbox-quota";
+import { isAguiProtocol, normalizeThreadProtocol, type ThreadProtocol } from "@/lib/thread-protocol";
 import { contextMessagesFromHistory, isWelcomeState } from "@/lib/session-context";
 import { readSseStream } from "@/lib/sse";
 import ArtifactDrawer from "./ArtifactDrawer";
@@ -44,6 +45,7 @@ export interface ChatPaneProps {
   userId?: string;
   /** 指定挂载初始会话（会话回放）；缺省按 persistKey 从 localStorage 恢复 */
   initialSessionId?: string;
+  initialProtocol?: ThreadProtocol;
   testId?: string;
 }
 
@@ -74,19 +76,24 @@ function getSessionId(key: string): string {
 // - 新（POST /threads/chat 直存）：裸 sessionId，UI 侧固定 "webui-" 前缀；
 // - 旧（ChatUiChannel）："{peer}:gw-{hash}"，chat 端点以 peer（冒号前部分）为 sessionId。
 // A2A 来源会话（带其他 vendorKey 后缀或非 webui 前缀）不展示。
-function parseChatThread(sessionId: string): ThreadItem | null {
+function parseChatThread(sessionId: string, protocol?: unknown): ThreadItem | null {
+  const normalized = normalizeThreadProtocol(protocol);
+  if (normalized === "agui" && sessionId) {
+    return { peer: sessionId, fullKey: sessionId, updatedAt: "", protocol: "agui" };
+  }
   if (sessionId.startsWith("webui-")) {
-    return { peer: sessionId, fullKey: sessionId, updatedAt: "" };
+    return { peer: sessionId, fullKey: sessionId, updatedAt: "", protocol: "native" };
   }
   const idx = sessionId.indexOf(":gw-");
   if (idx <= 0) return null;
-  return { peer: sessionId.slice(0, idx), fullKey: sessionId, updatedAt: "" };
+  return { peer: sessionId.slice(0, idx), fullKey: sessionId, updatedAt: "", protocol: "native" };
 }
 
 export default function ChatPane({
   agentBase, persistKey, persistCookie = false,
   title = "对话助手", subtitle = "", greeting, suggestions = [], userId = "webui", testId = "chat-pane",
   initialSessionId,
+  initialProtocol,
 }: ChatPaneProps) {
   const GREETING = greeting ?? DEFAULT_GREETING;
   const [messages, setMessages] = useState<ChatMsg[]>([{ role: "system", content: GREETING }]);
@@ -95,6 +102,7 @@ export default function ChatPane({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [activeSessionId, setActiveSessionId] = useState("");
+  const [activeProtocol, setActiveProtocol] = useState<ThreadProtocol>(normalizeThreadProtocol(initialProtocol));
   const confirmInFlight = useRef(false);
   // 刷新续传的订阅句柄（AbortController）：卸载时中断订阅
   const resumeRef = useRef<AbortController | null>(null);
@@ -115,6 +123,7 @@ export default function ChatPane({
   const [modelId, setModelId] = useState<string>("system");
   // 存在未处理（pending/unknown）确认卡时锁定发送，避免新请求覆盖运行时未消费的确认上下文
   const awaitingConfirm = messages.some((m) => m.confirm && (m.confirm.status === "pending" || m.confirm.status === "unknown"));
+  const isAguiSession = isAguiProtocol(activeProtocol);
   const sessionLocked = busy || historyLoading || uploading;
   // 欢迎态：只有系统提示、没有实际对话内容时展示 Hero + 快捷建议
   const welcome = !historyLoading && isWelcomeState(messages);
@@ -126,16 +135,21 @@ export default function ChatPane({
       const list: any[] = await resp.json();
       const items = list
         .map((t) => {
-          const p = parseChatThread(t.session_id ?? "");
+          const p = parseChatThread(t.session_id ?? "", t.protocol);
           return p ? {
             ...p,
             updatedAt: formatDateTime(t.updated_at),
             title: (t.title ?? "").trim(),
             model: t.model ?? "",
+            protocol: normalizeThreadProtocol(t.protocol),
           } : null;
         })
         .filter(Boolean) as ThreadItem[];
       setThreads(items.slice(0, 20));
+      const matched = items.find((item) => item.peer === sessionId.current || item.fullKey === sessionId.current);
+      if (matched?.protocol) {
+        setActiveProtocol(matched.protocol);
+      }
     } catch { /* 列表加载失败静默（面板显示空态） */ }
   }, [agentBase]); // agentBase 进依赖（issue #385）：SPA 切换 Agent 复用实例时旧闭包会把列表打到上一个服务
 
@@ -587,20 +601,28 @@ export default function ChatPane({
     setInput("");
     setDrawerOpen(false);
     setActiveArtifactId(null);
+    const nextProtocol = normalizeThreadProtocol(item.protocol);
     persistSessionId(persistKey, item.peer, persistCookie);
     sessionId.current = item.peer;
     setActiveSessionId(item.peer);
-    // 回显该会话绑定的模型（无绑定/已被删除 → 系统默认）
+    setActiveProtocol(nextProtocol);
     setModelId(item.model && item.model.trim() ? item.model : "system");
     setHistoryLoading(true);
     const msgs = await loadHistory(item.fullKey);
     setMessages(msgs.length > 0
       ? msgs
-      : [{ role: "system", content: "该会话暂无可展示的历史消息，可直接继续对话。" }]);
+      : [{
+        role: "system",
+        content: nextProtocol === "agui"
+          ? "该会话绑定为 AG-UI 协议，当前暂无可展示的历史消息。请使用 AG-UI 客户端继续对话，或点击「新会话」开启原生对话。"
+          : "该会话暂无可展示的历史消息，可直接继续对话。",
+      }]);
     sessionLoading.current = false;
     setHistoryLoading(false);
-    loadThreads(); // 切换后刷新列表（时间戳排序变化 + 当前会话高亮）
-    resumeTurn(item.peer); // 目标会话若仍在执行，与刷新恢复同一链路续传
+    loadThreads();
+    if (nextProtocol !== "agui") {
+      resumeTurn(item.peer);
+    }
   }, [sessionLocked, loadHistory, loadThreads, resumeTurn, persistKey, persistCookie]);
 
   /** 回显当前会话已绑定的模型（GET /threads/{sid}.model；未绑定 → system 默认） */
@@ -619,27 +641,28 @@ export default function ChatPane({
     // 调试/回放共用「当前会话」单真相源，幂等）：否则回放 mount 会经 getSessionId
     // 新建残留 sid，正文与回放目标错配且污染调试 Tab 恢复点
     if (initialSessionId) persistSessionId(persistKey, sid, persistCookie);
+    const initProto = normalizeThreadProtocol(initialProtocol);
     sessionId.current = sid;
     setActiveSessionId(sid);
+    setActiveProtocol(initProto);
     setDrawerOpen(false);
     setActiveArtifactId(null);
     let cancelled = false;
     setHistoryLoading(true);
     loadHistory(sid).then((msgs) => {
-      // 空历史也要清屏（issue #385）：切换 Agent 复用实例时保留旧消息会把上一个
-      // Agent 的对话当成当前会话首屏展示；失败路径 loadHistory 已置 ⚠️ 消息
       if (!cancelled) setMessages(msgs.length ? msgs : [{ role: "system", content: GREETING }]);
     }).finally(() => {
       if (!cancelled) {
         sessionLoading.current = false;
         setHistoryLoading(false);
-        // 历史先落地再续传：loadHistory 的返回会整体 setMessages，先续传会被覆盖
-        resumeTurn(sid);
+        if (initProto !== "agui") {
+          resumeTurn(sid);
+        }
       }
     });
     syncSessionModel(sid);
     return () => { cancelled = true; resumeRef.current?.abort(); };
-  }, [loadHistory, resumeTurn, syncSessionModel, persistKey, initialSessionId, persistCookie]);
+  }, [loadHistory, resumeTurn, syncSessionModel, persistKey, initialSessionId, initialProtocol, persistCookie]);
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [messages]);
@@ -720,7 +743,7 @@ export default function ChatPane({
   const send = useCallback(async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
     const fileIds = attachments.map((a) => a.fileId);
-    if ((!text && fileIds.length === 0) || sessionLocked || awaitingConfirm || sessionLoading.current || confirmInFlight.current) return;
+    if ((!text && fileIds.length === 0) || isAguiSession || sessionLocked || awaitingConfirm || sessionLoading.current || confirmInFlight.current) return;
     const sentAttachments = attachments; // 409 预检回滚时恢复（消息未建流，不得丢附件）
     setInput("");
     setBusy(true);
@@ -764,7 +787,7 @@ export default function ChatPane({
       setBusy(false);
       loadThreads(); // 新会话首轮对话后进入历史列表
     }
-  }, [agentBase, sessionLocked, awaitingConfirm, consumeStream, input, attachments, updateLastAssistant, loadThreads, modelId]);
+  }, [agentBase, isAguiSession, sessionLocked, awaitingConfirm, consumeStream, input, attachments, updateLastAssistant, loadThreads, modelId]);
 
   /** 配额错误卡「停止该会话」：POST /threads/{sid}/stop（仅限本人会话，复用既有端点）后刷新列表 */
   const stopQuotaSession = useCallback(async (sid: string) => {
@@ -792,6 +815,7 @@ export default function ChatPane({
     persistSessionId(persistKey, sid, persistCookie);
     sessionId.current = sid;
     setActiveSessionId(sid);
+    setActiveProtocol("native");
     setMessages([{ role: "system", content: "已开启新会话。" }]);
   };
 
@@ -837,25 +861,36 @@ export default function ChatPane({
           ))}
         </div>
       )}
+      {isAguiSession && (
+        <div data-testid="agui-readonly-banner" className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-100 bg-indigo-50/80 px-3.5 py-2 text-xs text-indigo-800 rounded-t-2xl">
+          <span>该会话已锁定为 <b>AG-UI</b> 协议（仅支持只读历史查看）；请使用 AG-UI 客户端调用 <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-[11px]">{agentBase}/agui/runs</code> 继续对话，或开启新会话。</span>
+          <button type="button" onClick={resetSession} disabled={sessionLocked}
+            className="shrink-0 rounded-md border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50">
+            开启新会话
+          </button>
+        </div>
+      )}
       <textarea ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)} rows={1}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
-        placeholder={awaitingConfirm
-          ? "请先在上方确认卡片完成批准/拒绝，再继续对话"
-          : "例如：现在有哪些服务？/ 把 packageId=3 发布一下 / 附件点左下角 📎"}
-        data-testid="chat-input" disabled={sessionLocked}
+        placeholder={isAguiSession
+          ? "当前会话绑定为 AG-UI 协议（只读历史），请通过 AG-UI 客户端继续或点击「新会话」"
+          : awaitingConfirm
+            ? "请先在上方确认卡片完成批准/拒绝，再继续对话"
+            : "例如：现在有哪些服务？/ 把 packageId=3 发布一下 / 附件点左下角 📎"}
+        data-testid="chat-input" disabled={sessionLocked || isAguiSession}
         className="max-h-40 w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-sm text-gray-800 outline-none placeholder:text-gray-400 disabled:opacity-50" />
       <div className="flex items-center gap-1 px-2 pb-2">
         <input ref={fileInputRef} type="file" className="hidden"
           data-testid="attach-input"
           onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadFile(f); }} />
-        <button onClick={() => fileInputRef.current?.click()} disabled={sessionLocked || awaitingConfirm}
+        <button onClick={() => fileInputRef.current?.click()} disabled={sessionLocked || awaitingConfirm || isAguiSession}
           data-testid="attach-btn" title="上传附件"
           className="flex size-9 items-center justify-center rounded-full text-gray-400 transition hover:bg-gray-100 hover:text-blue-600 disabled:opacity-50">
           {uploading ? <IconLoader className="size-4 animate-spin" /> : <IconPaperclip className="size-4" />}
         </button>
         {models.length > 0 && (
           <select value={modelId} onChange={(e) => setModelId(e.target.value)}
-            data-testid="model-select" disabled={sessionLocked}
+            data-testid="model-select" disabled={sessionLocked || isAguiSession}
             title="会话模型（下一条消息生效并绑定到本会话）"
             className="ml-1 max-w-[150px] truncate rounded-full border border-gray-200 bg-white/80 py-1 pl-2 pr-6 text-[11px] text-gray-500 outline-none transition hover:border-blue-300 focus:border-blue-300 disabled:opacity-50">
             {models.map((m) => (
@@ -864,7 +899,7 @@ export default function ChatPane({
           </select>
         )}
         <span className="ml-1 hidden select-none text-[11px] text-gray-300 sm:block">Enter 发送 · Shift+Enter 换行 · 附件点 📎</span>
-        <button onClick={() => send()} disabled={sessionLocked || awaitingConfirm || (!input.trim() && attachments.length === 0)}
+        <button onClick={() => send()} disabled={sessionLocked || awaitingConfirm || isAguiSession || (!input.trim() && attachments.length === 0)}
           data-testid="chat-send" aria-label="发送"
           className="ml-auto flex size-9 items-center justify-center rounded-full bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-md shadow-blue-500/30 transition hover:from-blue-400 hover:to-blue-500 disabled:from-gray-200 disabled:to-gray-300 disabled:shadow-none">
           {busy ? <IconLoader className="size-4 animate-spin" /> : <IconArrowUp className="size-4" />}
@@ -911,8 +946,15 @@ export default function ChatPane({
                     data-testid="history-item"
                     className={`w-full rounded-lg px-2.5 py-2 text-left transition disabled:opacity-50 ${
                       activeSessionId === t.peer ? "bg-blue-50 ring-1 ring-blue-100" : "hover:bg-gray-100/70"}`}>
-                    <span className={`block truncate text-xs ${activeSessionId === t.peer ? "font-medium text-blue-700" : "text-gray-600"}`}>
-                      {t.title || t.peer}
+                    <span className="flex items-center gap-1.5">
+                      <span className={`min-w-0 flex-1 truncate text-xs ${activeSessionId === t.peer ? "font-medium text-blue-700" : "text-gray-600"}`}>
+                        {t.title || t.peer}
+                      </span>
+                      {t.protocol === "agui" && (
+                        <span data-testid="thread-protocol-agui" className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200">
+                          AG-UI
+                        </span>
+                      )}
                     </span>
                     <span className="mt-0.5 block truncate text-[11px] text-gray-400">
                       {t.updatedAt || "—"}{t.model ? ` · ${t.model}` : ""}
@@ -937,6 +979,11 @@ export default function ChatPane({
           <div className="relative flex items-center gap-2 border-b border-gray-100/80 px-5 py-2.5">
             <span className="size-1.5 shrink-0 rounded-full bg-emerald-400" />
             <span className="truncate font-mono text-xs text-gray-400">{activeSessionId}</span>
+            {isAguiSession && (
+              <span data-testid="active-protocol-agui" className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200">
+                AG-UI · 只读历史
+              </span>
+            )}
             <div className="ml-auto flex items-center gap-2">
               {busy && <span className="shrink-0 text-[11px] text-blue-500">处理中…</span>}
               {sessionArtifacts.length > 0 && (
