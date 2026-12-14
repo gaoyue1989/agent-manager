@@ -364,6 +364,7 @@ curl http://localhost:8100/threads
         "user_id": "alice",
         "title": "销售数据分析",
         "model": "",
+        "protocol": "native",
         "updated_at": "2026-08-21T10:00:00Z"
     }
 ]
@@ -371,6 +372,7 @@ curl http://localhost:8100/threads
 
 > `title` 来源：手动重命名（PATCH）或**系统模型自动生成**（新会话首条消息后异步生成，已有标题不覆盖）；
 > `model` 为会话绑定模型（`model_config.id`，空串 = 默认/系统模型），见 [模型 API](#模型-api会话可切换)。
+> `protocol` 为会话协议标识（`native`|`agui`，Flyway V29，空/NULL 回落 `"native"`）；跨协议调用返回 409 `protocol_mismatch`，见上文「会话级协议锁定（V29）」。
 
 ---
 
@@ -900,20 +902,39 @@ curl http://localhost:8100/threads/acme-test-agent:thread-1/status
 
 ---
 
-## AG-UI 协议 API（默认关闭）
+## AG-UI 协议 API（默认开启）
 
 > 2026-10-24 新增（b2946ca，设计见 [agui-native-parity-design.md](agui-native-parity-design.md)）。
-> `AGENT_AGUI_ENABLED=false`（默认）时零装配——两个端点都 404；开启后与 native 面共享同一
-> ChatUiChannel 网关路径、turn_lease 仲裁与 confirm_context（双面互认），事件同流双编码。
+> 默认开启（`application.yml` `enabled: ${AGENT_AGUI_ENABLED:true}`，7737a6b7；AguiConfig 与
+> AguiRunController 的 `@ConditionalOnProperty` 均 `matchIfMissing=true`），显式设
+> `AGENT_AGUI_ENABLED=false` 关闭时两端点 404；开启后与 native 面共享同一
+> ChatUiChannel 网关路径、turn_lease 仲裁与 confirm_context，事件经 SessionEventBus 按会话协议
+> 单编码落 Redis（655cc52a：RedisEventLog 字段仅 t/r/p，不再 p+pa 双写）。
 > 身份只认 `X-User-Id` 请求头（网关注入；与 /subscribe 归属校验同口径）。
 > 事件词表与帧形权威见 [api-frontend-sse.md](api-frontend-sse.md) §15。
+
+### 会话级协议锁定（V29）
+
+Flyway V29 为 `session_user` 增加 `protocol` 列（VARCHAR(16)，默认 `'native'`），会话创建即绑定
+native/agui。跨协议调用 `POST /threads/chat`（ChatStreamController.java:466-467）、
+`GET /threads/{sid}/subscribe`（SessionStreamController.java:91-92）、`POST /confirm`
+（ConfirmController.java:179-181）、`POST /confirm-stream`（ConfirmController.java:280-281）、
+`GET /agui/threads/{id}/events`（AguiRunController.java:860-861）均经
+GlobalExceptionHandler.java:167-180 返回 HTTP 409 `protocol_mismatch`；
+注意 `POST /agui/runs` 的跨协议拒绝是 SSE 错误帧 `protocol_mismatch`
+（AguiRunController.java:237-242，runErrorSSE），不是 HTTP 409。
 
 ### POST /agui/runs
 
 标准 AG-UI run（SSE，`text/event-stream`）。请求体为官方 RunAgentInput 平台侧子集：
 `threadId` / `runId` / `messages`（只取最后一条 user 消息作增量，服务端自带历史）/ `resume[]`
 （非空走 HITL 恢复，镜像 confirm-stream；`interruptId` 形如 `<runId>:<toolCallId>`，
-`payload.approved===true` 严格布尔判定，`payload.acceptRule` 为平台扩展透传）。
+`payload.approved===true` 严格布尔判定，`payload.acceptRule` 为平台扩展透传）/
+`fileIds` / `model` / `skills` / `tools` / `systemPrompt` / `forwardedProps`
+（AguiRunRequest，AguiRunController.java:184-187）；`forwardedProps` 中的同名键优先于请求体
+顶层字段（顶层字段为兜底，AguiRunController.java:251-255 resolveString/resolveStringList/
+resolveTools）；`systemPrompt` 受 `AGENT_TURN_SYSTEM_PROMPT_ENABLED`（默认 false）门控，
+关闭时忽略并告警（AguiRunController.java:156、264-266）。
 挂起会话（ASKING）必须经 `resume[]` 恢复，直接 run 返回 `turn_pending_confirm` 错误帧；
 排队超限返回 `turn_in_progress`；SSE 断连不杀 run（事件照常落库，经续传端点补齐）。
 
@@ -1139,6 +1160,7 @@ curl -X PUT http://localhost:8100/models/system/fallback   # 清除 DB 覆盖，
 | GET | `/debug/monitor/sessions` | 跨用户会话列表（query `userId`、`keyword`（标题/会话 ID LIKE）、`from`/`to`、`onlyProblem`、`limit`（默认 100）/`offset`；行内附 `turn_count`/`message_count`/`error_count`/`pending_confirm`） |
 | GET | `/debug/monitor/messages` | 对话日志检索：仅 USER/ASSISTANT 有正文消息；`keyword` 正文模糊检索（LIKE 粗筛 + 提取正文精确包含，扫描窗口封顶 `scan_capped:true`）、`userId`/`from`/`to`/`limit`/`offset`；每条附 `trace_id`（V14，Monitor 回放「消息 ↔ Jaeger trace」入口） |
 | GET | `/debug/monitor/qa-export` | 问答 CSV 导出（供运营分析）：可选 `userId`/`from`/`to`/`keyword`，按 USER 消息切轮、合并该轮全部 ASSISTANT 正文为回答；时间窗只约束提问时间（回答晚于 `to` 仍导出），`keyword` 轮级匹配提问或回答；`from`/`to` 与其余 monitor 端点同口径——按展示时区（`TimeDisplay`，默认 Asia/Shanghai）解释后转 UTC 比较，兼容 `T` 分隔、省略秒与纯日期（`to` 取当日末），无法解析的 `to` 只忽略上界并告警。返回 `text/csv`（UTF-8 BOM + RFC4180），列：用户/会话ID/会话标题/提问时间/用户提问/回答时间/助手回答/trace_id（时间为展示时区）；单次上限 5000 轮且扫描行硬上限 20 万，触顶响应头 `X-Export-Truncated:true`，轮次数见 `X-Export-Turns` |
+| GET | `/debug/api/monitor/guard`（兼容 `/debug/monitor/guard`） | 漏调工具守卫判定观测台：直查 `guard_judge_log`（机制与表结构见 [jev-missing-tool-guard-261211.md](../../docs/design/jev-missing-tool-guard-261211.md)）。查询参数 11 个：`from`/`to`（默认近 7 天，最大跨度钳制 30 天并回传 `window_clamped:true`）、`model`/`mode`/`verdict`/`sessionId`/`userId` 过滤、`beforeId`/`limit`（[1,100] 默认 50，keyset 分页）、`includeSummary`（默认 true）、`includeRequest`（默认 false，true 才回 `request_json`）。响应：`summary`（total/missing_count/missing_rate/nudge_count/fail_open_count/fail_open_rate/avg_latency_ms/max_latency_ms + `latency_buckets` 4 档 `lt_500`/`b_500_1000`/`b_1000_2000`/`ge_2000`）+ `by_model`（逐模型聚合）+ 明细 `items`/`has_more`/`next_before_id`；DB 不可用降级返回 `{"connected":false,"error":...}` |
 | GET | `/debug/memory` | MEMORY.md / memory/ 内容查看 |
 | GET | `/debug/sandbox` | 沙箱状态（沙箱模式） |
 | GET | `/debug/sandbox-bindings` | 沙箱配额与绑定（sandbox-pool-opensandbox-design §4.8，PR-D）：lifecycle 配置回显（7 项）+ sandbox_binding 绑定表（跨副本聚合，user_key 脱敏、turn_running 由 turn_lease JOIN + updated_at 新鲜度双事实源派生）+ 本副本续期注册表健康 + 事件环形缓冲；lifecycle 未装配 fail-soft 返回 enabled=false（调试页「配额与绑定」区块数据源） |
@@ -1165,14 +1187,16 @@ curl http://localhost:8100/actuator/health
 
 ## 数据库表（无状态单次流架构）
 
-自建 15 张表，表结构由 **Flyway 迁移**管理（`src/main/resources/db/migration/` V1–V21、V25，启动自动执行，
-存量库自动 baseline；演进一律新增迁移文件，代码内不再手工 DDL）：`confirm_context`（V16 补 `skills_json` 列、V25 补 `system_prompt` 列）/
+自建 17 张表，表结构由 **Flyway 迁移**管理（`db/migration/` V1–V21、V25（默认模式专属）+
+`db/migration-common/` V22–V24、V26–V29（`${table_prefix}` 占位），启动自动执行，
+存量库自动 baseline；演进一律新增迁移文件，代码内不再手工 DDL）：`confirm_context`（V16 补 `skills_json` 列、V25/V26 补 `system_prompt` 列）/
 `turn_lease` / `tool_audit_log`（V17 补 `result_state` 列）/ `ui_context` / `file_asset` /
-`model_config` / `session_user` / `session_message`（V5，消息轨归档；V14 补 `trace_id`）/
+`model_config`（V28 补 `structured_output_mode` 列）/ `session_user`（V29 补 `protocol` 列）/ `session_message`（V5，消息轨归档；V14 补 `trace_id`）/
 `remote_task_registry`（V8，远程子任务在途登记）/ `turn_intent`（V10，排队 turn 意图）/
 `turn_stop`（V13，单轮停止请求）/ `sandbox_user`（V15，单用户沙箱配额计数锚，binding_count 与绑定行数不变量）/
 `sandbox_binding`（V15，沙箱借出簿记：uk_sandbox/uk_session 唯一键 + PENDING 占额行；见 sandbox-pool-opensandbox-design §4.1）/
-`session_context`（V19，会话注入上下文持久化）/ `skill_state`（V20 新增，V21 将 `skill_name` 调整为 `utf8mb4_bin` 区分大小写，供只读挂载下包内技能启停持久化）；历史 `kv_sync_key` 表已于 V18 删除。
+`session_context`（V19，会话注入上下文持久化）/ `skill_state`（V20 新增，V21 将 `skill_name` 调整为 `utf8mb4_bin` 区分大小写，供只读挂载下包内技能启停持久化）/
+`global_skill_sync`（V22，跨服务全局技能同步）/ `guard_judge_log`（V27，guard 评审日志）；历史 `kv_sync_key` 表已于 V18 删除。
 设计与规范见 [db-migration-flyway-design.md](../../docs/design/db-migration-flyway-design.md)。
 
 事件流（`session_event`）已整体迁至 Redis Streams，见本节末。SDK 侧的
@@ -1254,6 +1278,9 @@ Flyway V3 建表、V4 补采样参数列、V28 补 `structured_output_mode` 列�
 空串 = 默认（系统）模型；非空 = 绑定 `model_config.id`。`SessionModelMiddleware` 每次模型调用实时读该列，
 多副本下 PATCH/chat 落库即生效（无进程内缓存）。
 
+另有 `protocol VARCHAR(16) NOT NULL DEFAULT 'native'`（Flyway V29）：会话协议锁定（`native`/`agui`），
+会话首次创建即绑定；跨协议调用返回 HTTP 409 `protocol_mismatch`（见上文「会话级协议锁定（V29）」）。
+
 ### session_message（消息轨归档）
 
 会话消息轨 append-only 归档（Flyway V5，`SessionMessageStore` write-through）：AgentState 落库时
@@ -1281,6 +1308,31 @@ lead 侧远程子任务在途登记（Flyway V8，travel-fulfillment 设计 §18
 | `created_at` | DATETIME(3) | 创建时间 |
 
 **保留期:** 默认 30 天（`auditRetentionDays`），日级定时清理。
+
+### guard_judge_log
+
+漏调工具守卫判定日志（Flyway V27，`GuardJudgeLogStore`）：模型漏调工具的 shadow/enforce 判定结果
+持久化，供观测台 `GET /debug/api/monitor/guard` 查询。机制与设计见
+[jev-missing-tool-guard-261211.md](../../docs/design/jev-missing-tool-guard-261211.md)。
+
+| 列 | 类型 | 说明 |
+|----|------|------|
+| `id` | BIGINT PK | 自增 ID（keyset 分页游标） |
+| `session_id` | VARCHAR(255) | 会话 key |
+| `turn_id` | VARCHAR(64) | 轮次 ID |
+| `mode` | VARCHAR(16) | 守卫模式（shadow/enforce） |
+| `model` | VARCHAR(64) | 判定用模型 ID |
+| `verdict` | VARCHAR(32) | 判定结论 |
+| `confidence` | DOUBLE | 判定置信度 |
+| `suggested_tool` | VARCHAR(128) | 建议补调的工具名 |
+| `nudge_triggered` | TINYINT(1) | 是否触发 nudge |
+| `error_fail_open` | TINYINT(1) | 判定失败 fail-open 标记 |
+| `latency_ms` | INT | 判定耗时 |
+| `probs_json` | TEXT | 概率明细 JSON |
+| `request_json` | MEDIUMTEXT | 判定请求快照（观测台 `includeRequest=true` 时回传） |
+| `reason` | VARCHAR(255) | 结论说明 |
+| `human_label` | VARCHAR(32) | 人工标注（可空） |
+| `created_at` | TIMESTAMP(3) | 创建时间 |
 
 ---
 
