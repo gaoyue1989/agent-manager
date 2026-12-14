@@ -92,6 +92,38 @@ class TurnFinalizerTest {
     }
 
     @Test
+    void endTurnSkipsFlushWhenLeaseReleasingByOtherThread() {
+        when(lease.beginRelease()).thenReturn(false);
+        when(lease.isReleasingByOtherThread()).thenReturn(true);
+        var turnEnded = new AtomicBoolean(false);
+
+        assertFalse(TurnFinalizer.endTurn(eventBus, lease, "sid", turnEnded),
+            "抢锁失败且他线程已进入正常收尾：本次收尾直接让位");
+
+        verify(eventBus, never()).closeSession("sid");
+        verify(eventBus, never()).abandonSession("sid");
+        verify(lease, never()).release();
+        assertFalse(turnEnded.get(), "CAS 闸门未被消费，正常收尾路径之后仍可执行");
+    }
+
+    @Test
+    void endTurnFiveArgAndThreeArgSkipSideEffectsWhenLeaseReleasingByOtherThread() {
+        when(lease.beginRelease()).thenReturn(false);
+        when(lease.isReleasingByOtherThread()).thenReturn(true);
+        var turnEnded = new AtomicBoolean(false);
+        var cleanupRan = new AtomicBoolean(false);
+
+        assertFalse(TurnFinalizer.endTurn(eventBus, lease, "sid", turnEnded, () -> cleanupRan.set(true)),
+            "5 参重载同一闸门：他线程收尾中，本次让位");
+
+        assertFalse(cleanupRan.get(), "postCloseCleanup 只属于抢到收尾权的一方");
+        assertFalse(turnEnded.get(), "CAS 闸门未被消费");
+
+        TurnFinalizer.endTurn(eventBus, lease, "sid");
+        verifyNoInteractions(eventBus);
+    }
+
+    @Test
     void endTurnReleasesClaimWhenTurnAlreadyEnded() {
         // 收尾权抢到（beginRelease=true）但 CAS 发现 turn 已收尾：必须回滚释放抢到的租约，
         // 否则正常路径的 release 永远不来，租约一直挂到 TTL 过期

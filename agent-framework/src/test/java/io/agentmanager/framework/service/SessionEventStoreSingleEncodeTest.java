@@ -15,9 +15,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 import io.agentmanager.framework.controller.AgentEventSseSerializer;
-import io.agentmanager.framework.service.SessionEventStore.EnvelopedEvent;
 
-class SessionEventStoreDualEncodeTest {
+class SessionEventStoreSingleEncodeTest {
 
     @SuppressWarnings("unchecked")
     private static RedisEventLog recordingLog(AtomicReference<List<RedisEventLog.Entry>> captured) {
@@ -53,12 +52,6 @@ class SessionEventStoreDualEncodeTest {
         assertEquals(3, captured.get().size());
         assertEquals("AGENT_END", captured.get().get(2).type());
         assertEquals("[{\"type\":\"RUN_FINISHED\"}]", captured.get().get(2).payload());
-    }
-
-    @Test
-    void envelopedEventUsesSinglePayload() {
-        var e = new EnvelopedEvent(3, "AGENT_END", "[{\"type\":\"RUN_FINISHED\"}]", "rid");
-        assertEquals("[{\"type\":\"RUN_FINISHED\"}]", e.payload());
     }
 
     @Test
