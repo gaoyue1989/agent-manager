@@ -3,6 +3,7 @@ package io.agentmanager.framework.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -291,7 +292,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         var harness = new AgentManagerProperties.HarnessConfig(
             20, 30, 180, 30, true, 10, 8000, 60,
             30, 12345, 4321, 10, true, true, "240000", "", "",
-            true, 80000, 2000, true, true, 10, 2, 30000L, 600000L, 1800000L);
+            true, 80000, 2000, true, true, false, 10, 2, 30000L, 600000L, 1800000L);
         var store = mock(DistributedStore.class);
         when(store.baseStore())
             .thenReturn(new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
@@ -545,7 +546,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
 
         var runtimeNames = agent.getToolkit().getToolNames();
         for (String builtin : List.of("read_file", "write_file", "edit_file", "list_files",
-                "web_search", "grep_files", "load_skill_through_path")) {
+                "web_fetch", "grep_files", "load_skill_through_path")) {
             assertTrue(runtimeNames.contains(builtin),
                 "前置校验：SDK 内置工具 " + builtin + " 应在运行期 toolkit（SDK 升级漂移时同步更新本清单）");
         }
@@ -686,7 +687,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         var customHarness = new AgentManagerProperties.HarnessConfig(
             20, 30, 180, 30, true, 10, 8000, 60,
             30, 80000, 20000, 10, true, true, "240000", "", "",
-            true, 45000, 2500, false, false, 10, 2, 30000L, 600000L, 1800000L);
+            true, 45000, 2500, false, false, false, 10, 2, 30000L, 600000L, 1800000L);
         var store = mock(DistributedStore.class);
         when(store.baseStore())
             .thenReturn(new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
@@ -732,11 +733,64 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         var disabledHarness = new AgentManagerProperties.HarnessConfig(
             20, 30, 180, 30, true, 10, 8000, 60,
             30, 80000, 20000, 10, true, true, "240000", "", "",
-            false, 80000, 2000, true, true, 10, 2, 30000L, 600000L, 1800000L);
+            false, 80000, 2000, true, true, false, 10, 2, 30000L, 600000L, 1800000L);
         var agentDisabled = assemblyFactory(null, disabledHarness)
             .build(oafWithEndpoint(""), store, new LLMLogger(), null, null,
                 mock(ModelCatalog.class), null);
         assertTrue(middlewaresOf(agentDisabled).stream()
             .noneMatch(m -> m.getClass().getSimpleName().contains("ToolResultEviction")));
+    }
+
+    @Test
+    void webSearchShouldBeDisabledByDefaultAndToggleableViaHarnessConfig() throws Exception {
+        assertFalse(AgentManagerProperties.HarnessConfig.defaults().webSearchEnabled());
+
+        var store = mock(DistributedStore.class);
+        when(store.baseStore())
+            .thenReturn(new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
+        when(store.agentStateStore())
+            .thenReturn(mock(io.agentscope.core.state.AgentStateStore.class));
+
+        var defaultAgent = assemblyFactory(null, AgentManagerProperties.HarnessConfig.defaults())
+            .build(oafWithEndpoint(""), store, new LLMLogger(), null, null,
+                mock(ModelCatalog.class), null);
+        var defaultNames = defaultAgent.getToolkit().getToolNames();
+        assertFalse(defaultNames.contains("web_search"));
+        assertTrue(defaultNames.contains("web_fetch"));
+
+        var enabledHarness = new AgentManagerProperties.HarnessConfig(
+            20, 30, 180, 30, true, 10, 8000, 60,
+            30, 80000, 20000, 10, true, true, "240000", "", "",
+            true, 80000, 2000, true, true, true, 10, 2, 30000L, 600000L, 1800000L);
+        var enabledAgent = assemblyFactory(null, enabledHarness)
+            .build(oafWithEndpoint(""), store, new LLMLogger(), null, null,
+                mock(ModelCatalog.class), null);
+        var enabledNames = enabledAgent.getToolkit().getToolNames();
+        assertTrue(enabledNames.contains("web_search"));
+        assertTrue(enabledNames.contains("web_fetch"));
+
+        var oafWithDeny = mock(OafConfig.class);
+        when(oafWithDeny.name()).thenReturn("test-agent");
+        when(oafWithDeny.systemPrompt()).thenReturn("prompt");
+        when(oafWithDeny.runtimeConfig()).thenReturn(new OafConfig.RuntimeConfig(
+            0.7, 4096, false, "default", java.util.Map.of()));
+        when(oafWithDeny.deniedTools()).thenReturn(List.of("web_fetch"));
+        var mergedDenyAgent = assemblyFactory(null, AgentManagerProperties.HarnessConfig.defaults())
+            .build(oafWithDeny, store, new LLMLogger(), null, null,
+                mock(ModelCatalog.class), null);
+        var mergedNames = mergedDenyAgent.getToolkit().getToolNames();
+        assertFalse(mergedNames.contains("web_search"));
+        assertFalse(mergedNames.contains("web_fetch"));
+
+        var oafDenyWebSearch = mock(OafConfig.class);
+        when(oafDenyWebSearch.name()).thenReturn("test-agent");
+        when(oafDenyWebSearch.systemPrompt()).thenReturn("prompt");
+        when(oafDenyWebSearch.runtimeConfig()).thenReturn(new OafConfig.RuntimeConfig(
+            0.7, 4096, false, "default", java.util.Map.of()));
+        when(oafDenyWebSearch.deniedTools()).thenReturn(List.of("web_search"));
+        var explicitDenyAgent = assemblyFactory(null, enabledHarness)
+            .build(oafDenyWebSearch, store, new LLMLogger(), null, null,
+                mock(ModelCatalog.class), null);
+        assertFalse(explicitDenyAgent.getToolkit().getToolNames().contains("web_search"));
     }
 }
