@@ -178,6 +178,7 @@ const server = http.createServer((req, res) => {
         dialogue: messages.filter(m => m.role === 'user' || m.role === 'assistant').map(m => ({ role: m.role, text: textOfContent(m.content) })),
         systemContent,
         toolCallNames: messages.flatMap(m => (m.tool_calls ?? []).map(t => t?.function?.name)).filter(Boolean),
+        toolNames: (reqBody.tools ?? []).map(t => t?.function?.name).filter(Boolean),
         hasImageBlock: JSON.stringify(messages).includes('"image_url"') || JSON.stringify(messages).includes('data:image'),
         // 采样参数在 LLM 请求体中的实际落点（MOD6/MOD7 方言矩阵断言面：
         // ChatModelFactory.applyDialect 四分支——vllm/sglang 合并走 chat_template_kwargs、

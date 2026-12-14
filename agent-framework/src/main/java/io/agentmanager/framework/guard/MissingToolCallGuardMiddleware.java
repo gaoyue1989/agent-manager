@@ -17,7 +17,6 @@ import org.slf4j.LoggerFactory;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.agentmanager.framework.config.GuardConfig;
-import io.agentmanager.framework.service.LLMLogger;
 import io.agentmanager.framework.service.PresetAnswerMiddleware;
 import io.agentmanager.framework.service.SessionKeyResolver;
 import io.agentscope.core.agent.Agent;
@@ -65,7 +64,6 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
     private final MissingToolJudgeClient judgeClient;
     private final MeterRegistry meterRegistry;
     private final GuardJudgeLogStore guardJudgeLogStore;
-    private final LLMLogger llmLogger;
     private final SessionKeyResolver sessionKeyResolver;
 
     public MissingToolCallGuardMiddleware(
@@ -73,7 +71,7 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
         MissingToolJudgeClient judgeClient,
         MeterRegistry meterRegistry
     ) {
-        this(config, judgeClient, meterRegistry, null, null, null);
+        this(config, judgeClient, meterRegistry, null, null);
     }
 
     public MissingToolCallGuardMiddleware(
@@ -81,14 +79,12 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
         MissingToolJudgeClient judgeClient,
         MeterRegistry meterRegistry,
         GuardJudgeLogStore guardJudgeLogStore,
-        LLMLogger llmLogger,
         SessionKeyResolver sessionKeyResolver
     ) {
         this.config = config != null ? config : GuardConfig.MissingToolGuardConfig.defaults();
         this.judgeClient = judgeClient;
         this.meterRegistry = meterRegistry;
         this.guardJudgeLogStore = guardJudgeLogStore;
-        this.llmLogger = llmLogger;
         this.sessionKeyResolver = sessionKeyResolver;
     }
 
@@ -459,26 +455,6 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
         recordJudgeMetric(result);
         String sid = resolveSessionId(ctx);
         String model = result.model() != null ? result.model() : "";
-        if (llmLogger != null && sid != null && !sid.isBlank()) {
-            Map<String, Object> reqInfo = new LinkedHashMap<>();
-            reqInfo.put("caller", "missing_tool_guard");
-            reqInfo.put("mode", mode);
-            reqInfo.put("model", model);
-            reqInfo.put("user_goal", req.userGoal());
-            reqInfo.put("assistant_reply", req.assistantReply());
-            reqInfo.put("available_tools_count", req.availableTools() != null ? req.availableTools().size() : 0);
-
-            Map<String, Object> respInfo = new LinkedHashMap<>();
-            respInfo.put("verdict", result.verdict());
-            respInfo.put("confidence", result.confidence());
-            respInfo.put("suggested_tool", result.suggestedTool());
-            respInfo.put("nudge_triggered", nudgeTriggered);
-            respInfo.put("error_fail_open", result.errorFailOpen());
-            respInfo.put("latency_ms", result.latencyMs());
-            respInfo.put("reason", result.reason());
-            respInfo.put("probs", result.probs());
-            llmLogger.logCall(sid, reqInfo, respInfo);
-        }
         if (guardJudgeLogStore != null) {
             guardJudgeLogStore.record(new GuardJudgeLogStore.GuardJudgeRecord(
                 sid != null ? sid : "",

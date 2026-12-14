@@ -29,7 +29,6 @@ public class AgentRuntimeService {
 
     private final OafConfig oafConfig;
     private final String tenantPrefix;
-    private final LLMLogger llmLogger;
     private final ConfirmContextStore confirmContextStore;
     /**
      * AgentState 读取器：HITL 恢复时从 state 重建 ASKING 的 ToolUseBlock。
@@ -55,10 +54,9 @@ public class AgentRuntimeService {
         OafConfig oafConfig,
         io.agentscope.harness.agent.HarnessAgent agent,
         List<Map<String, Object>> mcpConfigs,
-        LLMLogger llmLogger,
         ConfirmContextStore confirmContextStore
     ) {
-        this(oafConfig, agent, mcpConfigs, llmLogger, confirmContextStore, false, 0, 0);
+        this(oafConfig, agent, mcpConfigs, confirmContextStore, false, 0, 0);
     }
 
     /** 隔离开启时的完整构造：cacheMax=0 取默认 500，cacheTtlMinutes=0 取默认 30 */
@@ -66,7 +64,6 @@ public class AgentRuntimeService {
         OafConfig oafConfig,
         io.agentscope.harness.agent.HarnessAgent agent,
         List<Map<String, Object>> mcpConfigs,
-        LLMLogger llmLogger,
         ConfirmContextStore confirmContextStore,
         boolean sessionIsolationEnabled,
         int cacheMax,
@@ -76,7 +73,6 @@ public class AgentRuntimeService {
         this.tenantPrefix = oafConfig.slug();
         this.agent = agent;
         this.mcpConfigs = mcpConfigs;
-        this.llmLogger = llmLogger;
         this.confirmContextStore = confirmContextStore;
         this.sessionAgents = sessionIsolationEnabled
             ? new SessionAgentCache(cacheMax > 0 ? cacheMax : 500,

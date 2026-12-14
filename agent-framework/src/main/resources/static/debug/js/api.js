@@ -244,7 +244,6 @@ export const api = {
     const qs = opts && opts.limit ? '?limit=' + encodeURIComponent(opts.limit) : '';
     return get('/threads/' + encodeURIComponent(sessionId) + '/history' + qs, userHeader(userId));
   },
-  getLlmCalls: (sessionId, userId) => get('/threads/' + encodeURIComponent(sessionId) + '/llm-calls', userHeader(userId)),
   stopThread: (sessionId, userId) => post('/threads/' + encodeURIComponent(sessionId) + '/stop', {}, userHeader(userId)),
 
   getThreadContext: (sessionId, userId, includeContent = true) =>

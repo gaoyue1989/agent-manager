@@ -106,7 +106,6 @@ function renderTemplate() {
               </div>
               <div class="popover-actions">
                 <button id="btnBrowserToggle" class="btn small accent">浏览器接管</button>
-                <button id="btnLlmCalls" class="btn small" disabled>LLM 调用</button>
                 <button id="btnSysPrompt" class="btn small">系统提示词</button>
                 <button id="btnCard" class="btn small">Agent 卡片</button>
               </div>
@@ -267,10 +266,6 @@ function bindHeaderEvents() {
     if (toolsPopover) toolsPopover.classList.remove('open');
     sidebar.probeBrowserState();
   });
-  document.getElementById('btnLlmCalls').addEventListener('click', () => {
-    if (toolsPopover) toolsPopover.classList.remove('open');
-    showLlmCalls();
-  });
   document.getElementById('btnSysPrompt').addEventListener('click', () => {
     if (toolsPopover) toolsPopover.classList.remove('open');
     showSystemPrompt();
@@ -360,8 +355,6 @@ async function selectThread(sessionId) {
   sidebar.hideBrowserBar();
   updateHeaderTitle(false);
   restoreModelForSession(sessionId);
-  const llmBtn = document.getElementById('btnLlmCalls');
-  if (llmBtn) llmBtn.disabled = false;
   await loadThreadHistory(sessionId);
   if (currentSessionId() !== sessionId) return;
   await tryResumeSSE(sessionId);
@@ -445,8 +438,6 @@ function newThread() {
   sidebar.renderList(ctx.state.getState('threads.list') || []);
   updateHeaderTitle(false);
   if (modelSelect) modelSelect.value = 'system';
-  const llmBtn = document.getElementById('btnLlmCalls');
-  if (llmBtn) llmBtn.disabled = true;
   messagesEl.innerHTML = '<div class="chat-greeting">今天有什么可以帮您？</div>';
   composer.focus();
 }
@@ -899,8 +890,6 @@ async function sendMessage() {
     sid = 'debug-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
     ctx.state.setState('threads.current', sid);
     updateHeaderTitle(false);
-    const llmBtn = document.getElementById('btnLlmCalls');
-    if (llmBtn) llmBtn.disabled = false;
   }
 
   const selectedModel = modelSelect ? modelSelect.value : 'system';
@@ -1232,33 +1221,6 @@ function localStop() {
   resetStreamingState();
 }
 
-async function showLlmCalls() {
-  const sid = currentSessionId();
-  if (!sid) return;
-  try {
-    const data = await ctx.api.getLlmCalls(sid, uid());
-    const calls = Array.isArray(data) ? data : (data.calls || []);
-    if (calls.length === 0) {
-      ctx.modal.open('<h2>LLM 调用记录</h2><div class="empty">当前会话暂无 LLM 调用记录</div>');
-      return;
-    }
-    const html = calls.map((c, idx) => {
-      const u = c.usage || {};
-      return '<div class="llm-call-entry" id="llm-entry-' + idx + '">' +
-        '<div class="llm-call-header" onclick="window.App.toggleLlmCall(' + idx + ')">' +
-          '<span class="lc-index">#' + (idx + 1) + '</span>' +
-          '<span class="lc-model">' + ctx.utils.esc(c.model || '') + '</span>' +
-          '<span class="lc-usage">' + (u.input_tokens || 0) + '↓ ' + (u.output_tokens || 0) + '↑</span>' +
-          '<span class="lc-toggle">▾</span>' +
-        '</div>' +
-        '<div class="llm-call-body"><pre class="lc-pre">' + ctx.utils.esc(JSON.stringify(c, null, 2)) + '</pre></div>' +
-      '</div>';
-    }).join('');
-    ctx.modal.open('<h2>LLM 调用记录 (' + calls.length + ')</h2>' + html);
-  } catch (e) {
-    ctx.utils.toast('加载 LLM 调用记录失败: ' + e.message, 'error');
-  }
-}
 
 async function showSystemPrompt() {
   try {

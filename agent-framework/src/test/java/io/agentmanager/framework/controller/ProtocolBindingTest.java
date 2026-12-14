@@ -22,7 +22,6 @@ import io.agentmanager.framework.config.AguiProperties;
 import io.agentmanager.framework.service.AgentRuntimeService;
 import io.agentmanager.framework.service.ConfirmContextStore;
 import io.agentmanager.framework.service.FileAssetStore;
-import io.agentmanager.framework.service.LLMLogger;
 import io.agentmanager.framework.service.McpToolRegistrar;
 import io.agentmanager.framework.service.ModelCatalog;
 import io.agentmanager.framework.service.RemoteConfirmBridge;
@@ -243,7 +242,6 @@ class ProtocolBindingTest {
 
         var controller = new ThreadController(
             ds,
-            mock(LLMLogger.class),
             mock(ConfirmContextStore.class),
             mock(SessionUserStore.class),
             mock(SessionEventStore.class),

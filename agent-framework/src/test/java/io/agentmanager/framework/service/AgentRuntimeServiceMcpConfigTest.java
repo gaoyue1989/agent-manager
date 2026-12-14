@@ -45,7 +45,7 @@ class AgentRuntimeServiceMcpConfigTest {
             new OafConfig.MemoryConfig("editable", Map.of()),
             Map.of()
         );
-        return new AgentRuntimeService(config, newAgent(), mcpConfigs, new LLMLogger(),
+        return new AgentRuntimeService(config, newAgent(), mcpConfigs,
             mock(io.agentmanager.framework.service.ConfirmContextStore.class));
     }
 

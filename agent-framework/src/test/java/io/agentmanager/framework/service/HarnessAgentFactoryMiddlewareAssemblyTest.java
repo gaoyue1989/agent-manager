@@ -85,7 +85,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         var factory = new HarnessAgentFactory(props, ws, mcp, List.of(), bridge, null, null,
             mock(SessionToolScopeService.class));
         customize.accept(factory);
-        return factory.build(oaf, store, new LLMLogger(), null, null,
+        return factory.build(oaf, store, null, null,
             mock(io.agentmanager.framework.service.ModelCatalog.class), null);
     }
 
@@ -165,17 +165,15 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
     }
 
     @Test
-    void buildShouldNestPresetAnswerInsideSessionModelRoutingAndOutsideLlmLogging() throws Exception {
+    void buildShouldNestPresetAnswerInsideSessionModelRouting() throws Exception {
         var agent = buildAgent(mock(RemoteConfirmBridge.class), factory -> { });
 
         var classes = middlewaresOf(agent).stream().map(MiddlewareBase::getClass).toList();
         int routing = classes.indexOf(SessionModelMiddleware.class);
         int preset = classes.indexOf(PresetAnswerMiddleware.class);
-        int logging = classes.indexOf(LlmLoggingMiddleware.class);
 
-        assertTrue(routing >= 0 && preset >= 0 && logging >= 0, "三个中间件都应注册：" + classes);
+        assertTrue(routing >= 0 && preset >= 0, "两个中间件都应注册：" + classes);
         assertTrue(routing < preset, "预置回答须在会话模型路由之内，否则路由会把预置模型换回真实模型：" + classes);
-        assertTrue(preset < logging, "预置回答须在 LLM 调用记录之外，记录到的才是预置模型：" + classes);
     }
 
     @Test
@@ -256,7 +254,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
             .thenReturn(mock(io.agentscope.core.state.AgentStateStore.class));
 
         var agent = assemblyFactory("{\"X-Service-Token\":\"tok-1\"}")
-            .build(oaf, store, new LLMLogger(), null, null, mock(ModelCatalog.class), null);
+            .build(oaf, store, null, null, mock(ModelCatalog.class), null);
 
         var declared = agent.getSubagentAgentManager().getDeclaration("booking");
         assertTrue(declared.isPresent(),
@@ -277,7 +275,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
             .thenReturn(mock(io.agentscope.core.state.AgentStateStore.class));
 
         var agent = assemblyFactory(null)
-            .build(oaf, store, new LLMLogger(), null, null, mock(ModelCatalog.class), null);
+            .build(oaf, store, null, null, mock(ModelCatalog.class), null);
 
         assertTrue(agent.getSubagentAgentManager().getDeclaration("booking").isEmpty(),
             "endpoint 为空者不应被注册为远程声明");
@@ -300,7 +298,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
             .thenReturn(mock(io.agentscope.core.state.AgentStateStore.class));
 
         var agent = assemblyFactory(null, harness)
-            .build(oafWithEndpoint(""), store, new LLMLogger(), null, null,
+            .build(oafWithEndpoint(""), store, null, null,
                 mock(ModelCatalog.class), null);
 
         var compaction = agent.getCompactionHook();
@@ -374,7 +372,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         factoryRegistryField.setAccessible(true);
         factoryRegistryField.set(factory, registry);
 
-        var agent = factory.build(oaf, store, new LLMLogger(), null, null,
+        var agent = factory.build(oaf, store, null, null,
             mock(io.agentmanager.framework.service.ModelCatalog.class), null);
 
         var middlewares = middlewaresOf(agent);
@@ -460,7 +458,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         var factory = new HarnessAgentFactory(props, ws, mcp, List.of(),
             mock(RemoteConfirmBridge.class), null, null,
             mock(SessionToolScopeService.class));
-        var agent = factory.build(oaf, store, new LLMLogger(), null, null,
+        var agent = factory.build(oaf, store, null, null,
             mock(io.agentmanager.framework.service.ModelCatalog.class), null);
 
         var middlewares = middlewaresOf(agent);
@@ -532,7 +530,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         var factory = new HarnessAgentFactory(props, ws, mcp, List.of(),
             mock(RemoteConfirmBridge.class), null, null,
             mock(SessionToolScopeService.class));
-        var agent = factory.build(oaf, store, new LLMLogger(), null, null,
+        var agent = factory.build(oaf, store, null, null,
             mock(io.agentmanager.framework.service.ModelCatalog.class), null);
 
         var obs = middlewaresOf(agent).stream()
@@ -603,7 +601,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         var factory = new HarnessAgentFactory(props, ws, mcp, List.of(),
             mock(RemoteConfirmBridge.class), mock(UserSkillService.class),
             mock(SkillManageService.class), mock(SessionToolScopeService.class));
-        var agent = factory.build(oaf, store, new LLMLogger(), null, null,
+        var agent = factory.build(oaf, store, null, null,
             mock(io.agentmanager.framework.service.ModelCatalog.class), null);
 
         var middlewares = middlewaresOf(agent);
@@ -664,7 +662,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
         var factory = new HarnessAgentFactory(props, ws, mcp, List.of(),
             mock(RemoteConfirmBridge.class), mock(UserSkillService.class),
             mock(SkillManageService.class), mock(SessionToolScopeService.class));
-        var agent = factory.build(oaf, store, new LLMLogger(), null, null,
+        var agent = factory.build(oaf, store, null, null,
             mock(io.agentmanager.framework.service.ModelCatalog.class), null);
 
         var middlewares = middlewaresOf(agent);
@@ -695,7 +693,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
             .thenReturn(mock(io.agentscope.core.state.AgentStateStore.class));
 
         var agent = assemblyFactory(null, customHarness)
-            .build(oafWithEndpoint(""), store, new LLMLogger(), null, null,
+            .build(oafWithEndpoint(""), store, null, null,
                 mock(ModelCatalog.class), null);
 
         var evictionMw = middlewaresOf(agent).stream()
@@ -725,7 +723,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
             java.util.Map.of()
         );
         var agentDenied = assemblyFactory(null, AgentManagerProperties.HarnessConfig.defaults())
-            .build(readFileDeniedOaf, store, new LLMLogger(), null, null,
+            .build(readFileDeniedOaf, store, null, null,
                 mock(ModelCatalog.class), null);
         assertTrue(middlewaresOf(agentDenied).stream()
             .noneMatch(m -> m.getClass().getSimpleName().contains("ToolResultEviction")));
@@ -735,7 +733,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
             30, 80000, 20000, 10, true, true, "240000", "", "",
             false, 80000, 2000, true, true, false, 10, 2, 30000L, 600000L, 1800000L);
         var agentDisabled = assemblyFactory(null, disabledHarness)
-            .build(oafWithEndpoint(""), store, new LLMLogger(), null, null,
+            .build(oafWithEndpoint(""), store, null, null,
                 mock(ModelCatalog.class), null);
         assertTrue(middlewaresOf(agentDisabled).stream()
             .noneMatch(m -> m.getClass().getSimpleName().contains("ToolResultEviction")));
@@ -752,7 +750,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
             .thenReturn(mock(io.agentscope.core.state.AgentStateStore.class));
 
         var defaultAgent = assemblyFactory(null, AgentManagerProperties.HarnessConfig.defaults())
-            .build(oafWithEndpoint(""), store, new LLMLogger(), null, null,
+            .build(oafWithEndpoint(""), store, null, null,
                 mock(ModelCatalog.class), null);
         var defaultNames = defaultAgent.getToolkit().getToolNames();
         assertFalse(defaultNames.contains("web_search"));
@@ -763,7 +761,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
             30, 80000, 20000, 10, true, true, "240000", "", "",
             true, 80000, 2000, true, true, true, 10, 2, 30000L, 600000L, 1800000L);
         var enabledAgent = assemblyFactory(null, enabledHarness)
-            .build(oafWithEndpoint(""), store, new LLMLogger(), null, null,
+            .build(oafWithEndpoint(""), store, null, null,
                 mock(ModelCatalog.class), null);
         var enabledNames = enabledAgent.getToolkit().getToolNames();
         assertTrue(enabledNames.contains("web_search"));
@@ -776,7 +774,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
             0.7, 4096, false, "default", java.util.Map.of()));
         when(oafWithDeny.deniedTools()).thenReturn(List.of("web_fetch"));
         var mergedDenyAgent = assemblyFactory(null, AgentManagerProperties.HarnessConfig.defaults())
-            .build(oafWithDeny, store, new LLMLogger(), null, null,
+            .build(oafWithDeny, store, null, null,
                 mock(ModelCatalog.class), null);
         var mergedNames = mergedDenyAgent.getToolkit().getToolNames();
         assertFalse(mergedNames.contains("web_search"));
@@ -789,7 +787,7 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
             0.7, 4096, false, "default", java.util.Map.of()));
         when(oafDenyWebSearch.deniedTools()).thenReturn(List.of("web_search"));
         var explicitDenyAgent = assemblyFactory(null, enabledHarness)
-            .build(oafDenyWebSearch, store, new LLMLogger(), null, null,
+            .build(oafDenyWebSearch, store, null, null,
                 mock(ModelCatalog.class), null);
         assertFalse(explicitDenyAgent.getToolkit().getToolNames().contains("web_search"));
     }

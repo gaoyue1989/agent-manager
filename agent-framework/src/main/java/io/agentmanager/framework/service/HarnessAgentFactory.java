@@ -174,7 +174,6 @@ public class HarnessAgentFactory {
      *
      * @param oafConfig       本次构建使用的 OAF 配置（reload 时为新解析实例）
      * @param distributedStore 共享存储（启动与 reload 用同一实例）
-     * @param llmLogger       LLM 调用记录
      * @param uiContextStore  UI 上下文存储
      * @param sessionUserStore 会话用户存储
      * @param sandboxSpec     沙箱 spec（未启用时 null，走 RemoteFilesystemSpec）
@@ -182,7 +181,6 @@ public class HarnessAgentFactory {
     public HarnessAgent build(
         OafConfig oafConfig,
         DistributedStore distributedStore,
-        LLMLogger llmLogger,
         UiContextStore uiContextStore,
         SessionUserStore sessionUserStore,
         io.agentmanager.framework.service.ModelCatalog modelCatalog,
@@ -313,18 +311,12 @@ public class HarnessAgentFactory {
                     oafConfig.slug(), sessionKeyResolver))
                 // ReAct 推理轮次 span（order=0，覆盖 onReasoning）
                 .middleware(new io.agentmanager.framework.service.ReasoningTracingMiddleware())
-                // LLM 调用记录（debug 页面，order=1，默认值，保留）
-                // 记录键用规范 sid：Channel 链路下 ctx.sessionId 是全进程共享的网关 gw-hash，
-                // 直接用它会让所有会话的记录串到同一个桶、且按 /threads/{sid}/llm-calls
-                // 永远查不到（issue #44）
-                .middleware(new LlmLoggingMiddleware(llmLogger, sessionKeyResolver))
                 // ToolUseBlock 完整性校验（vLLM/Qwen3 流式输出畸形 tool call 防御）
                 .middleware(new io.agentmanager.framework.guard.MissingToolCallGuardMiddleware(
                     guardConfig != null ? guardConfig.effectiveMissingTool() : null,
                     missingToolJudgeClient,
                     meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null,
                     guardJudgeLogStore,
-                    llmLogger,
                     sessionKeyResolver))
                 .middleware(new ToolCallValidationMiddleware())
                 .middleware(new io.agentmanager.framework.guard.ToolCallLoopGuardMiddleware(

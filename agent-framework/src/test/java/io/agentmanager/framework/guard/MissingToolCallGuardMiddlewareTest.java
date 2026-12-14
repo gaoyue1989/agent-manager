@@ -19,7 +19,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import io.agentmanager.framework.config.GuardConfig;
-import io.agentmanager.framework.service.LLMLogger;
 import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentEvent;
@@ -65,14 +64,13 @@ class MissingToolCallGuardMiddlewareTest {
         ));
 
         GuardJudgeLogStore logStore = mock(GuardJudgeLogStore.class);
-        LLMLogger llmLogger = new LLMLogger();
         SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
         Agent agent = mock(Agent.class);
         when(agent.getName()).thenReturn("release-agent");
         RuntimeContext ctx = RuntimeContext.builder().sessionId("sid-1").build();
 
         MissingToolCallGuardMiddleware mw = new MissingToolCallGuardMiddleware(
-            config("enforce"), judgeClient, meterRegistry, logStore, llmLogger, null);
+            config("enforce"), judgeClient, meterRegistry, logStore, null);
         AtomicInteger reasoningRounds = new AtomicInteger(0);
 
         List<AgentEvent> events = mw.onReasoning(agent, ctx, sampleInput(), in -> {
@@ -93,8 +91,6 @@ class MissingToolCallGuardMiddlewareTest {
         assertEquals("enforce", cap.getValue().mode());
         assertEquals("MISSING_TOOL_CALL", cap.getValue().verdict());
         assertTrue(cap.getValue().nudgeTriggered());
-        assertEquals(1, llmLogger.getCalls("sid-1").size());
-        assertEquals("missing_tool_guard", llmLogger.getCalls("sid-1").get(0).request().get("caller"));
         assertNotNull(meterRegistry.find("agent.guard.missing_tool.judge.latency").timer());
     }
 
@@ -135,10 +131,9 @@ class MissingToolCallGuardMiddlewareTest {
             recorded.countDown();
             return null;
         }).when(logStore).record(any());
-        LLMLogger llmLogger = new LLMLogger();
 
         MissingToolCallGuardMiddleware mw = new MissingToolCallGuardMiddleware(
-            config("shadow"), judgeClient, new SimpleMeterRegistry(), logStore, llmLogger, null);
+            config("shadow"), judgeClient, new SimpleMeterRegistry(), logStore, null);
         long startMs = System.currentTimeMillis();
         List<AgentEvent> events = mw.onReasoning(null, RuntimeContext.builder().sessionId("sid-3").build(), sampleInput(), in ->
             Flux.just(new TextBlockDeltaEvent("r1", "b1", "好的，我来帮你查一下。"))
@@ -149,7 +144,6 @@ class MissingToolCallGuardMiddlewareTest {
         assertEquals(1, events.size());
         assertTrue(elapsedMs < 120L, "Shadow mode must not block stream; elapsed=" + elapsedMs + "ms");
         assertTrue(recorded.await(2, TimeUnit.SECONDS));
-        assertEquals(1, llmLogger.getCalls("sid-3").size());
     }
 
     @Test

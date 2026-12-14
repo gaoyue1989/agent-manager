@@ -6,7 +6,6 @@ import java.util.UUID;
 
 import com.mysql.cj.jdbc.MysqlDataSource;
 import io.agentmanager.framework.service.ConfirmContextStore;
-import io.agentmanager.framework.service.LLMLogger;
 import io.agentmanager.framework.service.SessionEventStore;
 import io.agentmanager.framework.service.SessionUserStore;
 import org.junit.jupiter.api.Test;
@@ -27,7 +26,7 @@ class ThreadHistoryConfirmIT {
         dataSource.setPassword(System.getenv("CHECKPOINT_PASSWORD"));
         io.agentmanager.framework.support.TestSchemaMigrator.migrate(dataSource);
         var store = new ConfirmContextStore(dataSource);
-        var controller = new ThreadController(dataSource, new LLMLogger(), store,
+        var controller = new ThreadController(dataSource, store,
             mock(SessionUserStore.class), mock(SessionEventStore.class), mock(io.agentmanager.framework.service.ModelCatalog.class));
         var mvc = MockMvcBuilders.standaloneSetup(controller).build();
         var sid = "hitl-it_" + UUID.randomUUID();

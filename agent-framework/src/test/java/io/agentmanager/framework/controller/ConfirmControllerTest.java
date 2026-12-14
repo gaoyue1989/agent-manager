@@ -102,7 +102,7 @@ class ConfirmControllerTest {
                 new io.agentmanager.framework.model.OafConfig.RuntimeConfig(0.7, 4096, false, "default"),
                 new io.agentmanager.framework.model.OafConfig.MemoryConfig("editable", Map.of()),
                 Map.of()),
-            agent, List.of(), new io.agentmanager.framework.service.LLMLogger(), confirmContextStore);
+            agent, List.of(), confirmContextStore);
         // 远程确认桥（本地路径用例不触达；远程路由用例单独打桩）
         remoteConfirmBridge = mock(io.agentmanager.framework.service.RemoteConfirmBridge.class);
         mvc = MockMvcBuilders.standaloneSetup(new ConfirmController(runtimeService, turnLeaseStore,

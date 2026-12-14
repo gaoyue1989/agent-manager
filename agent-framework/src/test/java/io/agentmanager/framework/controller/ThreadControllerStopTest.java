@@ -14,7 +14,6 @@ import org.springframework.test.util.ReflectionTestUtils;
 import io.agentmanager.framework.config.TurnStopSettings;
 import io.agentmanager.framework.service.AgentStateReader;
 import io.agentmanager.framework.service.ConfirmContextStore;
-import io.agentmanager.framework.service.LLMLogger;
 import io.agentmanager.framework.service.ModelCatalog;
 import io.agentmanager.framework.service.SessionEventStore;
 import io.agentmanager.framework.service.SessionUserStore;
@@ -36,7 +35,7 @@ class ThreadControllerStopTest {
         stopService = mock(TurnStopService.class);
         settings = new TurnStopSettings(true, 1000, 15000);
         controller = new ThreadController(
-            mock(DataSource.class), new LLMLogger(), mock(ConfirmContextStore.class),
+            mock(DataSource.class), mock(ConfirmContextStore.class),
             sessionUserStore, mock(SessionEventStore.class), mock(ModelCatalog.class));
         ReflectionTestUtils.setField(controller, "turnStopService", stopService);
         ReflectionTestUtils.setField(controller, "turnStopSettings", settings);

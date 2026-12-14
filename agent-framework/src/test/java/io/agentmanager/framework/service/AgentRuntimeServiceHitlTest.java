@@ -52,7 +52,7 @@ class AgentRuntimeServiceHitlTest {
             new OafConfig.MemoryConfig("editable", Map.of()),
             Map.of()
         );
-        service = new AgentRuntimeService(config, agent, List.of(), new LLMLogger(), confirmContextStore);
+        service = new AgentRuntimeService(config, agent, List.of(), confirmContextStore);
     }
 
     private ToolUseBlock toolUseBlock(String id) {
@@ -429,7 +429,7 @@ class AgentRuntimeServiceHitlTest {
         var replyMsg = mock(Msg.class);
         when(replyMsg.getTextContent()).thenReturn("ok");
         when(agent2.call(anyList(), any(RuntimeContext.class))).thenReturn(Mono.just(replyMsg));
-        var svc = new AgentRuntimeService(oaf, agent2, List.of(), new LLMLogger(), confirmContextStore);
+        var svc = new AgentRuntimeService(oaf, agent2, List.of(), confirmContextStore);
         svc.setAgentStateReader(stateReader);
 
         svc.resumeWithConfirm(SID, null, List.of(
@@ -500,7 +500,7 @@ class AgentRuntimeServiceHitlTest {
         var replyMsg = mock(Msg.class);
         when(replyMsg.getTextContent()).thenReturn("ok");
         when(agent2.call(anyList(), any(RuntimeContext.class))).thenReturn(Mono.just(replyMsg));
-        var svc = new AgentRuntimeService(OAF, agent2, List.of(), new LLMLogger(), confirmContextStore);
+        var svc = new AgentRuntimeService(OAF, agent2, List.of(), confirmContextStore);
         svc.setAgentStateReader(reader);
 
         // 表无行（TTL 清理）→ 走 state fallback
@@ -550,7 +550,7 @@ class AgentRuntimeServiceHitlTest {
         var replyMsg = mock(Msg.class);
         when(replyMsg.getTextContent()).thenReturn("ok");
         when(agent2.call(anyList(), any(RuntimeContext.class))).thenReturn(Mono.just(replyMsg));
-        var svc = new AgentRuntimeService(OAF, agent2, List.of(), new LLMLogger(), confirmContextStore);
+        var svc = new AgentRuntimeService(OAF, agent2, List.of(), confirmContextStore);
         svc.setAgentStateReader(reader);
         when(confirmContextStore.findPending(anyString())).thenReturn(java.util.Optional.empty());
 
@@ -584,7 +584,7 @@ class AgentRuntimeServiceHitlTest {
         var replyMsg = mock(Msg.class);
         when(replyMsg.getTextContent()).thenReturn("ok");
         when(agent2.call(anyList(), any(RuntimeContext.class))).thenReturn(Mono.just(replyMsg));
-        var svc = new AgentRuntimeService(OAF, agent2, List.of(), new LLMLogger(), confirmContextStore);
+        var svc = new AgentRuntimeService(OAF, agent2, List.of(), confirmContextStore);
         // state 侧无挂起（空快照），走表路径
         var stateReader = mock(io.agentmanager.framework.service.AgentStateReader.class);
         when(stateReader.loadAskingSnapshot(any(), any())).thenReturn(
@@ -625,7 +625,7 @@ class AgentRuntimeServiceHitlTest {
         var replyMsg = mock(Msg.class);
         when(replyMsg.getTextContent()).thenReturn("ok");
         when(agent2.call(anyList(), any(RuntimeContext.class))).thenReturn(Mono.just(replyMsg));
-        var svc = new AgentRuntimeService(OAF, agent2, List.of(), new LLMLogger(), confirmContextStore);
+        var svc = new AgentRuntimeService(OAF, agent2, List.of(), confirmContextStore);
         // state 侧读不到挂起：confirm 抢锁早于 ask 段 AGENT_END 收尾落库，正是 R5 实测时序
         var stateReader = mock(io.agentmanager.framework.service.AgentStateReader.class);
         when(stateReader.loadAskingSnapshot(any(), any())).thenReturn(
@@ -659,7 +659,7 @@ class AgentRuntimeServiceHitlTest {
         var replyMsg = mock(Msg.class);
         when(replyMsg.getTextContent()).thenReturn("ok");
         when(agent2.call(anyList(), any(RuntimeContext.class))).thenReturn(Mono.just(replyMsg));
-        var svc = new AgentRuntimeService(OAF, agent2, List.of(), new LLMLogger(), confirmContextStore);
+        var svc = new AgentRuntimeService(OAF, agent2, List.of(), confirmContextStore);
 
         svc.resumeWithConfirm(SID, null, List.of(
             Map.<String, Object>of("tool_call_id", "call-1", "confirmed", true)));
@@ -701,7 +701,7 @@ class AgentRuntimeServiceHitlTest {
         var replyMsg = mock(Msg.class);
         when(replyMsg.getTextContent()).thenReturn("ok");
         when(agent2.call(anyList(), any(RuntimeContext.class))).thenReturn(Mono.just(replyMsg));
-        var svc = new AgentRuntimeService(OAF, agent2, List.of(), new LLMLogger(), confirmContextStore);
+        var svc = new AgentRuntimeService(OAF, agent2, List.of(), confirmContextStore);
         // state 侧快照命中且身份非空（gw-state/alice）——仍不得覆盖表行身份
         var stateReader = mock(io.agentmanager.framework.service.AgentStateReader.class);
         var stateBlock = new ToolUseBlock("call-1", "publish_service",
@@ -752,7 +752,7 @@ class AgentRuntimeServiceHitlTest {
         var replyMsg = mock(Msg.class);
         when(replyMsg.getTextContent()).thenReturn("ok");
         when(agent2.call(anyList(), any(RuntimeContext.class))).thenReturn(Mono.just(replyMsg));
-        var svc = new AgentRuntimeService(OAF, agent2, List.of(), new LLMLogger(), confirmContextStore);
+        var svc = new AgentRuntimeService(OAF, agent2, List.of(), confirmContextStore);
         svc.setAgentStateReader(stateReader);
 
         svc.resumeWithConfirm(SID, null, List.of(

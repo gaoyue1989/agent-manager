@@ -34,7 +34,7 @@ class AgentRuntimeServiceSessionIsolationTest {
     private static AgentRuntimeService isolatedService(HarnessAgent shared,
                                                        java.util.function.Supplier<HarnessAgent> factory,
                                                        int max, int ttlMinutes) {
-        var service = new AgentRuntimeService(config(), shared, List.of(), new LLMLogger(),
+        var service = new AgentRuntimeService(config(), shared, List.of(),
             mock(ConfirmContextStore.class), true, max, ttlMinutes);
         service.setSessionAgentFactory(factory);
         return service;
@@ -126,7 +126,7 @@ class AgentRuntimeServiceSessionIsolationTest {
     void isolationDisabledShouldAlwaysReturnSharedAgent() {
         // 隔离关闭（默认）：getAgent(sid) 与 getAgent() 同源——不建工厂、不建缓存
         var shared = mock(HarnessAgent.class);
-        var service = new AgentRuntimeService(config(), shared, List.of(), new LLMLogger(),
+        var service = new AgentRuntimeService(config(), shared, List.of(),
             mock(ConfirmContextStore.class));
         assertFalse(service.sessionIsolationEnabled());
         assertSame(shared, service.getAgent("sid-1"));
@@ -138,7 +138,7 @@ class AgentRuntimeServiceSessionIsolationTest {
     void missingFactoryShouldFallBackToSharedAgent() {
         // 隔离开启但工厂未注册（装配疏漏防御）：不抛异常，回退共享实例
         var shared = mock(HarnessAgent.class);
-        var service = new AgentRuntimeService(config(), shared, List.of(), new LLMLogger(),
+        var service = new AgentRuntimeService(config(), shared, List.of(),
             mock(ConfirmContextStore.class), true, 10, 30);
         service.setSessionAgentFactory(null);
         assertSame(shared, service.getAgent("sid-1"));

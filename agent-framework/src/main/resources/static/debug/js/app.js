@@ -64,10 +64,6 @@ window.App.thinkingToggle = (headerEl) => {
   toggle.textContent = body.classList.contains('open') ? '▲' : '▼';
 };
 
-window.App.toggleLlmCall = (idx) => {
-  const entry = document.getElementById('llm-entry-' + idx);
-  if (entry) entry.classList.toggle('open');
-};
 
 document.getElementById('modalOverlay').addEventListener('click', (e) => {
   if (e.target === e.target.closest('.modal-overlay')) modal.close();

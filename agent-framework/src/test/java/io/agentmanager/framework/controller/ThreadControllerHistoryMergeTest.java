@@ -14,7 +14,6 @@ import org.junit.jupiter.api.Test;
 
 import io.agentmanager.framework.service.AgentStateReader;
 import io.agentmanager.framework.service.ConfirmContextStore;
-import io.agentmanager.framework.service.LLMLogger;
 import io.agentmanager.framework.service.ModelCatalog;
 import io.agentmanager.framework.service.SessionEventStore;
 import io.agentmanager.framework.service.SessionMessageStore;
@@ -62,7 +61,7 @@ class ThreadControllerHistoryMergeTest {
         var sessionUserStore = mock(SessionUserStore.class);
         // 无映射行（null）= 存量会话，归属校验放行
         when(sessionUserStore.findUserIdBySession(anyString())).thenReturn(null);
-        controller = new ThreadController(dataSource, new LLMLogger(), confirmContextStore,
+        controller = new ThreadController(dataSource, confirmContextStore,
             sessionUserStore, sessionEventStore, agentStateReader,
             mock(ModelCatalog.class), 8000, true, sessionMessageStore);
     }

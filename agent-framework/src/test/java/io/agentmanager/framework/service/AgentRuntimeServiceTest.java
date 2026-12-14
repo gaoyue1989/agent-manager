@@ -36,7 +36,7 @@ class AgentRuntimeServiceTest {
             new OafConfig.MemoryConfig("editable", Map.of()),
             Map.of()
         );
-        service = new AgentRuntimeService(config, agent, List.of(), new LLMLogger(),
+        service = new AgentRuntimeService(config, agent, List.of(),
             mock(ConfirmContextStore.class));
     }
 
