@@ -647,9 +647,13 @@ func (c *Core) UpdateSkillDraft(workspaceID, skillID uint, content string) error
 		_, err = c.updateSkillVersionContentLocked(workspaceID, skillID, draft.ID, content, nil)
 		return err
 	}
+	newContentJSON := mustJSON(map[string]string{"content": content})
+	if draft.ContentJSON == newContentJSON {
+		return nil
+	}
 	res := c.DB.Model(&store.SkillVersion{}).
 		Where("id = ? AND skill_id = ? AND status = ?", draft.ID, skillID, SkillVerDraft).
-		Update("content_json", mustJSON(map[string]string{"content": content}))
+		Update("content_json", newContentJSON)
 	if res.Error != nil {
 		return res.Error
 	}
@@ -877,6 +881,10 @@ func (c *Core) updateSkillVersionContentLocked(workspaceID, skillID, versionID u
 	if err := validateSkillMarkdownContent(s.Name, content); err != nil {
 		return nil, err
 	}
+	prevContentJSON := v.ContentJSON
+	prevChecksum := v.Checksum
+	prevFilesJSON := v.FilesJSON
+	prevChangelog := v.Changelog
 	if v.StorageDir != "" {
 		existingZip, err := c.FS.ZipPackage(v.StorageDir)
 		if err != nil {
@@ -908,6 +916,9 @@ func (c *Core) updateSkillVersionContentLocked(workspaceID, skillID, versionID u
 	}
 	if changelog != nil {
 		v.Changelog = strings.TrimSpace(*changelog)
+	}
+	if v.ContentJSON == prevContentJSON && v.Checksum == prevChecksum && v.FilesJSON == prevFilesJSON && v.Changelog == prevChangelog {
+		return &v, nil
 	}
 	updates := map[string]any{
 		"content_json": v.ContentJSON,
