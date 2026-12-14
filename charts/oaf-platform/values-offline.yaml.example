@@ -57,6 +57,10 @@ external:
     url: "redis://redis.internal.svc.cluster.local:6379"
 
 backend:
+  sandbox:
+    image: "harbor.internal/opensandbox/code-interpreter:v1.1.0"
+    taskExecutorImage: "harbor.internal/opensandbox/task-executor:release-1.1.0"
+    execdImage: "harbor.internal/opensandbox/execd:release-1.1.0"
   authToken: ""                  # 生产必填（建议 existingSecret，key: auth-token）
   kubeconfig:
     mode: synthesized            # 默认部署期合成（专用 SA + token Secret + kubeconfig）

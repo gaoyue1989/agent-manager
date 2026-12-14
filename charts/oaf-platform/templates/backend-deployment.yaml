@@ -109,6 +109,20 @@ spec:
             - name: EXPORT_BASE_IMAGE
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.backend.sandbox }}
+            {{- with .image }}
+            - name: SANDBOX_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .taskExecutorImage }}
+            - name: SANDBOX_TASK_EXECUTOR_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .execdImage }}
+            - name: SANDBOX_EXECD_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
             - name: OPENVIKING_ENABLED
               value: {{ .Values.backend.openviking.enabled | quote }}
             {{- with .Values.backend.openviking.baseUrl }}

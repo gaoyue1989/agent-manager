@@ -129,7 +129,10 @@ type ConfigView struct {
 	// PackageDownloadBase create_oaf_zip 返回 download_url 的基地址（空则取 DefaultPackageDownloadBase）
 	PackageDownloadBase string
 	// PrometheusURL Prometheus 查询入口（工具调用观测聚合数据源；空=观测栈未部署）
-	PrometheusURL string
+	PrometheusURL            string
+	SandboxImage             string
+	SandboxTaskExecutorImage string
+	SandboxExecdImage        string
 	// DeployBuilder 业务 Deployment 构造门面（内置构造 + 可选环境 overlay）；
 	// nil 视为纯内置构造，模式同 ImageAllowed 函数字段便于测试注入。
 	DeployBuilder *k8s.DeploymentBuilder
@@ -666,8 +669,8 @@ type RepublishOptions struct {
 	PublicEndpoint *bool             // 对外入口开关
 	// ProvisionSandboxPool 编辑表单显式开启沙箱 → 自动 ensure {k8sName}-pool 并注入
 	// SANDBOX_POOL_REF（编辑链路只确保存在，容量沿用池现状/缺省）
-	ProvisionSandboxPool bool                                                              `json:"-"`
-	Actor                uint                                                              `json:"-"`
+	ProvisionSandboxPool bool                                                                      `json:"-"`
+	Actor                uint                                                                      `json:"-"`
 	EnvTransform         func(oldPlain, oldSecret map[string]string) (map[string]string, []string) `json:"-"`
 }
 

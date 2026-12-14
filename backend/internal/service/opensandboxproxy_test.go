@@ -1581,3 +1581,89 @@ func TestCreateSandboxPoolUsesPlatformInstallerImages(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateSandboxPoolImageFallbackPrecedence(t *testing.T) {
+	capSpec := SandboxCapacitySpec{BufferMin: 1, BufferMax: 2, PoolMin: 1, PoolMax: 3}
+
+	cases := []struct {
+		name                        string
+		platformDefaults            map[string]string
+		cfgImage                    string
+		cfgTE                       string
+		cfgExecd                    string
+		in                          CreateSandboxPoolInput
+		wantMain, wantTE, wantExecd string
+	}{
+		{
+			name:             "env fallback when db and request empty",
+			platformDefaults: map[string]string{},
+			cfgImage:         "  harbor.internal/ci:env  ",
+			cfgTE:            "harbor.internal/te:env",
+			cfgExecd:         "harbor.internal/execd:env",
+			in:               CreateSandboxPoolInput{Name: "oaf-demo-pool", DisableSyncd: true, CapacitySpec: capSpec},
+			wantMain:         "harbor.internal/ci:env",
+			wantTE:           "harbor.internal/te:env",
+			wantExecd:        "harbor.internal/execd:env",
+		},
+		{
+			name: "db overrides env and request overrides db",
+			platformDefaults: map[string]string{
+				"SANDBOX_IMAGE":               "harbor.internal/ci:db",
+				"SANDBOX_TASK_EXECUTOR_IMAGE": "harbor.internal/te:db",
+			},
+			cfgImage:  "harbor.internal/ci:env",
+			cfgTE:     "harbor.internal/te:env",
+			cfgExecd:  "harbor.internal/execd:env",
+			in:        CreateSandboxPoolInput{Name: "oaf-demo-pool", Image: "harbor.internal/ci:req", DisableSyncd: true, CapacitySpec: capSpec},
+			wantMain:  "harbor.internal/ci:req",
+			wantTE:    "harbor.internal/te:db",
+			wantExecd: "harbor.internal/execd:env",
+		},
+		{
+			name:             "hardcoded fallback when all empty",
+			platformDefaults: map[string]string{},
+			cfgImage:         "   ",
+			in:               CreateSandboxPoolInput{Name: "oaf-demo-pool", DisableSyncd: true, CapacitySpec: capSpec},
+			wantMain:         sandboxPresetImageFallback,
+			wantTE:           sandboxPresetTaskExecutorImage,
+			wantExecd:        sandboxPresetExecdImage,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			core, _, h, done := newProxyCore(t, tc.platformDefaults)
+			defer done()
+			core.Cfg.SandboxImage = tc.cfgImage
+			core.Cfg.SandboxTaskExecutorImage = tc.cfgTE
+			core.Cfg.SandboxExecdImage = tc.cfgExecd
+			seedWsService(t, core, 1, "oaf-demo")
+			h.srv.Config.Handler = h.handle(func(w http.ResponseWriter, r *http.Request, got recReq) {
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"name":"oaf-demo-pool"}`))
+			})
+			if _, err := core.AdminCreateSandboxPool(tc.in, 0); err != nil {
+				t.Fatal(err)
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if len(h.Reqs) != 1 {
+				t.Fatalf("requests = %d, want 1", len(h.Reqs))
+			}
+			tpl := parsePresetTemplate(t, h.Reqs[0].Body)
+			if tpl.Main.Image != tc.wantMain {
+				t.Fatalf("main image = %q, want %q", tpl.Main.Image, tc.wantMain)
+			}
+			initImages := map[string]string{}
+			for _, ic := range tpl.InitContainers {
+				initImages[ic.Name] = ic.Image
+			}
+			if got := initImages["task-executor-installer"]; got != tc.wantTE {
+				t.Fatalf("task-executor image = %q, want %q", got, tc.wantTE)
+			}
+			if got := initImages["execd-installer"]; got != tc.wantExecd {
+				t.Fatalf("execd image = %q, want %q", got, tc.wantExecd)
+			}
+		})
+	}
+}

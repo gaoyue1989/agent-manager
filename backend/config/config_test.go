@@ -264,3 +264,40 @@ func TestLoadExportImageDefaults(t *testing.T) {
 		t.Fatalf("override credentials = %q/%q, want u1/p1", c.ExportRegistryUsername, c.ExportRegistryPassword)
 	}
 }
+
+func TestLoadSandboxImageDefaults(t *testing.T) {
+	t.Setenv("MYSQL_DSN", "u:p@tcp(localhost:3306)/oaf_platform")
+	t.Setenv("AVAILABLE_IMAGES", "img1|A")
+	t.Setenv("DEFAULT_IMAGE", "")
+	t.Setenv("INGRESS_TEMPLATE", "")
+	t.Setenv("INGRESS_HOST_SUFFIX", "")
+
+	t.Setenv("SANDBOX_IMAGE", "")
+	t.Setenv("SANDBOX_TASK_EXECUTOR_IMAGE", "")
+	t.Setenv("SANDBOX_EXECD_IMAGE", "")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SandboxImage != "" || c.SandboxTaskExecutorImage != "" || c.SandboxExecdImage != "" {
+		t.Fatalf("default sandbox images must be empty, got %q / %q / %q",
+			c.SandboxImage, c.SandboxTaskExecutorImage, c.SandboxExecdImage)
+	}
+
+	t.Setenv("SANDBOX_IMAGE", "harbor.internal/opensandbox/code-interpreter:v1.1.0")
+	t.Setenv("SANDBOX_TASK_EXECUTOR_IMAGE", "harbor.internal/opensandbox/task-executor:release-1.1.0")
+	t.Setenv("SANDBOX_EXECD_IMAGE", "harbor.internal/opensandbox/execd:release-1.1.0")
+	c, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SandboxImage != "harbor.internal/opensandbox/code-interpreter:v1.1.0" {
+		t.Fatalf("override sandbox image = %q", c.SandboxImage)
+	}
+	if c.SandboxTaskExecutorImage != "harbor.internal/opensandbox/task-executor:release-1.1.0" {
+		t.Fatalf("override task-executor image = %q", c.SandboxTaskExecutorImage)
+	}
+	if c.SandboxExecdImage != "harbor.internal/opensandbox/execd:release-1.1.0" {
+		t.Fatalf("override execd image = %q", c.SandboxExecdImage)
+	}
+}
