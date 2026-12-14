@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
@@ -22,6 +23,8 @@ import io.agentscope.core.event.ToolResultTextDeltaEvent;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.middleware.ActingInput;
+import io.agentscope.core.middleware.ReasoningInput;
+import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.state.AgentState;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import reactor.core.publisher.Flux;
@@ -179,5 +182,133 @@ class ToolCallLoopGuardMiddlewareTest {
         }
 
         assertEquals(2, realExecutions.get());
+    }
+
+    @Test
+    void stripsBlockedToolOnHardStopAndStripsAllToolsOnBlockedRetry() {
+        ToolCallLoopGuardMiddleware mw = new ToolCallLoopGuardMiddleware(
+            GuardConfig.LoopGuardConfig.defaults(), new SimpleMeterRegistry());
+        Agent agent = mock(Agent.class);
+        when(agent.getName()).thenReturn("test-agent");
+
+        AgentState state = AgentState.builder().sessionId("s-strip").build();
+        RuntimeContext ctx = RuntimeContext.builder().sessionId("s-strip").agentState(state).build();
+
+        ToolUseBlock webSearchCall = ToolUseBlock.builder()
+            .id("call-ws")
+            .name("web_search")
+            .input(Map.of("query", "test"))
+            .build();
+
+        for (int i = 0; i < 5; i++) {
+            mw.onActing(agent, ctx, new ActingInput(List.of(webSearchCall)),
+                in -> Flux.just(new ToolResultEndEvent("r", "call-ws", "web_search", ToolResultState.ERROR)))
+                .collectList().block();
+        }
+
+        assertTrue(ToolCallLoopGuardMiddleware.isHardStopped(ctx));
+
+        ToolSchema wsSchema = ToolSchema.builder().name("web_search").description("search").build();
+        ToolSchema rfSchema = ToolSchema.builder().name("read_file").description("read").build();
+        ReasoningInput reasoningIn = new ReasoningInput(List.of(), List.of(wsSchema, rfSchema), null);
+
+        AtomicReference<ReasoningInput> capturedLayer1 = new AtomicReference<>();
+        mw.onReasoning(agent, ctx, reasoningIn, in -> {
+            capturedLayer1.set(in);
+            return Flux.empty();
+        }).collectList().block();
+
+        assertNotNull(capturedLayer1.get());
+        assertEquals(List.of("read_file"),
+            capturedLayer1.get().tools().stream().map(ToolSchema::getName).toList());
+
+        AtomicInteger realExecs = new AtomicInteger(0);
+        List<AgentEvent> retryEvents = mw.onActing(agent, ctx, new ActingInput(List.of(webSearchCall)), in -> {
+            realExecs.incrementAndGet();
+            return Flux.empty();
+        }).collectList().block();
+        assertEquals(0, realExecs.get());
+        assertNotNull(retryEvents);
+        assertTrue(retryEvents.stream().anyMatch(e -> e instanceof ToolResultTextDeltaEvent td
+            && td.getDelta().contains("tool_blocked_retry")));
+
+        AtomicReference<ReasoningInput> capturedLayer2 = new AtomicReference<>();
+        mw.onReasoning(agent, ctx, reasoningIn, in -> {
+            capturedLayer2.set(in);
+            return Flux.empty();
+        }).collectList().block();
+
+        assertNotNull(capturedLayer2.get());
+        assertTrue(capturedLayer2.get().tools().isEmpty());
+    }
+
+    @Test
+    void stripsAllToolsAfterTwoDistinctToolsHitHardStop() {
+        GuardConfig.LoopGuardConfig cfg = new GuardConfig.LoopGuardConfig(
+            true, "enforce", 2048, 24, 128, 16, 128, 3, 5, 1, 2, 4, 2, 0, "");
+        ToolCallLoopGuardMiddleware mw = new ToolCallLoopGuardMiddleware(cfg, new SimpleMeterRegistry());
+        Agent agent = mock(Agent.class);
+        when(agent.getName()).thenReturn("test-agent");
+
+        AgentState state = AgentState.builder().sessionId("s-multi").build();
+        RuntimeContext ctx = RuntimeContext.builder().sessionId("s-multi").agentState(state).build();
+
+        ToolUseBlock callA = ToolUseBlock.builder().id("a").name("tool_a").input(Map.of("q", "1")).build();
+        ToolUseBlock callB = ToolUseBlock.builder().id("b").name("tool_b").input(Map.of("q", "2")).build();
+
+        for (int i = 0; i < 2; i++) {
+            mw.onActing(agent, ctx, new ActingInput(List.of(callA)),
+                in -> Flux.just(new ToolResultEndEvent("r", "a", "tool_a", ToolResultState.ERROR)))
+                .collectList().block();
+        }
+        for (int i = 0; i < 2; i++) {
+            mw.onActing(agent, ctx, new ActingInput(List.of(callB)),
+                in -> Flux.just(new ToolResultEndEvent("r", "b", "tool_b", ToolResultState.ERROR)))
+                .collectList().block();
+        }
+
+        ToolSchema sA = ToolSchema.builder().name("tool_a").description("a").build();
+        ToolSchema sB = ToolSchema.builder().name("tool_b").description("b").build();
+        ToolSchema sC = ToolSchema.builder().name("tool_c").description("c").build();
+
+        AtomicReference<ReasoningInput> captured = new AtomicReference<>();
+        mw.onReasoning(agent, ctx, new ReasoningInput(List.of(), List.of(sA, sB, sC), null), in -> {
+            captured.set(in);
+            return Flux.empty();
+        }).collectList().block();
+
+        assertNotNull(captured.get());
+        assertTrue(captured.get().tools().isEmpty());
+    }
+
+    @Test
+    void shadowModeNeverStripsToolsOnReasoning() {
+        GuardConfig.LoopGuardConfig cfg = new GuardConfig.LoopGuardConfig(
+            true, "shadow", 2048, 24, 128, 16, 128, 3, 5, 1, 2, 4, 2, 0, "");
+        ToolCallLoopGuardMiddleware mw = new ToolCallLoopGuardMiddleware(cfg, new SimpleMeterRegistry());
+        Agent agent = mock(Agent.class);
+        when(agent.getName()).thenReturn("test-agent");
+
+        AgentState state = AgentState.builder().sessionId("s-shadow").build();
+        RuntimeContext ctx = RuntimeContext.builder().sessionId("s-shadow").agentState(state).build();
+
+        ToolUseBlock call = ToolUseBlock.builder().id("a").name("web_search").input(Map.of("q", "1")).build();
+        for (int i = 0; i < 4; i++) {
+            mw.onActing(agent, ctx, new ActingInput(List.of(call)),
+                in -> Flux.just(new ToolResultEndEvent("r", "a", "web_search", ToolResultState.ERROR)))
+                .collectList().block();
+        }
+
+        assertFalse(ToolCallLoopGuardMiddleware.isHardStopped(ctx));
+
+        ToolSchema wsSchema = ToolSchema.builder().name("web_search").description("search").build();
+        AtomicReference<ReasoningInput> captured = new AtomicReference<>();
+        mw.onReasoning(agent, ctx, new ReasoningInput(List.of(), List.of(wsSchema), null), in -> {
+            captured.set(in);
+            return Flux.empty();
+        }).collectList().block();
+
+        assertNotNull(captured.get());
+        assertEquals(1, captured.get().tools().size());
     }
 }

@@ -151,4 +151,23 @@ class MissingToolCallGuardMiddlewareTest {
         assertTrue(recorded.await(2, TimeUnit.SECONDS));
         assertEquals(1, llmLogger.getCalls("sid-3").size());
     }
+
+    @Test
+    void skipsWhenToolCallLoopGuardIsHardStopped() {
+        MissingToolJudgeClient judgeClient = mock(MissingToolJudgeClient.class);
+        RuntimeContext ctx = RuntimeContext.builder().sessionId("sid-hardstop").build();
+        ToolCallLoopGuardMiddleware.TurnToolLoopState loopState = new ToolCallLoopGuardMiddleware.TurnToolLoopState();
+        loopState.recordHardStop("web_search");
+        ctx.put(ToolCallLoopGuardMiddleware.TurnToolLoopState.class, loopState);
+
+        MissingToolCallGuardMiddleware mw = new MissingToolCallGuardMiddleware(
+            config("enforce"), judgeClient, new SimpleMeterRegistry());
+        List<AgentEvent> events = mw.onReasoning(null, ctx, sampleInput(), in ->
+            Flux.just(new TextBlockDeltaEvent("r1", "b1", "无法调用搜索工具，已为您直接回答。"))
+        ).collectList().block();
+
+        assertNotNull(events);
+        assertEquals(1, events.size());
+        org.mockito.Mockito.verifyNoInteractions(judgeClient);
+    }
 }

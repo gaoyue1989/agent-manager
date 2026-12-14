@@ -6,9 +6,11 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -34,6 +36,8 @@ import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.middleware.ActingInput;
 import io.agentscope.core.middleware.MiddlewareBase;
+import io.agentscope.core.middleware.ReasoningInput;
+import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.state.AgentState;
 import io.agentscope.core.tool.ToolResultMessageBuilder;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -43,6 +47,7 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
 
     private static final Logger log = LoggerFactory.getLogger(ToolCallLoopGuardMiddleware.class);
     private static final int MAX_HISTORY_SIZE = 12;
+    private static final int STRIP_ALL_HARD_STOP_THRESHOLD = 2;
 
     private static final ObjectMapper CANONICAL_MAPPER = new ObjectMapper()
         .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
@@ -53,6 +58,63 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
     public ToolCallLoopGuardMiddleware(GuardConfig.LoopGuardConfig config, MeterRegistry meterRegistry) {
         this.config = config != null ? config : GuardConfig.LoopGuardConfig.defaults();
         this.meterRegistry = meterRegistry;
+    }
+
+    public static boolean isHardStopped(RuntimeContext ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        TurnToolLoopState state = ctx.get(TurnToolLoopState.class);
+        return state != null && state.hasHardStop();
+    }
+
+    @Override
+    public Flux<AgentEvent> onReasoning(
+        Agent agent,
+        RuntimeContext ctx,
+        ReasoningInput input,
+        Function<ReasoningInput, Flux<AgentEvent>> next
+    ) {
+        if (config.resolvedMode() != GuardConfig.GuardMode.ENFORCE
+            || ctx == null
+            || input == null
+            || input.tools() == null
+            || input.tools().isEmpty()) {
+            return next.apply(input);
+        }
+
+        TurnToolLoopState turnState = ctx.get(TurnToolLoopState.class);
+        if (turnState == null) {
+            return next.apply(input);
+        }
+
+        if (turnState.isStripAllTools()) {
+            recordMetric("all_tools", "tools_stripped");
+            log.warn("[tool-loop-guard][enforce] stripping all {} tool schemas after repeated hard stops (sid={})",
+                input.tools().size(), ctx.getSessionId());
+            return next.apply(new ReasoningInput(input.messages(), List.of(), input.options()));
+        }
+
+        Set<String> blocked = turnState.blockedToolsSnapshot();
+        if (blocked.isEmpty()) {
+            return next.apply(input);
+        }
+
+        List<ToolSchema> kept = new ArrayList<>(input.tools().size());
+        for (ToolSchema schema : input.tools()) {
+            String name = schema != null ? schema.getName() : null;
+            if (name == null || !blocked.contains(name)) {
+                kept.add(schema);
+            }
+        }
+        if (kept.size() == input.tools().size()) {
+            return next.apply(input);
+        }
+
+        recordMetric("blocked_tool", "tools_stripped");
+        log.warn("[tool-loop-guard][enforce] stripping blocked tool schemas {} (sid={}, remaining={})",
+            blocked, ctx.getSessionId(), kept.size());
+        return next.apply(new ReasoningInput(input.messages(), List.copyOf(kept), input.options()));
     }
 
     @Override
@@ -73,6 +135,16 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
 
         for (ToolUseBlock tub : input.toolCalls()) {
             String toolName = tub.getName() != null ? tub.getName() : "";
+            if (mode == GuardConfig.GuardMode.ENFORCE
+                && (turnState.isStripAllTools() || turnState.isToolBlocked(toolName))) {
+                int interventionCount = turnState.incrementIntervention();
+                turnState.recordHardStop(toolName);
+                recordMetric("tool_blocked_retry", "tool_hard_stopped");
+                log.warn("[tool-loop-guard][enforce] intercepting blocked tool retry (sid={}, tool={}, intervention={})",
+                    ctx != null ? ctx.getSessionId() : null, toolName, interventionCount);
+                intercepted.add(new InterceptedCall(tub, buildInterventionMessage(toolName, "tool_blocked_retry", true)));
+                continue;
+            }
             String fingerprint = computeFingerprint(toolName, tub);
             String loopType = turnState.evaluateAndRecord(toolName, fingerprint, config);
             if (loopType != null) {
@@ -84,6 +156,9 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
                 } else {
                     int interventionCount = turnState.incrementIntervention();
                     boolean hardStop = interventionCount > config.maxToolLoopInterventions();
+                    if (hardStop) {
+                        turnState.recordHardStop(toolName);
+                    }
                     recordMetric(loopType, hardStop ? "tool_hard_stopped" : "tool_intercepted");
                     log.warn("[tool-loop-guard][enforce] intercepting tool call (sid={}, tool={}, type={}, intervention={})",
                         ctx != null ? ctx.getSessionId() : null, toolName, loopType, interventionCount);
@@ -208,9 +283,40 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
         private final Deque<String> recentFingerprints = new ArrayDeque<>(MAX_HISTORY_SIZE + 1);
         private final Map<String, Integer> totalFingerprintCounts = new HashMap<>();
         private final Map<String, Integer> consecutiveErrorCounts = new HashMap<>();
+        private final Set<String> blockedTools = new HashSet<>();
         private String lastFingerprint;
         private int consecutiveSameCount;
         private int interventionCount;
+        private int hardStopCount;
+        private boolean stripAllTools;
+
+        synchronized void recordHardStop(String toolName) {
+            hardStopCount++;
+            if (toolName != null && !toolName.isBlank()) {
+                if (!blockedTools.add(toolName)) {
+                    stripAllTools = true;
+                }
+            }
+            if (hardStopCount >= STRIP_ALL_HARD_STOP_THRESHOLD) {
+                stripAllTools = true;
+            }
+        }
+
+        synchronized boolean isToolBlocked(String toolName) {
+            return toolName != null && !toolName.isBlank() && blockedTools.contains(toolName);
+        }
+
+        synchronized boolean isStripAllTools() {
+            return stripAllTools;
+        }
+
+        synchronized boolean hasHardStop() {
+            return hardStopCount > 0;
+        }
+
+        synchronized Set<String> blockedToolsSnapshot() {
+            return blockedTools.isEmpty() ? Set.of() : Set.copyOf(blockedTools);
+        }
 
         synchronized String evaluateAndRecord(String toolName, String fingerprint, GuardConfig.LoopGuardConfig cfg) {
             if (fingerprint.equals(lastFingerprint)) {
