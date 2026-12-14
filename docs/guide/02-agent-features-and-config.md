@@ -208,7 +208,7 @@ Agent 支持 **两层动态技能仓库** + **请求级灵活调度**：
 | 协议 / 模式 | 开启配置 | 入口端点 | 典型用途 |
 |-------------|----------|----------|----------|
 | **Durable SSE（默认）** | 默认开启 | `POST /threads/chat` 等 | 面向业务前端的主对话协议，支持全部平台高级特性 |
-| **AG-UI 协议面** | `AGENT_AGUI_ENABLED=true` | `POST /agui/runs`、`GET /agui/threads/{id}/events`、`GET /debug-agui/`（AG-UI 调试页，页面常驻、功能依赖本开关） | 对接 CopilotKit 等标准 AG-UI 前端框架，与原生面共享会话与 HITL 状态 |
+| **AG-UI 协议面** | 默认开启（`AGENT_AGUI_ENABLED` 缺省 `true`，显式置 `false` 关闭） | `POST /agui/runs`、`GET /agui/threads/{id}/events`（`/debug-agui/` 调试页由 `AGENT_DEBUG_AGUI_ENABLED`（默认 false）单独装配，与本开关解耦） | 对接 CopilotKit 等标准 AG-UI 前端框架，与原生面共享平台能力；会话首次创建即锁定协议（`agui`/`native`），跨协议请求返回 409 `protocol_mismatch`（详见 04-frontend-integration「会话级协议锁定约束」） |
 | **A2A v1.0.0** | 默认开启 | `GET /.well-known/agent-card.json`、`POST /`（JSON-RPC） | 标准 Agent-to-Agent 互联；*注意：A2A 通道不支持 `ask` 类 HITL 工具* |
 | **A2A 幂等 Job** | `AGENT_A2A_JOB_ENABLED=true` + `AGENT_A2A_JOB_TOKEN` | `POST/GET /a2a/jobs` | 基于 Redis 原子状态机的幂等异步任务入口（认证头 `Agent-A2A-Job-Token`） |
 | **Agent Protocol（远程子 Agent）** | `AGENT_PROTOCOL_ENABLED=true` + `AGENT_PROTOCOL_AUTH_TOKEN` | `POST/GET /tasks*` | 作为 Member 接受 Lead Agent 的远程 `agent_spawn` 委派与事件回流（认证头 `X-Agent-Protocol-Token`）；Lead 侧通过 `AGENT_REMOTE_HEADERS_JSON` 注入下游认证头 |

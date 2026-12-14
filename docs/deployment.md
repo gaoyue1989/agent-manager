@@ -278,7 +278,11 @@ docs/design/sandbox-skills-syncd-design-261112.md（排障 runbook 见其 §10.4
    `oaf-{name}-svc.agent-platform.svc`（或集群内网段），否则守护拉取持续退避、store 无库（fail-open）。
 3. **建池**（默认开启）：池名 `{name}-pool`（与服务绑定唯一校验），主镜像填上述 tag。创建池表单
    （或同契约 admin API）可逐项覆盖：主镜像 `image`、两个 initContainer 镜像 `taskExecutorImage` /
-   `execdImage`（留空 = 平台默认 `SANDBOX_TASK_EXECUTOR_IMAGE`/`SANDBOX_EXECD_IMAGE`，见 /settings 表 → 仍无则内置 `release-1.1.0` installer 缺省）、技能同步三键
+   `execdImage`（留空 = 平台默认 `SANDBOX_TASK_EXECUTOR_IMAGE`/`SANDBOX_EXECD_IMAGE`，见 /settings 表
+   → 再回落 backend env 同名键（主镜像 `image` 同理回落 `SANDBOX_IMAGE`；三者可经 charts/oaf-platform
+   `backend.sandbox.image`/`backend.sandbox.taskExecutorImage`/`backend.sandbox.execdImage` 注入）
+   → 仍无则内置缺省（init 镜像 `docker.io/opensandbox/task-executor:release-1.1.0` /
+   `docker.io/opensandbox/execd:release-1.1.0`，主镜像 `opensandbox/code-interpreter:v1.1.0`））、技能同步三键
    `skillsync.baseUrl/interval/storeDir`（留空 = `{k8s名}-svc.{ns}.svc` 派生 / `1m` / 不注入即守护
    缺省 `/skills-store`）。建池请求缺省即注入两键并开启 commandWrapper，无需手填；`extraEnv` 仍作
    其余 `SKILLSYNC_*` 键的覆盖通道（只收非空 value）；`disableSyncd: true` 显式关闭（与

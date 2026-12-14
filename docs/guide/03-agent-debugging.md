@@ -10,7 +10,7 @@ Agent 发布为 `running` 状态后，可以通过**控制台内嵌调试**、**
 |------|------------------------------------------|--------------------------------------------------|--------------------------------------------------|
 | **访问路径** | 控制台 `/console/agents/{id}?tab=debug` | 直接访问 `{Agent Endpoint}/debug/`（末尾带斜杠） | 直接访问 `{Agent Endpoint}/debug-agui/`（末尾带斜杠；router 子路径 / host 域名两模式均直达业务面） |
 | **用户身份** | 自动以当前登录用户注入 `X-User-Id: u-{uid}` | 顶部支持切换调试 User ID 与会话模型 Picker（网关开启鉴权时以网关身份为准） | 顶部可切换 User ID（默认 `debug-user`）、会话 Thread、Model 与 Skills/Tools 白名单（网关开启鉴权时以网关身份为准） |
-| **定位与能力** | 业务使用方日常验证：多轮对话、HITL 确认卡、文件上传/下载、思维链与工具时间线 | 研发/运维全栈排障：提供 **11 大调试模块**（对话、工具、MCP、技能、模型、记忆、沙箱、工作区、配置、数据库、日志） | 研发对接自测：CopilotKit v2 真实客户端经 `/agui/runs` 对话，右侧「事件流 / 对等验证 / 多 Agent / 跨面检查」四页签，「一键对等验证」执行 P1–P8（AG-UI 与 `/threads/chat` 流式对等、跨面可见性、断联续传、模型校验、附件 fileIds、Skills/Tools 白名单、HITL resume 预检、单轮停止联动）；**前置 `AGENT_AGUI_ENABLED=true`**（默认 false，未开启时 `/agui/*` 不装配、页面不可用）。区别于 `/debug/` Chat 模块内置的 AG-UI 协议开关（static/debug/js/agui.js，平台自写 AG-UI→原生词表翻译），本页用真实 CopilotKit SDK 验证标准客户端对接 |
+| **定位与能力** | 业务使用方日常验证：多轮对话、HITL 确认卡、文件上传/下载、思维链与工具时间线 | 研发/运维全栈排障：提供 **11 大调试模块**（对话、工具、MCP、技能、模型、记忆、沙箱、工作区、配置、数据库、日志） | 研发对接自测：CopilotKit v2 真实客户端经 `/agui/runs` 对话，右侧「事件流 / 对等验证 / 多 Agent / 跨面检查」四页签，「一键对等验证」执行 P1–P8（AG-UI 与 `/threads/chat` 流式对等、会话协议绑定、断联续传、模型校验、附件 fileIds、Skills/Tools 白名单、HITL resume 预检、单轮停止联动）；页面由 `AGENT_DEBUG_AGUI_ENABLED`（默认 false）独立装配，与协议面开关解耦（协议面 `AGENT_AGUI_ENABLED` 已默认开启），页面开关未开启时 `/debug-agui/*` 路由不装配。区别于 `/debug/` Chat 模块内置的 AG-UI 协议开关（static/debug/js/agui.js，平台自写 AG-UI→原生词表翻译），本页用真实 CopilotKit SDK 验证标准客户端对接 |
 | **运营监控** | 控制台「会话」/「记忆」Tab | 点击右上角跳转独立只读页 **`{Endpoint}/monitor/`**（跨用户概览与范围过滤、工具调用统计、异常会话筛选、全文正文检索、问答 CSV 导出与 Trace 入口） | 无（使用 `/monitor/`） |
 
 > **提示**：三种入口均直连业务运行时，**不经过控制面后端**。

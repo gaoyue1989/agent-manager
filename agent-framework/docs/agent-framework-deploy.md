@@ -339,6 +339,15 @@ K8s Pod 内连接容器外 MySQL 需使用 Docker 网关 IP `172.20.0.1` 代替 
 | `AGENT_COMPACTION_KEEP_MESSAGES` | int | `10` | ⚠️ 不再被消费；自适应压缩保留条数硬编码 10，且保留尾实际按 keepTokens（≈15%×T3 经 CJK 换算缩放）截断（机制详见 [adaptive-compaction-optimization.md](../../docs/implementation/adaptive-compaction-optimization.md) §3） |
 | `AGENT_COMPACTION_FLUSH_BEFORE_COMPACT` | bool | `true` | 压缩前先刷写记忆（记忆关闭时失效） |
 | `AGENT_COMPACTION_OFFLOAD_BEFORE_COMPACT` | bool | `true` | 压缩前先落盘会话 |
+| `AGENT_COMPACTION_SOFT_CAP_TOKENS` | int | `240000` | 自适应压缩可调上限 T3 硬顶（见上 `AGENT_COMPACTION_TRIGGER_TOKENS` 说明） |
+| `AGENT_COMPACTION_MODEL_ID` | string | 空 | 压缩专用模型（空 = 复用会话模型） |
+| `AGENT_COMPACTION_SUMMARY_PROMPT` | string | 空 | 压缩总结提示词覆盖（空 = 内置默认） |
+| `AGENT_TOOL_EVICTION_ENABLED` | bool | `true` | 工具列表字符预算裁剪总开关 |
+| `AGENT_TOOL_EVICTION_MAX_CHARS` | int | `80000` | 工具列表注入字符预算上限 |
+| `AGENT_TOOL_EVICTION_PREVIEW_CHARS` | int | `2000` | 被裁剪工具的说明预览字符数 |
+| `AGENT_PLAN_MODE_ENABLED` | bool | `true` | Plan 模式工具启用 |
+| `AGENT_SKILL_MANAGE_ENABLED` | bool | `true` | 技能管理工具启用（绑 `agent.harness.skill-manage-enabled`） |
+| `AGENT_WEB_SEARCH_ENABLED` | bool | `false` | Web 搜索工具启用（绑 `agent.harness.web-search-enabled`） |
 | `AGENT_DB_POOL_MAX_SIZE` | int | `10` | HikariCP 最大连接数 |
 | `AGENT_DB_POOL_MIN_IDLE` | int | `2` | HikariCP 最小空闲连接 |
 | `AGENT_DB_POOL_CONNECTION_TIMEOUT_MS` | int | `30000` | 取连接超时（毫秒） |
@@ -399,20 +408,22 @@ K8s Pod 内连接容器外 MySQL 需使用 Docker 网关 IP `172.20.0.1` 代替 
 | `AGENT_A2A_JOB_RETENTION_HOURS` | int | `24` | 完成态映射保留小时（幂等窗口） |
 | `AGENT_A2A_JOB_MAX_CONCURRENT` | int | `32` | 并发准入上限（每 Job 占 2 个 Tomcat 线程，防自环死锁） |
 
-#### 4.1.14 AG-UI 协议输出面（`agent.agui.*`，默认关闭）
+#### 4.1.14 AG-UI 协议输出面（`agent.agui.*`，默认开启）
 
-> 2026-10-24 新增（[agui-native-parity-design.md](agui-native-parity-design.md)）。enabled=false 时
-> 零装配（端点 404、无 codec bean、无存储行为变化）；true 时暴露 `POST /agui/runs` +
-> `GET /agui/threads/{id}/events`，事件与 native 面同流双编码，断联续传/HITL/turn 仲裁全复用。
-> 事件词表权威见 [api-frontend-sse.md](api-frontend-sse.md) §15。
+> 2026-10-24 新增（[agui-native-parity-design.md](agui-native-parity-design.md)）。默认开启
+> （显式 `AGENT_AGUI_ENABLED=false` 关闭，端点不注册返回 404）；暴露 `POST /agui/runs` +
+> `GET /agui/threads/{id}/events`，事件按会话协议单编码落 Redis，断联续传/HITL/turn 仲裁全复用；
+> Flyway V29 `session_user.protocol` 会话级锁定（`native`/`agui`），跨协议调用返回 409
+> `protocol_mismatch`。事件词表权威见 [api-frontend-sse.md](api-frontend-sse.md) §15。
 
 | 变量 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `AGENT_AGUI_ENABLED` | bool | `false` | 总开关（绑 `agent.agui.enabled`；`@ConditionalOnProperty` 控制装配） |
+| `AGENT_AGUI_ENABLED` | bool | `true` | 总开关（绑 `agent.agui.enabled`；`@ConditionalOnProperty` matchIfMissing=true） |
 | `AGENT_AGUI_EMIT_TOKEN_USAGE` | bool | `true` | RUN_FINISHED 携带 token 用量（绑 `agent.agui.emit-token-usage`） |
 | `AGENT_AGUI_EMIT_TOOL_CALL_ARGS` | bool | `true` | TOOL_CALL 帧携带参数增量（绑 `agent.agui.emit-tool-call-args`） |
 | `AGENT_AGUI_ENABLE_REASONING` | bool | `true` | THINKING 增量下发（绑 `agent.agui.enable-reasoning`） |
 | `AGENT_AGUI_EMIT_SUBAGENT_EVENTS_AS_NATIVE` | bool | `false` | 子 agent 事件按 native 词表透出（绑 `agent.agui.emit-subagent-events-as-native`） |
+| `AGENT_DEBUG_AGUI_ENABLED` | bool | `false` | `/debug-agui` 调试页独立装配开关（绑 `agent.debug.agui-enabled`，DebugAguiController 独立条件注解；与 `agent.agui.enabled` 解耦，false 时 `/debug-agui/*` 路由不装配） |
 
 #### 4.1.15 单轮停止（`agent.turn-stop.*`）
 
@@ -458,6 +469,72 @@ K8s Pod 内连接容器外 MySQL 需使用 Docker 网关 IP `172.20.0.1` 代替 
 | `AGENT_MCP_HEALTH_INTERVAL_SECONDS` | int | `30` | MCP 连接看门狗探活周期（秒，≤0 关闭） |
 | `AGENT_MCP_HEALTH_TIMEOUT_SECONDS` | int | `5` | 单次 MCP `listTools` 探活超时（秒） |
 | `MANAGEMENT_SERVER_PORT` | int | `9091` | Spring Boot Actuator 独立管理端口（暴露 `health,metrics,prometheus`） |
+
+#### 4.1.19 模型可靠性守卫（`agent.guard.*`，见 [model-reliability-guard-design.md](model-reliability-guard-design.md) / [jev-missing-tool-guard-261211.md](../../docs/design/jev-missing-tool-guard-261211.md)）
+
+循环守卫（loop，15 键，`GuardConfig.LoopGuardConfig`）：检测模型输出/工具循环并按模式干预。
+
+| 变量 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `AGENT_GUARD_LOOP_ENABLED` | bool | `true` | 循环守卫总开关 |
+| `AGENT_GUARD_LOOP_MODE` | enum | `enforce` | `enforce`（拦截干预）/ `shadow`（仅观测） |
+| `AGENT_GUARD_LOOP_WINDOW_CHARS` | int | `2048` | 重复检测滑动窗口字符数 |
+| `AGENT_GUARD_LOOP_CHECK_INTERVAL_CHARS` | int | `24` | 检测间隔字符数 |
+| `AGENT_GUARD_LOOP_MIN_WINDOW_CHARS` | int | `128` | 窗口最小值（下限钳制） |
+| `AGENT_GUARD_LOOP_MIN_SUBSTRING_LEN` | int | `16` | 子串重复检测最小长度 |
+| `AGENT_GUARD_LOOP_MAX_SUBSTRING_LEN` | int | `128` | 子串重复检测最大长度 |
+| `AGENT_GUARD_LOOP_SUBSTRING_REPEAT_THRESHOLD` | int | `3` | 子串重复触发阈值 |
+| `AGENT_GUARD_LOOP_SENTENCE_REPEAT_THRESHOLD` | int | `5` | 句子重复触发阈值 |
+| `AGENT_GUARD_LOOP_MAX_REPETITION_RETRIES` | int | `1` | 重复干预后允许的重试次数 |
+| `AGENT_GUARD_LOOP_TOOL_SAME_ARGS_CONSECUTIVE_LIMIT` | int | `3` | 同参数工具连续调用上限 |
+| `AGENT_GUARD_LOOP_TOOL_SAME_ARGS_TOTAL_LIMIT` | int | `4` | 同参数工具累计调用上限 |
+| `AGENT_GUARD_LOOP_TOOL_CONSECUTIVE_ERROR_LIMIT` | int | `3` | 工具连续报错上限 |
+| `AGENT_GUARD_LOOP_MAX_TOOL_LOOP_INTERVENTIONS` | int | `2` | 单 turn 工具循环干预次数上限 |
+| `AGENT_GUARD_LOOP_EXEMPT_TOOLS` | string (csv) | `browser_snapshot,*_status,get_*_status` | 豁免工具通配名单 |
+
+漏调工具守卫（missing-tool，14 键，`GuardConfig.MissingToolGuardConfig`）：模型应调未调工具时经外部判定模型评审。
+
+| 变量 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `AGENT_GUARD_MISSING_TOOL_ENABLED` | bool | `false` | 漏调工具守卫总开关 |
+| `AGENT_GUARD_MISSING_TOOL_MODE` | enum | `shadow` | `shadow`（仅记录）/ `enforce`（nudge 干预） |
+| `AGENT_GUARD_MISSING_TOOL_ENDPOINT` | url | `https://api.siliconflow.cn/v1/systemone` | 判定模型 API 端点 |
+| `AGENT_GUARD_MISSING_TOOL_API_KEY` | string | 空 | 判定模型 API Key |
+| `AGENT_GUARD_MISSING_TOOL_MODEL_ID` | string | `Kev-4b` | 判定模型 ID |
+| `AGENT_GUARD_MISSING_TOOL_TIMEOUT_MS` | int | `5000` | 判定请求超时（毫秒） |
+| `AGENT_GUARD_MISSING_TOOL_MIN_CONFIDENCE` | double | `0.75` | 判定成立的最小置信度 |
+| `AGENT_GUARD_MISSING_TOOL_CLARIFY_SUPPRESS_THRESHOLD` | double | `0.65` | 低置信度抑制澄清的阈值 |
+| `AGENT_GUARD_MISSING_TOOL_CHOICE_MIN_CONFIDENCE` | double | `0.30` | 建议选项最低置信度 |
+| `AGENT_GUARD_MISSING_TOOL_MAX_NUDGES` | int | `2` | 单 turn 最大 nudge 次数 |
+| `AGENT_GUARD_MISSING_TOOL_JUDGE_ALL` | bool | `false` | 全量评审（false = 仅评审疑似漏调轮） |
+| `AGENT_GUARD_MISSING_TOOL_SHORT_REPLY_MAX_CHARS` | int | `400` | 短回复判定上限字符 |
+| `AGENT_GUARD_MISSING_TOOL_MAX_CONCURRENT_JUDGES` | int | `16` | 判定并发上限 |
+| `AGENT_GUARD_MISSING_TOOL_LOG_RETENTION_DAYS` | int | `14` | `guard_judge_log` 表保留天数（真实保留期键；注意不存在 `AGENT_CLEANUP_GUARD_JUDGE_LOG_RETENTION_DAYS`） |
+
+每 turn 动态系统提示词开关（`@Value` 直读 env，非 `agent.harness.*`；V25 per-turn systemPrompt，4e4b7a58）：
+
+| 变量 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `AGENT_TURN_SYSTEM_PROMPT_ENABLED` | bool | `false` | 开启后 `/threads/chat` body `systemPrompt` 与 AG-UI `POST /agui/runs`（`forwardedProps.systemPrompt`/顶层）按轮追加人设提示词（65536 上限，超限 `system_prompt_too_long`）；关闭时忽略并打 WARN。HITL 挂起快照进 `confirm_context.system_prompt`（Flyway V25/V26），resume 自动继承 |
+
+#### 4.1.20 技能存储后端（`agent.skills.storage`，`SkillStorageProperties.java`，issue #931，9bb973b1/8ecd7326）
+
+技能包存储后端与 staging 同步；与 §4.1.5 的 `FILE_STORAGE_S3_*` 同源回落，且 `SKILL_STORAGE_S3_PREFIX`
+与 `FILE_STORAGE_S3_PREFIX` 同桶时启动期校验不得重叠或嵌套（见 §4.1.5）：
+
+| 变量 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `SKILL_STORAGE_TYPE` | enum | `local` | 技能存储后端：`local` / `s3` |
+| `SKILL_STAGING_DIR` | path | `/oaf-skills-staging` | 技能 staging 目录（local 后端落盘根） |
+| `OAF_PACKAGE_VERSION` | string | 空 | OAF 包版本标记（空 = 不限定） |
+| `SKILL_STORAGE_S3_ENDPOINT` | string | 空 | S3 endpoint（缺省回落 `FILE_STORAGE_S3_ENDPOINT`） |
+| `SKILL_STORAGE_S3_ACCESS_KEY` | string | 空 | S3 AccessKey（缺省回落 `FILE_STORAGE_S3_ACCESS_KEY`） |
+| `SKILL_STORAGE_S3_SECRET_KEY` | string | 空 | S3 SecretKey（缺省回落 `FILE_STORAGE_S3_SECRET_KEY`） |
+| `SKILL_STORAGE_S3_BUCKET` | string | `agent-files` | S3 Bucket（缺省回落 `FILE_STORAGE_S3_BUCKET`） |
+| `SKILL_STORAGE_S3_PREFIX` | string | 空 | S3 对象路径前缀（与 `FILE_STORAGE_S3_PREFIX` 同桶时启动期校验不重叠） |
+| `SKILL_STORAGE_S3_REGION` | string | 空 | S3 Region（缺省回落 `FILE_STORAGE_S3_REGION`） |
+| `SKILL_SYNC_INTERVAL_MS` | int | `5000` | 技能同步轮询间隔（毫秒） |
+| `SKILL_UPGRADE_POLICY` | enum | `merge` | 技能升级策略：`merge` / 其他值按覆盖处理 |
 
 ### 4.2 AGENTS.md 配置字段
 
@@ -585,6 +662,8 @@ LLM 推理 → 选择工具 (如 get_weather)
 | POST | `/threads/chat` | 单次流 SSE 对话（唯一对话入口，sessionId 在 body，支持 fileIds / model） |
 | POST | `/threads/{sid}/confirm` / `/confirm-stream` | HITL 人工确认（同步 / 流式） |
 | POST | `/threads/{sid}/stop` | 跨副本协作式单轮停止（写 `turn_stop` 表由属主副本消费 interrupt，以 `cancelled` 终态帧收口；202/404/409/503，`AGENT_TURN_STOP_ENABLED=false` 时 503） |
+| POST | `/agui/runs` | AG-UI 协议 run（SSE，`text/event-stream`；**默认开启**，`AGENT_AGUI_ENABLED=false` 时 404；跨协议调用返回 SSE RUN_ERROR 帧 `PROTOCOL_MISMATCH`） |
+| GET | `/agui/threads/{id}/events` | AG-UI 续传端点（SSE，`?afterSeq=&runId=` 回放/追赶/终态探测；跨协议调用返回 HTTP 409 `protocol_mismatch`） |
 | POST | `/files/upload` | 文件上传 |
 | GET | `/files/{fileId}` | 文件下载/预览（`?inline=1` 内联） |
 | GET/POST | `/models` | 托管模型列表 / 新建（会话模型选择器的数据源） |
