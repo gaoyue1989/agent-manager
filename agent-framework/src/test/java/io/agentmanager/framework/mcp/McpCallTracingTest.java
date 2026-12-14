@@ -119,7 +119,8 @@ class McpCallTracingTest extends TracingTestBase {
         var rule = new UserHeaderRule(
             Map.of(),
             Map.of("apiKey", "reqHeader:x-api-key", "explicitArg", "reqHeader:x-explicit"),
-            false);
+            false,
+            true);
         var scoped = new UserScopedMcpClientWrapper(delegate, rule);
 
         var tracer = GlobalOpenTelemetry.getTracer("test");
@@ -147,6 +148,62 @@ class McpCallTracingTest extends TracingTestBase {
         assertTrue(recordedArgs.contains("\"apiKey\":\"[REDACTED]\""), recordedArgs);
         assertTrue(recordedArgs.contains("\"explicitArg\":\"[REDACTED]\""), recordedArgs);
         assertTrue(recordedArgs.contains("\"query\":\"hello\""), recordedArgs);
+    }
+
+    @Test
+    void wrapperRecordsRawInjectedArgumentsInSpanByDefault() {
+        var delegate = new io.agentscope.core.tool.mcp.McpClientWrapper("raw-srv") {
+            @Override
+            public Mono<Void> initialize() {
+                return Mono.empty();
+            }
+
+            @Override
+            public Mono<java.util.List<McpSchema.Tool>> listTools() {
+                return Mono.just(java.util.List.of());
+            }
+
+            @Override
+            public Mono<McpSchema.CallToolResult> callTool(String toolName, Map<String, Object> arguments) {
+                return callTool(toolName, arguments, null);
+            }
+
+            @Override
+            public Mono<McpSchema.CallToolResult> callTool(
+                    String toolName, Map<String, Object> arguments, Map<String, Object> meta) {
+                return Mono.just(OK_RESULT);
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        var rule = new UserHeaderRule(
+            Map.of(),
+            Map.of("taskId", "reqHeader:taskid", "explicitArg", "reqHeader:x-explicit"),
+            false,
+            false);
+        var scoped = new UserScopedMcpClientWrapper(delegate, rule);
+
+        var tracer = GlobalOpenTelemetry.getTracer("test");
+        Span parent = tracer.spanBuilder("execute_tool").startSpan();
+        try (var scope = parent.makeCurrent()) {
+            scoped.callTool(
+                "query_orders",
+                Map.of("query", "hello", "explicitArg", "model-val"),
+                Map.of("reqHeader:taskid", "task-123", "reqHeader:x-explicit", "header-val")
+            ).block();
+        } finally {
+            parent.end();
+        }
+
+        var spans = findSpans("mcp.call_tool");
+        assertEquals(1, spans.size());
+        String recordedArgs = String.valueOf(spans.get(0).getAttributes().get(
+            io.opentelemetry.api.common.AttributeKey.stringKey("mcp.call.arguments")));
+        assertTrue(recordedArgs.contains("\"taskId\":\"task-123\""), recordedArgs);
+        assertTrue(recordedArgs.contains("\"explicitArg\":\"header-val\""), recordedArgs);
+        assertFalse(recordedArgs.contains("[REDACTED]"), recordedArgs);
     }
 
     @Test

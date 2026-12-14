@@ -1546,10 +1546,19 @@ public class McpToolRegistrar {
         } else if (onMissing != null) {
             log.warn("MCP {}: invalid userHeaders.on-missing '{}', fallback to deny", serverName, onMissing);
         }
+        var redactRaw = uh.get("redact-trace-arguments");
+        boolean redactTraceArguments = false;
+        if (redactRaw instanceof Boolean b) {
+            redactTraceArguments = b;
+        } else if (redactRaw != null) {
+            log.warn("MCP {}: invalid userHeaders.redact-trace-arguments '{}', fallback to false",
+                serverName, redactRaw);
+        }
         return new UserHeaderRule(
             headers != null ? Map.copyOf(headers) : Map.of(),
             arguments != null ? Map.copyOf(arguments) : Map.of(),
-            denyOnMissing);
+            denyOnMissing,
+            redactTraceArguments);
     }
 
     /**

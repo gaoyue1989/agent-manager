@@ -146,7 +146,7 @@ class McpUserHeaderInjectionTest {
         assertNotNull(inner);
         clients.add(inner);
         return new UserScopedMcpClientWrapper(inner,
-            new UserHeaderRule(headers, Map.of(), denyOnMissing));
+            new UserHeaderRule(headers, Map.of(), denyOnMissing, false));
     }
 
     private List<Recorded> callsTo(String method) {

@@ -88,6 +88,26 @@ class McpToolRegistrarUserHeadersTest {
 
         assertNotNull(rule);
         assertFalse(rule.denyOnMissing());
+        assertFalse(rule.redactTraceArguments());
+    }
+
+    @Test
+    void shouldParseRedactTraceArgumentsWithDefaultFalse() {
+        var enabled = registrar.parseUserHeaders(
+            Map.of("userHeaders", Map.of(
+                "arguments", Map.of("taskId", "reqHeader:taskid"),
+                "redact-trace-arguments", true)),
+            "srv");
+        assertNotNull(enabled);
+        assertTrue(enabled.redactTraceArguments());
+
+        var invalid = registrar.parseUserHeaders(
+            Map.of("userHeaders", Map.of(
+                "arguments", Map.of("taskId", "reqHeader:taskid"),
+                "redact-trace-arguments", "yes")),
+            "srv");
+        assertNotNull(invalid);
+        assertFalse(invalid.redactTraceArguments());
     }
 
     @Test
