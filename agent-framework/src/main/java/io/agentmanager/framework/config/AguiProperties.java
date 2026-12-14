@@ -14,7 +14,6 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * <p>不提供 {@code interrupt-on-disconnect}：自建控制层天然「断连不杀 run」
  * （事件照常落库、客户端经 /agui/threads/{id}/events 续传），语义固定无开关。
  *
- * @param enabled                  总开关，默认 false（关闭零装配）
  * @param emitTokenUsage           token 用量 → CUSTOM(token_usage)
  * @param emitToolCallArgs         TOOL_CALL_ARGS 参数增量帧
  * @param enableReasoning          THINKING_* → REASONING_MESSAGE_*
@@ -22,7 +21,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  */
 @ConfigurationProperties(prefix = "agent.agui")
 public record AguiProperties(
-    @DefaultValue("false") boolean enabled,
+    @DefaultValue("true") boolean enabled,
     @DefaultValue("true") boolean emitTokenUsage,
     @DefaultValue("true") boolean emitToolCallArgs,
     @DefaultValue("true") boolean enableReasoning,

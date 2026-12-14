@@ -9,6 +9,7 @@ import { chat, status, subscribe, history, confirmSync, stop, injectContext, llm
 import { waitTerminal, textOf, pollUntil } from '../lib/matchers.js';
 import { seqMonotonic, type Frame } from '../lib/sse.js';
 import { createApprovalApp } from '../lib/client.js';
+import { aguiRun, aguiEvents, interruptsOf, waitAguiTerminal } from '../lib/agui.js';
 
 // 每用例一稳定用户（sandbox-pool-opensandbox-design PR-D：multi env QUOTA=2，跨用例共享用户会
 // 配额爆仓——R 组断言的「同用户跨会话」语义在单用例内保持不变）。按用例标题稳定派生：
@@ -194,4 +195,58 @@ test('STP2 跨副本停止：B 直发 stop → A 流收到 cancelled → status/
   const next = chat({ message: `[E2E:plain]`, userId: U(), sessionId: sid, timeoutMs: 60_000 });
   await waitTerminal(next);
   expect(next.terminal?.type, `停止后新 turn 终态异常: ${JSON.stringify(next.terminal)}`).toBe('done');
+});
+
+test('AG-R1 跨副本回放：A 副本执行 AG-UI run → B 副本 events 端点全量回放', async () => {
+  const sid = sessionIdFor(`agr1-${uniq()}`);
+  const run = aguiRun({ threadId: sid, message: '[E2E:plain]', userId: U(), base: REPLICA_A });
+  await waitAguiTerminal(run);
+  const runTypes = run.frames.map(f => f.type);
+  expect(runTypes[0]).toBe('RUN_STARTED');
+  expect(runTypes[runTypes.length - 1]).toBe('RUN_FINISHED');
+
+  const replay = aguiEvents(sid, 0, undefined, U(), REPLICA_B);
+  await waitAguiTerminal(replay);
+  const rTypes = replay.frames.map(f => f.type);
+  const startedIdx = rTypes.indexOf('RUN_STARTED');
+  const textIdx = rTypes.indexOf('TEXT_MESSAGE_CONTENT');
+  const finishedIdx = rTypes.lastIndexOf('RUN_FINISHED');
+  expect(startedIdx).toBeGreaterThanOrEqual(0);
+  expect(textIdx).toBeGreaterThan(startedIdx);
+  expect(finishedIdx).toBeGreaterThan(textIdx);
+  const seqs = replay.frames.map(f => (f as { seq?: number }).seq ?? 0);
+  for (let i = 1; i < seqs.length; i++) {
+    expect(seqs[i]).toBeGreaterThanOrEqual(seqs[i - 1]);
+  }
+});
+
+test('AG-R2 跨副本 HITL：A 副本权限挂起 → B 副本 resume[] 批准恢复', async () => {
+  const app = await createApprovalApp(BASE);
+  const sid = sessionIdFor(`agr2-${uniq()}`);
+  const ask = aguiRun({
+    threadId: sid,
+    message: `[E2E:hitl:submit](${app})`,
+    userId: U(),
+    base: REPLICA_A,
+    timeoutMs: 120_000,
+  });
+  const askFinished = await waitAguiTerminal(ask);
+  expect(askFinished?.type).toBe('RUN_FINISHED');
+  const interrupts = interruptsOf(askFinished);
+  expect(interrupts.length).toBeGreaterThan(0);
+  const interruptId = String(interrupts[0].id);
+  await new Promise(r => setTimeout(r, 800));
+
+  const resume = aguiRun({
+    threadId: sid,
+    resume: [{ interruptId, status: 'resolved', payload: { approved: true } }],
+    userId: U(),
+    base: REPLICA_B,
+    timeoutMs: 120_000,
+  });
+  await waitAguiTerminal(resume);
+  const rTypes = resume.frames.map(f => f.type);
+  expect(rTypes).toContain('TOOL_CALL_RESULT');
+  expect(rTypes[rTypes.length - 1]).toBe('RUN_FINISHED');
+  expect(interruptsOf(resume.frames[resume.frames.length - 1])).toHaveLength(0);
 });
