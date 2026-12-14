@@ -100,25 +100,77 @@ assert_eq "usage 连接条数=1（无重复）" \
 MODELS=$(req GET "/console/workspaces/$WS/model-connections/models?serviceId=$SVC" "" "$TOKEN")
 assert_contains "Agent models 含下发连接名" "$MODELS" "conn-a-$TS"
 
+# ---- structuredOutputMode（#1104）：POST 合法/非法 + 交付契约 PATCH→pending→deliver→synced ----
+C4=$(req POST /console/workspaces/$WS/model-connections \
+  "{\"name\":\"conn-so-$TS\",\"modelId\":\"$LLM_MODEL\",\"baseUrl\":\"$LLM_BASE\",\"apiKey\":\"$LLM_KEY\",\"structuredOutputMode\":\"off\"}" "" "$TOKEN")
+assert_eq "POST structuredOutputMode=off 回显" "$(echo "$C4" | jqr "['data']['structuredOutputMode']")" "off"
+assert_contains "console 列表回显 structuredOutputMode（camelCase connView）" \
+  "$(req GET /console/workspaces/$WS/model-connections "" "$TOKEN")" '"structuredOutputMode":"off"'
+assert_eq "POST 非法 structuredOutputMode 400" "$(code POST /console/workspaces/$WS/model-connections \
+  "{\"name\":\"conn-so-bad-$TS\",\"modelId\":\"m\",\"baseUrl\":\"http://x/v1\",\"structuredOutputMode\":\"bogus\"}" "" "$TOKEN")" "400"
+req PATCH /console/workspaces/$WS/model-connections/$C1_ID '{"structuredOutputMode":"off"}' "" "$TOKEN" >/dev/null
+SO_PEND=$(req GET /console/workspaces/$WS/model-connections/usage "" "$TOKEN" | python3 -c "
+import sys,json
+rows=json.load(sys.stdin)['data']
+row=[r for r in rows if r['serviceId']==$SVC][0]
+print(row['connections'][0]['status'])")
+assert_eq "PATCH structuredOutputMode 后 delivery 回 pending" "$SO_PEND" "pending"
+ensure_verified "$TOKEN" "$WS" "$C1_ID" >/dev/null
+req POST /console/workspaces/$WS/model-connections/$C1_ID/deliver "{\"serviceId\":$SVC}" "" "$TOKEN" >/dev/null
+SO_SYNC=$(req GET /console/workspaces/$WS/model-connections/usage "" "$TOKEN" | python3 -c "
+import sys,json
+rows=json.load(sys.stdin)['data']
+row=[r for r in rows if r['serviceId']==$SVC][0]
+print(row['connections'][0]['status'])")
+assert_eq "deliver 后 delivery 回 synced" "$SO_SYNC" "synced"
+# 跨服务交付契约：真实 af /models/{id} 详情回读 structured_output_mode（snake_case，managedView）。
+# console models 端点仅透传 af 列表（无该字段），须 port-forward 直连 af 详情端点；
+# mock 兜底镜像无此字段，跳过。
+if runtime_is_real && [ "$KUBE_OK" = "1" ]; then
+  SO_SHORT=$(req GET /console/workspaces/$WS/agents/$SVC "" "$TOKEN" | jqr "['data']['shortName']")
+  SO_REMOTE=$(echo "$MODELS" | python3 -c "import sys,json;print([m['id'] for m in json.load(sys.stdin)['data']['models'] if m.get('name')=='conn-a-$TS'][0])" 2>/dev/null)
+  SO_POD=$(kubectl -n $KNS get pod -l "app.kubernetes.io/name=oaf-$SO_SHORT" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+  [ -z "$SO_POD" ] && SO_POD=$(kubectl -n $KNS get pod -l "app=$SO_SHORT" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+  if [ -n "$SO_REMOTE" ] && [ "$SO_REMOTE" != "None" ] && [ -n "$SO_POD" ]; then
+    kubectl -n $KNS port-forward "pod/$SO_POD" 18115:8100 >/dev/null 2>&1 &
+    PF=$!
+    AF_READY=0
+    for _ in $(seq 1 15); do
+      curl -s --max-time 2 http://127.0.0.1:18115/health >/dev/null 2>&1 && { AF_READY=1; break; }
+      sleep 1
+    done
+    if [ "$AF_READY" = "1" ]; then
+      AF_VIEW=$(curl -s -m 5 "http://127.0.0.1:18115/models/$SO_REMOTE")
+      assert_contains "真实 af /models/{id} 回读 structured_output_mode=off（交付契约）" "$AF_VIEW" '"structured_output_mode":"off"'
+    else
+      skip "agent pod port-forward 未就绪，跳过 af structured_output_mode 回读"
+    fi
+    kill $PF 2>/dev/null
+  else
+    skip "remote id 或 agent pod 未定位到，跳过 af structured_output_mode 回读"
+  fi
+else
+  skip "mock 兜底运行时或 kubectl 不可用：跳过 af structured_output_mode 回读"
+fi
+
 # ---- 会话级切换两轮断言 model（DoD：model-switch；mock 兜底镜像无会话面）----
 if ! runtime_is_real; then
   skip "E2E_AGENT_RUNTIME=mock：跳过会话级模型切换断言"
 else
-UID=$(echo "$TOKEN" | python3 -c "import sys,json,base64;print(json.loads(base64.b64decode(sys.stdin.read().split('.')[1]+'==').decode())['uid'])")
+E2EUID=$(echo "$TOKEN" | python3 -c "import sys,json,base64;print(json.loads(base64.b64decode(sys.stdin.read().split('.')[1]+'==').decode())['uid'])")
 FE="${FRONTEND_BASE:-http://localhost:8911}"
 SHORT=$(req GET /console/workspaces/$WS/agents/$SVC "" "$TOKEN" | jqr "['data']['shortName']")
-REMOTE_ID=$(echo "$MODELS" | python3 -c "import sys,json;print([m['id'] for m in json.load(sys.stdin)['models'] if m.get('name')=='conn-a-$TS'][0])" 2>/dev/null)
+REMOTE_ID=$(echo "$MODELS" | python3 -c "import sys,json;print([m['id'] for m in json.load(sys.stdin)['data']['models'] if m.get('name')=='conn-a-$TS'][0])" 2>/dev/null)
 if [ -n "$REMOTE_ID" ] && [ "$REMOTE_ID" != "None" ]; then
   curl -s -N -m 45 "$FE/agent/$SHORT/threads/chat" -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' -H 'Accept: text/event-stream' \
-    -d "{\"message\":\"hi\",\"userId\":\"u-$UID\",\"sessionId\":\"m5-switch-$TS\",\"model\":\"$REMOTE_ID\"}" >/dev/null 2>&1
-  GOT=$(req GET "$BASE/threads/m5-switch-$TS" "" "$TOKEN" 2>/dev/null)
-  if [ -z "$GOT" ]; then GOT=$(curl -s -m 10 "$FE/agent/$SHORT/threads/m5-switch-$TS" -H "Authorization: Bearer $TOKEN"); fi
+    -d "{\"message\":\"hi\",\"userId\":\"u-$E2EUID\",\"sessionId\":\"m5-switch-$TS\",\"model\":\"$REMOTE_ID\"}" >/dev/null 2>&1
+  GOT=$(curl -s -m 10 "$FE/agent/$SHORT/threads?userId=u-$E2EUID" -H "Authorization: Bearer $TOKEN" 2>/dev/null)
   assert_contains "切换到下发模型（session model=remote id）" "$GOT" "$REMOTE_ID"
   curl -s -N -m 45 "$FE/agent/$SHORT/threads/chat" -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' -H 'Accept: text/event-stream' \
-    -d "{\"message\":\"hi again\",\"userId\":\"u-$UID\",\"sessionId\":\"m5-switch-$TS\",\"model\":\"\"}" >/dev/null 2>&1
-  GOT2=$(curl -s -m 10 "$FE/agent/$SHORT/threads/m5-switch-$TS" -H "Authorization: Bearer $TOKEN" 2>/dev/null)
+    -d "{\"message\":\"hi again\",\"userId\":\"u-$E2EUID\",\"sessionId\":\"m5-switch-$TS\",\"model\":\"\"}" >/dev/null 2>&1
+  GOT2=$(curl -s -m 10 "$FE/agent/$SHORT/threads?userId=u-$E2EUID" -H "Authorization: Bearer $TOKEN" 2>/dev/null)
   assert_contains "切回系统默认（model 置空回默认）" "$GOT2" '"model":""'
 else
   skip "Agent /models 未枚举到下发连接（deliver 未 synced？），跳过会话切换"
