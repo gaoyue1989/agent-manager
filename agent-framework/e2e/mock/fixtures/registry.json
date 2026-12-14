@@ -1,125 +1,129 @@
 {
-  "llm": {
-    "sandbox-env": {
-      "marker": "[E2E:sbx-env]",
-      "calls": 2
-    },
-    "plain": {
-      "marker": "[E2E:plain]",
-      "calls": 1
-    },
-    "remember": {
-      "marker": "[E2E:remember]",
-      "calls": 1
-    },
-    "recall": {
-      "marker": "[E2E:recall]",
-      "calls": 1
-    },
-    "tool-echo": {
-      "marker": "[E2E:tool:echo]",
-      "calls": 2
-    },
-    "tool-time": {
-      "marker": "[E2E:tool:time]",
-      "calls": 2
-    },
-    "tool-write": {
-      "marker": "[E2E:tool:write]",
-      "calls": 2
-    },
-    "tool-read": {
-      "marker": "[E2E:tool:read]",
-      "calls": 2
-    },
-    "file-deliver": {
-      "marker": "[E2E:file:deliver]",
-      "calls": 3
-    },
-    "file-present": {
-      "marker": "[E2E:file:present]",
-      "calls": 2
-    },
-    "oaf-package": {
-      "marker": "[E2E:oaf:package]",
-      "calls": 3
-    },
-    "tool-mcp-echo": {
-      "marker": "[E2E:tool:mcp_echo]",
-      "calls": 2
-    },
-    "mcpapp-form": {
-      "marker": "[E2E:mcpapp:form]",
-      "calls": 2
-    },
-    "hitl-submit": {
-      "marker": "[E2E:hitl:submit]",
-      "calls": 2,
-      "variants": [
-        "denied"
-      ]
-    },
-    "execute": {
-      "marker": "[E2E:execute]",
-      "calls": 2
-    },
-    "execute-fail": {
-      "marker": "[E2E:execute:fail]",
-      "calls": 2
-    },
-    "execute-sleep": {
-      "marker": "[E2E:execute:sleep]",
-      "calls": 2
-    },
-    "sandbox-write": {
-      "marker": "[E2E:tool:write:sb]",
-      "calls": 2
-    },
-    "sandbox-read": {
-      "marker": "[E2E:tool:read:sb]",
-      "calls": 2
-    },
-    "plugin-echo": {
-      "marker": "[E2E:plugin:echo]",
-      "calls": 2,
-      "variants": [
-        "denied"
-      ]
-    },
-    "direct-render": {
-      "marker": "[E2E:direct:render]",
-      "calls": 1
-    },
-    "direct-fail": {
-      "marker": "[E2E:direct:fail]",
-      "calls": 2
-    },
-    "direct-empty": {
-      "marker": "[E2E:direct:empty]",
-      "calls": 2
-    },
-    "direct-plain": {
-      "marker": "[E2E:direct:plain]",
-      "calls": 2
-    },
-    "direct-submit": {
-      "marker": "[E2E:direct:submit]",
-      "calls": 1
-    },
-    "direct-mixed": {
-      "marker": "[E2E:direct:mixed]",
-      "calls": 2
-    },
-    "direct-image": {
-      "marker": "[E2E:direct:image]",
-      "calls": 1
-    },
-    "direct-two-part": {
-      "marker": "[E2E:direct:two-part]",
-      "calls": 1
-    }
+ "llm": {
+  "sandbox-env": {
+   "marker": "[E2E:sbx-env]",
+   "calls": 2
   },
-  "sandbox": [
-    "interactions.json"
-  ]
+  "plain": {
+   "marker": "[E2E:plain]",
+   "calls": 1
+  },
+  "remember": {
+   "marker": "[E2E:remember]",
+   "calls": 1
+  },
+  "recall": {
+   "marker": "[E2E:recall]",
+   "calls": 1
+  },
+  "tool-echo": {
+   "marker": "[E2E:tool:echo]",
+   "calls": 2
+  },
+  "tool-time": {
+   "marker": "[E2E:tool:time]",
+   "calls": 2
+  },
+  "tool-write": {
+   "marker": "[E2E:tool:write]",
+   "calls": 2
+  },
+  "tool-read": {
+   "marker": "[E2E:tool:read]",
+   "calls": 2
+  },
+  "file-deliver": {
+   "marker": "[E2E:file:deliver]",
+   "calls": 3
+  },
+  "file-present": {
+   "marker": "[E2E:file:present]",
+   "calls": 2
+  },
+  "oaf-package": {
+   "marker": "[E2E:oaf:package]",
+   "calls": 3
+  },
+  "tool-mcp-echo": {
+   "marker": "[E2E:tool:mcp_echo]",
+   "calls": 2
+  },
+  "mcpapp-form": {
+   "marker": "[E2E:mcpapp:form]",
+   "calls": 2
+  },
+  "hitl-submit": {
+   "marker": "[E2E:hitl:submit]",
+   "calls": 2,
+   "variants": [
+    "denied"
+   ]
+  },
+  "execute": {
+   "marker": "[E2E:execute]",
+   "calls": 2
+  },
+  "execute-fail": {
+   "marker": "[E2E:execute:fail]",
+   "calls": 2
+  },
+  "execute-sleep": {
+   "marker": "[E2E:execute:sleep]",
+   "calls": 2
+  },
+  "sandbox-write": {
+   "marker": "[E2E:tool:write:sb]",
+   "calls": 2
+  },
+  "sandbox-read": {
+   "marker": "[E2E:tool:read:sb]",
+   "calls": 2
+  },
+  "plugin-echo": {
+   "marker": "[E2E:plugin:echo]",
+   "calls": 2,
+   "variants": [
+    "denied"
+   ]
+  },
+  "direct-render": {
+   "marker": "[E2E:direct:render]",
+   "calls": 1
+  },
+  "direct-fail": {
+   "marker": "[E2E:direct:fail]",
+   "calls": 2
+  },
+  "direct-empty": {
+   "marker": "[E2E:direct:empty]",
+   "calls": 2
+  },
+  "direct-plain": {
+   "marker": "[E2E:direct:plain]",
+   "calls": 2
+  },
+  "direct-submit": {
+   "marker": "[E2E:direct:submit]",
+   "calls": 1
+  },
+  "direct-mixed": {
+   "marker": "[E2E:direct:mixed]",
+   "calls": 2
+  },
+  "direct-image": {
+   "marker": "[E2E:direct:image]",
+   "calls": 1
+  },
+  "direct-two-part": {
+   "marker": "[E2E:direct:two-part]",
+   "calls": 1
+  },
+  "structured": {
+   "marker": "[E2E:structured]",
+   "calls": 2
+  }
+ },
+ "sandbox": [
+  "interactions.json"
+ ]
 }

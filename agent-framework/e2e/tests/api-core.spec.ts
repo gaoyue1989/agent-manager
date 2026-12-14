@@ -90,6 +90,25 @@ test('S2 单次流基础帧序', async () => {
   expect(h._http === undefined || h._http === 200).toBe(true);
 });
 
+test('ST1 outputSchema fallback 路径：structured_output 帧外泄、隐藏工具不泄露、wire 不下发 response_format', async () => {
+  const sid = sessionIdFor(`st1-${uniq()}`);
+  const schema = { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] };
+  const stream = chat({ message: '[E2E:structured]', userId: U, sessionId: sid, outputSchema: schema, timeoutMs: 90_000 });
+  await waitTerminal(stream);
+  expect(stream.terminal?.type, JSON.stringify(stream.terminal)).toBe('done');
+
+  const structuredFrames = stream.frames.filter(f => f.type === 'structured_output');
+  expect(structuredFrames.length, JSON.stringify(stream.frames.map(f => f.type))).toBe(1);
+  expect((structuredFrames[0] as Record<string, unknown>).data).toEqual({ city: '上海' });
+  expect(JSON.stringify(stream.frames)).not.toContain('generate_response');
+
+  const call = await pollUntil(
+    async () => (await llmStats()).calls.find(c => c.scenario === 'structured'),
+    c => c !== undefined,
+  );
+  expect(call.response_format, '系统模型 without_tools：隐藏工具走 fallback，wire 不得下发 response_format').toBeNull();
+});
+
 test('S3 续会话上下文累积', async () => {
   const sid = sessionIdFor(`s3-${uniq()}`);
   const s1 = chat({ message: `[E2E:remember](琥珀-${uniq()})`, userId: U, sessionId: sid });
