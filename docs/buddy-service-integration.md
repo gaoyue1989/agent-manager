@@ -79,7 +79,7 @@ X-User-Id: u-{uid}__{buddyKey}
 | `fileIds` | string[] | 否 | 先通过 `POST /files/upload` 上传得到的附件 ID 列表 |
 | `model` | string | 否 | 指定托管模型 ID，覆盖会话默认模型 |
 
-> 说明：新轮动态传入 `systemPrompt` 当前通过 `POST /threads/chat` 入口提供；AG-UI 入口 `POST /agui/run` 在 HITL 恢复（`resumeRun`）时会自动继承已落库的 `confirm_context.system_prompt`。
+> 说明：新轮动态传入 `systemPrompt` 经 `POST /threads/chat`（body 字段）或 AG-UI `POST /agui/runs`（`forwardedProps.systemPrompt` / 顶层 `systemPrompt`）均可提供，同样受 `AGENT_TURN_SYSTEM_PROMPT_ENABLED=true` 与 65536 上限约束；AG-UI 的 HITL 恢复（resumeRun）会自动继承已落库的 `confirm_context.system_prompt`。注意会话按首入口锁定协议（`agui`/`native`），锁定 `agui` 的会话不可再调 `/threads/chat`。
 
 ### 3.2 SSE 关键事件
 

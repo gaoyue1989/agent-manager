@@ -1,6 +1,10 @@
 # 会话管理 API 对接规范
 
-> 版本：v1.3 | 更新：2026-12-09
+> 版本：v1.4 | 更新：2026-12-14
+>
+> **现状核对（2026-12-14，V29/655cc52a 后）**：本版增量——§2.4 新增会话协议锁定（V29
+> `session_user.protocol`，跨协议两种拒绝形态：HTTP 409 JSON / AGUI run 的 SSE RUN_ERROR 帧）；
+> §3.6 响应示例与字段注补 `protocol`；错误码表补 `protocol_mismatch` 行。
 >
 > **现状核对（2026-10-01，master `4a4dea8`）**：本版增量——ASKING 拒绝机制更新为 `/chat` 入口
 > 预检 `turn_pending_confirm`（2026-09-27 起）；`/subscribe` 明确不读 `Last-Event-ID`；
@@ -91,6 +95,22 @@ status / confirm / confirm-stream / chat 续聊）先查 `session_user` 归属�
 因此客户端的正确做法是：**收到 `permission_ask` 后必须走 confirm 流程，在确认完成前不要发新消息。**
 
 E2E 的 H6 场景按此真实行为断言，不按「排队后成功」断言。
+
+### 2.4 会话协议锁定（V29，2026-12-14 起）
+
+会话在**首次入口请求**即锁定协议并落库 `session_user.protocol`（Flyway V29，列 DEFAULT
+`'native'`）：`/chat` 首聊 upsert `native`；AGUI 首 run upsert `agui`。此后跨协议调用一律拒绝，
+**两种拒绝形态**：
+
+- **HTTP 409 `protocol_mismatch`**：`/chat`、`/threads/{sid}/subscribe`、`/threads/{sid}/confirm`、
+  `/threads/{sid}/confirm-stream` 与 `GET /agui/threads/{tid}/events` 经全局异常处理器统一返回
+  CONFLICT，响应体 `{"error":"protocol_mismatch","message":"…","sessionProtocol":"…"}`；
+- **AGUI run 的流内 RUN_ERROR 帧**：`POST /agui/runs` 对 native 会话返回 HTTP 200 的 SSE 流，
+  流内 `{"type":"RUN_ERROR","code":"PROTOCOL_MISMATCH","message":"protocol_mismatch: …"}`（非 HTTP 409）。
+
+只读端点（history / status）与单轮停止（`POST /threads/{sid}/stop`）跨协议通用。
+**客户端应按 `GET /threads` 响应的 `protocol` 字段选择正确入口**（`native` → `/threads/chat`，
+`agui` → `/agui/runs`），不要混用两套入口调同一会话。
 
 ---
 
@@ -283,6 +303,7 @@ GET /threads?userId=user-123
     "user_id": "user-123",
     "title": "销售数据分析",
     "model": "3f1c...",
+    "protocol": "native",
     "updated_at": "2026-09-10T10:30:00"
   },
   {
@@ -291,6 +312,7 @@ GET /threads?userId=user-123
     "user_id": "user-123",
     "title": "",
     "model": "",
+    "protocol": "native",
     "updated_at": "2026-09-09T15:00:00"
   }
 ]
@@ -298,6 +320,8 @@ GET /threads?userId=user-123
 
 > `title`：手动重命名或**系统模型自动生成**（新会话首条消息后异步生成，≤20 字，已有标题不覆盖）；
 > `model`：会话绑定模型 id，空串 = 默认（系统）模型。
+> `protocol`：会话协议标识（`native`|`agui`，Flyway V29，空/NULL 回落 `"native"`）；客户端应据此
+> 选择正确入口，跨协议调用返回 409 `protocol_mismatch`（见 §2.4）。
 
 ### 3.7 DELETE /threads/{sessionId} — 删除会话
 
@@ -494,6 +518,7 @@ GET /threads?userId=user-123
 | 404 | `confirm_context_not_found` | 确认上下文不存在或已过期 |
 | 409 | `confirm_already_consumed` | 确认已被处理 |
 | 409 | `turn_in_progress` | 会话正在执行中，等本轮终态后重试 |
+| 409 | `protocol_mismatch` | 会话协议锁定拒绝（V29）：`/chat`、`/subscribe`、`/confirm`、`/confirm-stream` 与 `GET /agui/threads/{tid}/events` 跨协议调用返回 HTTP 409，响应体 `{"error":"protocol_mismatch","message":"…","sessionProtocol":"…"}`；`POST /agui/runs` 的跨协议拒绝是 HTTP 200 SSE 流内的 RUN_ERROR 帧（`code="PROTOCOL_MISMATCH"`），非 409。按 `/threads` 的 `protocol` 字段选择正确入口（见 §2.4） |
 | — (SSE error 帧) | `turn_pending_confirm` | 会话挂起等待人工确认，新 turn 入口预检拒绝（先走 confirm 流程再发新消息） |
 | 503 | — | `GET /status` 事件存储不可用，响应体 `{"error":"event_store_unavailable"}`（保留本地游标，勿重置） |
 | 500 | `error` | 服务端内部错误 |
