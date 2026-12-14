@@ -1,8 +1,9 @@
 -- =============================================================================
 -- agent-framework 全量建表语句（MySQL 8.0）
 -- =============================================================================
--- 来源：db/migration/V1..V21、V25 Flyway 迁移（表结构演进一律走 Flyway，启动自动执行、
---       存量库自动 baseline；本文件为快照式全量参考，以迁移脚本为权威）
+-- 来源：db/migration/V1..V21、V25 + db/migration-common/V22..V24、V26..V29 Flyway 迁移
+--       （表结构演进一律走 Flyway，启动自动执行、存量库自动 baseline；本文件为快照式全量参考，
+--       以迁移脚本为权威）
 -- 生成日期：2026-09-28（对应 commit 60dd006）；2026-10-25 增补 V10 turn_intent、
 --           V11/V12 model_config.is_default/is_fallback（对应 commit e729a67）；
 --           2026-10-27 增补 V13 turn_stop（单轮停止请求）；2026-10-29 增补
@@ -12,12 +13,15 @@
 --           2026-11-22 V18 删除 kv_sync_key（issue #408 跨用户隔离修复）；
 --           2026-11-25 增补 V19 session_context；2026-11-28 增补 V20 skill_state
 --           （11-29 V21 收紧 skill_name collation）；2026-12-09 增补 V25
---           confirm_context.system_prompt（per-turn systemPrompt HITL 快照）
+--           confirm_context.system_prompt（per-turn systemPrompt HITL 快照）；
+--           2026-12-14 同步至 V29：V22 global_skill_sync、V23/V24 监控与清理链路时间索引、
+--           V26 system_prompt 前缀变体、V27 guard_judge_log、V28 model_config.structured_output_mode、
+--           V29 session_user.protocol；补齐 V19 session_context / V20+V21 skill_state 缺失的 DDL
 --
 -- 数据库：CHECKPOINT_JDBC_URL 指向的库（默认 agent_manager_test）
 --         CHECKPOINT_DB_NAME 可显式指定 agent_state 所在库名（未设时从 JDBC URL 解析）
 --
--- 表清单（14 张本工程表 + 2 张 SDK 表）：
+-- 表清单（16 张本工程表 + 2 张 SDK 表）：
 --   ① agent_state      SDK MysqlAgentStateStore   —— AgentState（会话状态，权威）
 --   ② agent_fs         SDK JdbcStore              —— 分布式文件系统（工作区文件）
 --   ③ session_user     会话→用户映射 + 标题(remark) + 会话模型(model)
@@ -34,6 +38,8 @@
 --   ⑭ sandbox_binding  沙箱借出簿记（uk_sandbox/uk_session + PENDING 占额行，V15）
 --   ⑮ session_context  会话上下文片段（uk_session_context(session_id, context_key)，V19）
 --   ⑯ skill_state      agent 技能禁用状态（PK(agent_slug, skill_name)，V20/V21）
+--   ⑰ global_skill_sync 跨服务全局技能同步（V22，${table_prefix} 占位去前缀落本文件）
+--   ⑱ guard_judge_log   guard 评审日志（漏调工具守卫判定持久化，V27）
 --
 -- 非 MySQL：session_event（会话事件）已整体迁至 Redis Streams，不再建表。
 -- 未使用：agentscope-extensions-mysql 的 JdbcRemoteSnapshotClient 快照表
@@ -55,7 +61,8 @@ CREATE TABLE IF NOT EXISTS agent_state (
     version    BIGINT       NOT NULL DEFAULT 0,
     created_at DATETIME     DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (session_id, state_key, item_index)
+    PRIMARY KEY (session_id, state_key, item_index),
+    KEY idx_as_updated_at (updated_at)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 
@@ -71,25 +78,30 @@ CREATE TABLE IF NOT EXISTS agent_fs (
     value_json     LONGTEXT     NOT NULL,
     version        BIGINT       NOT NULL,
     updated_at     BIGINT       NOT NULL,
-    PRIMARY KEY (namespace_path, item_key)
+    PRIMARY KEY (namespace_path, item_key),
+    KEY idx_af_updated_at (updated_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 
 -- -----------------------------------------------------------------------------
--- ③ session_user —— 会话→用户映射（标题 remark / 会话模型 model）
+-- ③ session_user —— 会话→用户映射（标题 remark / 会话模型 model / 会话协议 protocol）
 -- 来源：service/SessionUserStore.java
 -- 存量库迁移（代码内幂等 ensureColumn）：
 --   ALTER TABLE session_user ADD COLUMN remark VARCHAR(512) DEFAULT '' AFTER user_id;
 --   ALTER TABLE session_user ADD COLUMN model  VARCHAR(128) DEFAULT '' AFTER remark;
+--   V29：ALTER TABLE session_user ADD COLUMN protocol VARCHAR(16) NOT NULL DEFAULT 'native' AFTER model;
+--   V23：ALTER TABLE session_user ADD KEY idx_su_updated_at (updated_at);
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS session_user (
     session_id VARCHAR(255) NOT NULL PRIMARY KEY,
     user_id    VARCHAR(255) NOT NULL,
     remark     VARCHAR(512) DEFAULT '',
     model      VARCHAR(128) DEFAULT '',
+    protocol   VARCHAR(16)  NOT NULL DEFAULT 'native',
     created_at DATETIME(3)  NOT NULL,
     updated_at DATETIME(3)  NOT NULL,
-    KEY idx_user_id (user_id)
+    KEY idx_user_id (user_id),
+    KEY idx_su_updated_at (updated_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
@@ -113,7 +125,8 @@ CREATE TABLE IF NOT EXISTS session_message (
     created_at DATETIME(3)  NOT NULL,
     updated_at DATETIME(3)  NOT NULL,
     UNIQUE KEY uk_session_msg (session_id, msg_id),
-    KEY idx_session_id (session_id, id)
+    KEY idx_session_id (session_id, id),
+    KEY idx_sm_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
@@ -123,14 +136,22 @@ CREATE TABLE IF NOT EXISTS session_message (
 -- 语义：permission_ask 时覆盖写入（consumed 重置 0），confirm 后 CAS 置 consumed=1
 -- 清理：AGENT_CLEANUP_* confirm TTL 过期清理
 -- -----------------------------------------------------------------------------
+-- 多行化（V7）：confirm_key 本地行固定 'local'，远程行 'task:{task_id}'，PK 演进为复合主键；
+-- V16 补 skills_json；V25/V26 补 system_prompt（per-turn systemPrompt HITL 快照）；
+-- 列序按迁移 AFTER 链（tool_calls_json → skills_json → system_prompt → remote_task）。
 CREATE TABLE IF NOT EXISTS confirm_context (
-    session_id         VARCHAR(255) PRIMARY KEY,
+    session_id         VARCHAR(255) NOT NULL,
+    confirm_key        VARCHAR(191) NOT NULL DEFAULT 'local',
     tool_calls_json    MEDIUMTEXT NOT NULL,
+    skills_json        MEDIUMTEXT NULL,
+    system_prompt      MEDIUMTEXT NULL,
+    remote_task        MEDIUMTEXT NULL,
     reply_id           VARCHAR(64),
     runtime_session_id VARCHAR(255),
     runtime_user_id    VARCHAR(255),
     created_at         DATETIME(3) NOT NULL,
     consumed           TINYINT(1)  NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, confirm_key),
     KEY idx_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -187,6 +208,7 @@ CREATE TABLE IF NOT EXISTS file_asset (
     KEY idx_session (session_id, created_at),
     KEY idx_origin_status (origin, status, created_at),
     KEY idx_reply (reply_id),
+    KEY idx_fa_origin_created_at (origin, created_at),
     UNIQUE KEY uk_storage (storage_type, storage_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -209,6 +231,7 @@ CREATE TABLE IF NOT EXISTS model_config (
     reasoning_effort  VARCHAR(16)  DEFAULT NULL,
     frequency_penalty DOUBLE       DEFAULT NULL,
     context_length    INT          NOT NULL DEFAULT 0,
+    structured_output_mode VARCHAR(32) NOT NULL DEFAULT 'without_tools',
     enabled           TINYINT(1)   NOT NULL DEFAULT 1,
     is_default        TINYINT(1)   NOT NULL DEFAULT 0,
     is_fallback       TINYINT(1)   NOT NULL DEFAULT 0,
@@ -229,7 +252,8 @@ CREATE TABLE IF NOT EXISTS ui_context (
     content            MEDIUMTEXT   NULL,
     structured_context JSON         NULL,
     updated_at         DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-    PRIMARY KEY (session_id)
+    PRIMARY KEY (session_id),
+    KEY idx_uc_updated_at (updated_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
@@ -325,10 +349,87 @@ CREATE TABLE IF NOT EXISTS sandbox_binding (
 -- 崩溃残留的 PENDING 行由懒剔除按行龄回收（created_at < NOW() - 10min）。
 
 
+-- -----------------------------------------------------------------------------
+-- ⑮ session_context —— 会话注入上下文持久化（V19）
+-- 来源：db/migration/V19__session_context.sql（SessionContextStore）
+-- POST /threads/{sid}/context 注入参考资料按 (session_id, context_key) 覆盖写。
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS session_context (
+  id            BIGINT       NOT NULL AUTO_INCREMENT,
+  session_id    VARCHAR(255) NOT NULL,
+  context_key   VARCHAR(64)  COLLATE utf8mb4_bin NOT NULL,
+  title         VARCHAR(255) DEFAULT NULL,
+  content       MEDIUMTEXT   NOT NULL,
+  content_chars INT          NOT NULL,
+  user_id       VARCHAR(255) NOT NULL,
+  created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_session_context (session_id, context_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- -----------------------------------------------------------------------------
+-- ⑯ skill_state —— agent 技能禁用状态（V20；V21 skill_name 收紧 utf8mb4_bin）
+-- 来源：db/migration/V20__skill_state.sql + V21__skill_state_bin_collation.sql
+-- 只读挂载下包内技能启停持久化；disabled BOOLEAN 默认 TRUE（禁用）。
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS skill_state (
+  agent_slug VARCHAR(128) NOT NULL,
+  skill_name VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+  disabled   BOOLEAN      NOT NULL DEFAULT TRUE,
+  updated_at DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (agent_slug, skill_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- -----------------------------------------------------------------------------
+-- ⑰ global_skill_sync —— 跨服务全局技能同步（V22，migration-common，去 ${table_prefix} 落本文件）
+-- 来源：db/migration-common/V22__global_skill_sync.sql（SkillManageController / GlobalSkillSyncStore）
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS global_skill_sync (
+  sync_key            VARCHAR(255) NOT NULL PRIMARY KEY,
+  package_version     VARCHAR(128) NOT NULL DEFAULT '',
+  skill_revision      BIGINT       NOT NULL DEFAULT 0,
+  deleted_skills_json MEDIUMTEXT   NULL,
+  updated_at          TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- -----------------------------------------------------------------------------
+-- ⑱ guard_judge_log —— guard 评审日志（V27，migration-common，去 ${table_prefix} 落本文件）
+-- 来源：db/migration-common/V27__guard_judge_log.sql（GuardJudgeLogStore）
+-- 漏调工具守卫判定结果持久化，观测台 GET /debug/api/monitor/guard 数据源。
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS guard_judge_log (
+  id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+  session_id      VARCHAR(255) NOT NULL,
+  turn_id         VARCHAR(64)  NOT NULL DEFAULT '',
+  mode            VARCHAR(16)  NOT NULL,
+  model           VARCHAR(64)  NOT NULL,
+  verdict         VARCHAR(32)  NOT NULL,
+  confidence      DOUBLE       NOT NULL DEFAULT 0,
+  suggested_tool  VARCHAR(128) NOT NULL DEFAULT '',
+  nudge_triggered TINYINT(1)   NOT NULL DEFAULT 0,
+  error_fail_open TINYINT(1)   NOT NULL DEFAULT 0,
+  latency_ms      INT          NOT NULL DEFAULT 0,
+  probs_json      TEXT         NULL,
+  request_json    MEDIUMTEXT   NULL,
+  reason          VARCHAR(255) NOT NULL DEFAULT '',
+  human_label     VARCHAR(32)  NULL,
+  created_at      TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_created_cover (created_at, model, mode, verdict, nudge_triggered, error_fail_open, latency_ms),
+  INDEX idx_model_created_cover (model, created_at, mode, verdict, nudge_triggered, error_fail_open, latency_ms),
+  INDEX idx_verdict_id (verdict, id),
+  INDEX idx_session_id (session_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
 -- =============================================================================
 -- 部署注意
 -- =============================================================================
--- 1. 表结构演进一律走 Flyway（db/migration/V1..V15，启动自动执行；存量库自动
+-- 1. 表结构演进一律走 Flyway（db/migration/V1..V21、V25 + db/migration-common/V22..V24、V26..V29，
+--    启动自动执行；存量库自动
 --    baseline，多副本历史表锁互斥，失败即启动失败——纪律见
 --    docs/design/db-migration-flyway-design.md）：新建库无需手动执行本文件；
 --    **禁止**在 Store 构造器或请求路径手工 DDL，禁止修改已合并的 V 文件

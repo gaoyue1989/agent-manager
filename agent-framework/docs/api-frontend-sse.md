@@ -405,6 +405,8 @@ GET /threads?userId=alice
     "thread_id": "thread-1",
     "user_id": "alice",
     "title": "报表分析",
+    "model": "",
+    "protocol": "native",
     "updated_at": "2026-08-21T10:00:00"
   },
   {
@@ -412,10 +414,15 @@ GET /threads?userId=alice
     "thread_id": "thread-2",
     "user_id": "alice",
     "title": "",
+    "model": "",
+    "protocol": "native",
     "updated_at": "2026-08-20T15:30:00"
   }
 ]
 ```
+
+**字段注：** `model` = 会话绑定模型（空串 = 默认/系统模型，绑定 `model_config.id`）；
+`protocol` = 会话协议标识（`native`|`agui`，Flyway V29，空/NULL 回落 `"native"`；跨协议 409 `protocol_mismatch`）。
 
 ---
 
@@ -1758,19 +1765,22 @@ Stream 字段：
 ## 15. AG-UI 协议输出面
 
 > 设计权威：[agui-native-parity-design.md](agui-native-parity-design.md)（2026-10-24 实施）。
-> 默认关闭（`AGENT_AGUI_ENABLED=false`，端点 404）；开启后与 native 面**并存**，本节词表仅作用于 `/agui/*`。
+> 默认开启（`AGENT_AGUI_ENABLED=true`，AguiProperties 与 `@ConditionalOnProperty` matchIfMissing 均默认 true；
+> 显式 `AGENT_AGUI_ENABLED=false` 时端点不注册返回 404）；开启后与 native 面**并存**，本节词表仅作用于 `/agui/*`。
+> 会话创建时经 V29（`session_user.protocol` 列，DEFAULT `'native'`）锁定协议，跨协议调用拒绝（见 15.6）。
 
 ### 15.1 端点
 
 | 端点 | 方法 | 说明 |
 |------|------|------|
-| `/agui/runs` | POST（SSE） | 标准 AG-UI run：`RunAgentInput` 投影 `{threadId, runId, messages[], resume[]}` → SSE AguiEvent 流 |
-| `/agui/threads/{threadId}/events?afterSeq=&runId=` | GET（SSE） | 平台扩展续传端点：复用 Tailer 回放/追赶/终态探测，pa 拆帧 + native-only 段降级 |
+| `/agui/runs` | POST（SSE） | 标准 AG-UI run：`RunAgentInput` 投影 `{threadId, runId, messages[], resume[], fileIds, model, skills, tools, systemPrompt, forwardedProps}` → SSE AguiEvent 流（forwardedProps 同名键优先于顶层字段） |
+| `/agui/threads/{threadId}/events?afterSeq=&runId=` | GET（SSE） | 平台扩展续传端点：复用 Tailer 回放/追赶/终态探测，按 seq 逐帧下发（单编码） |
 | `/threads/{sessionId}/status`、`/confirm(/-stream)`、`history`、`/files/*`、`/mcp/*` | — | 协议无关，双面共用（零改动） |
 
 - `threadId` 即平台 sessionId（跨面同源；归属校验同 `/chat`、`/subscribe`）；`runId` 省略时服务端生成。
-- `messages` 只取**最后一条 user 消息**的文本（服务端自带历史，官方 `extractLatestUserMessage` 同语义）；
-  `tools/state/context/forwardedProps` 暂不消费。
+- `messages` 只取**最后一条 user 消息**文本（extractLatestUserText）；`fileIds`/`model`/`skills`/`tools`/
+  `systemPrompt` 已消费（forwardedProps 同名键优先、body 直接字段回退，AguiRunController:249-255；
+  `systemPrompt` 另受 `AGENT_TURN_SYSTEM_PROMPT_ENABLED` 与 65536 长度上限约束）；`state`/`context` 仍不消费。
 - SSE `id:` 行 = 信封 seq（与 native 面同一游标空间）；`:hb` 心跳为 comment 帧。
 - 断连不杀 run（与 native 面一致），客户端经 events 端点按 `afterSeq` 续传。
 
@@ -1789,7 +1799,8 @@ Stream 字段：
 | tool_call_summary / tool_result_preview / file_ready | CUSTOM(name=同帧名，value=帧原文) | 平台合成帧对等承载 |
 | DATA_BLOCK_* 等未映射事件 | RAW | SDK 官方回退语义 |
 
-一个 native 事件可对应多个 AG-UI 事件（同一 seq 的 pa 数组），拆帧后共享 `id:` 游标。
+一个 seq 对应一个 AG-UI 帧（655cc52a 起单编码：AG-UI 会话经 `emitRaw` 直接以 AG-UI 帧为
+payload 单写 t/r/p 三字段，不再 p+pa 双编码）；存量 p/pa 双编码行仅 2026-12-14 前历史数据。
 
 ### 15.3 HITL resume[]（与 native confirm 双面互认）
 
@@ -1806,17 +1817,29 @@ POST /agui/runs
   `confirm_already_consumed`（AG-UI 侧为 RUN_ERROR，native 侧 409）。
 - 挂起会话的新 run 预检：`turn_pending_confirm`（RUN_ERROR），须先 resume。
 
-### 15.4 续传端点降级语义
+### 15.4 续传端点渲染语义
 
-native-only 段（存量轮次/合成帧降级行）对 AG-UI 订阅者渲染为
-`CUSTOM(name=platform.native_event, value=<p 原文>)`；turn 中断（执行副本崩溃）补
+655cc52a 起 AG-UI 会话事件单编码落 Redis（payload 即 AG-UI 帧 JSON，无 pa 数组），续传端点
+按 seq 逐帧下发（`id:` 行 = 信封 seq）。turn 中断（执行副本崩溃）补
 `CUSTOM(name=platform.control, value={kind:"interrupted"})`；排队失败为 RUN_ERROR。
 正常完成不补帧（RUN_FINISHED 已是数据事件，避免双终态）。
+存量 p/pa 双编码行仅 2026-12-14 前历史数据，兼容读取仍按 JSON 数组拆帧。
 
 ### 15.5 配置
 
-`agent.agui.*`（env `AGENT_AGUI_*`，AguiProperties）：`enabled`（默认 false）/ `emit-token-usage` /
+`agent.agui.*`（env `AGENT_AGUI_*`，AguiProperties）：`enabled`（**默认 true**，显式
+`AGENT_AGUI_ENABLED=false` 时端点不注册返回 404）/ `emit-token-usage` /
 `emit-tool-call-args` / `enable-reasoning` / `emit-subagent-events-as-native`。
+另有独立调试开关 `AGENT_DEBUG_AGUI_ENABLED`（`agent.debug.agui-enabled`，默认 false）：
+控制 `/debug-agui` 调试页装配（DebugAguiController 独立条件注解），与 `agent.agui.enabled` 无关联。
+
+### 15.6 会话协议绑定（V29）
+
+会话经 V29（`session_user.protocol` 列，DEFAULT `'native'`）绑定协议：native 会话调 `/agui/runs`
+返回 SSE 流内 RUN_ERROR 帧（`code="PROTOCOL_MISMATCH"`，HTTP 仍 200），调
+`/agui/threads/{id}/events` 返回 HTTP 409 `protocol_mismatch`；agui 会话调 native 面
+（`/threads/chat`、`/subscribe`、`/confirm`、`/confirm-stream`）返回 HTTP 409 `protocol_mismatch`
+（GlobalExceptionHandler 将 ProtocolMismatchException 统一映射为 CONFLICT）。
 
 ---
 
