@@ -153,6 +153,13 @@ public class AguiRunController {
     @Autowired(required = false)
     private io.agentmanager.framework.service.SandboxOutputAutoPresenter sandboxOutputAutoPresenter;
 
+    @org.springframework.beans.factory.annotation.Value("${agent.turn.system-prompt-enabled:${AGENT_TURN_SYSTEM_PROMPT_ENABLED:false}}")
+    private boolean turnSystemPromptEnabled = false;
+
+    void setTurnSystemPromptEnabled(boolean turnSystemPromptEnabled) {
+        this.turnSystemPromptEnabled = turnSystemPromptEnabled;
+    }
+
     public AguiRunController(AgentRuntimeService runtimeService,
                              TurnLeaseStore turnLeaseStore,
                              SessionEventBus eventBus,
@@ -177,10 +184,17 @@ public class AguiRunController {
     public record AguiRunRequest(String threadId, String runId, List<AguiMessageDTO> messages,
                                  List<AguiResumeDTO> resume, Map<String, Object> forwardedProps,
                                  List<String> fileIds, String model, List<String> skills,
-                                 List<String> tools) {
+                                 List<Object> tools, String systemPrompt) {
         public AguiRunRequest(String threadId, String runId, List<AguiMessageDTO> messages,
                               List<AguiResumeDTO> resume) {
-            this(threadId, runId, messages, resume, null, null, null, null, null);
+            this(threadId, runId, messages, resume, null, null, null, null, null, null);
+        }
+
+        public AguiRunRequest(String threadId, String runId, List<AguiMessageDTO> messages,
+                              List<AguiResumeDTO> resume, Map<String, Object> forwardedProps,
+                              List<String> fileIds, String model, List<String> skills,
+                              List<Object> tools) {
+            this(threadId, runId, messages, resume, forwardedProps, fileIds, model, skills, tools, null);
         }
     }
 
@@ -237,11 +251,28 @@ public class AguiRunController {
         List<String> fileIds = resolveStringList(body.forwardedProps(), "fileIds", body.fileIds());
         String model = resolveString(body.forwardedProps(), "model", body.model());
         List<String> skills = resolveStringList(body.forwardedProps(), "skills", body.skills());
-        List<String> tools = resolveStringList(body.forwardedProps(), "tools", body.tools());
+        List<String> tools = resolveTools(body.forwardedProps(), body.tools());
+        String rawSystemPrompt = resolveString(body.forwardedProps(), "systemPrompt", body.systemPrompt());
 
         String text = extractLatestUserText(body.messages());
         if ((text == null || text.isBlank()) && (fileIds == null || fileIds.isEmpty())) {
             return Flux.just(runErrorSSE(threadId, runId, "invalid_input_error: no user message"));
+        }
+
+        final String effectiveSystemPrompt;
+        if (rawSystemPrompt != null && !rawSystemPrompt.isBlank()) {
+            if (!turnSystemPromptEnabled) {
+                log.warn("[agui] ignoring systemPrompt because AGENT_TURN_SYSTEM_PROMPT_ENABLED=false (sid={})", threadId);
+                effectiveSystemPrompt = null;
+            } else if (rawSystemPrompt.length() > io.agentmanager.framework.service.TurnSystemPromptMiddleware.MAX_SYSTEM_PROMPT_LENGTH) {
+                return Flux.just(runErrorSSE(threadId, runId,
+                    "system_prompt_too_long: systemPrompt exceeds max length "
+                        + io.agentmanager.framework.service.TurnSystemPromptMiddleware.MAX_SYSTEM_PROMPT_LENGTH));
+            } else {
+                effectiveSystemPrompt = rawSystemPrompt;
+            }
+        } else {
+            effectiveSystemPrompt = null;
         }
 
         boolean modelProvided = model != null;
@@ -276,7 +307,7 @@ public class AguiRunController {
         }
 
         return newRun(threadId, runId, userId, text == null ? "" : text,
-            fileIds, skills, tools, forwardedPrefix, forwardHeaders);
+            fileIds, skills, tools, effectiveSystemPrompt, forwardedPrefix, forwardHeaders);
     }
 
     static String extractLatestUserText(List<AguiMessageDTO> messages) {
@@ -334,9 +365,27 @@ public class AguiRunController {
         return fallback;
     }
 
+    static List<String> resolveTools(Map<String, Object> forwardedProps, List<Object> fallbackTools) {
+        if (forwardedProps != null && forwardedProps.containsKey("tools")) {
+            return resolveStringList(forwardedProps, "tools", null);
+        }
+        if (fallbackTools == null || fallbackTools.isEmpty()) {
+            return null;
+        }
+        var list = new ArrayList<String>(fallbackTools.size());
+        for (var item : fallbackTools) {
+            if (!(item instanceof String s)) {
+                return null;
+            }
+            list.add(s);
+        }
+        return list;
+    }
+
     private Flux<ServerSentEvent<String>> newRun(String threadId, String runId, String userId,
                                                  String text, List<String> fileIds,
                                                  List<String> skills, List<String> tools,
+                                                 String effectiveSystemPrompt,
                                                  String forwardedPrefix,
                                                  io.agentmanager.framework.mcp.ChatRequestHeaders forwardHeaders) {
         return Flux.<ServerSentEvent<String>>create(sink -> {
@@ -507,6 +556,10 @@ public class AguiRunController {
                 if (tools != null) {
                     msgMeta.put(ToolFilterMiddleware.METADATA_TOOLS_KEY, tools);
                 }
+                if (effectiveSystemPrompt != null) {
+                    msgMeta.put(io.agentmanager.framework.service.TurnSystemPromptMiddleware.METADATA_SYSTEM_PROMPT_KEY,
+                        effectiveSystemPrompt);
+                }
                 if (injectableFileIds != null && !injectableFileIds.isEmpty()) {
                     msgMeta.put(UploadWorkspaceInjector.METADATA_FILE_IDS, injectableFileIds);
                 }
@@ -553,7 +606,7 @@ public class AguiRunController {
                     .subscribe(
                         event -> handleEventAndEmit(event, threadId, runId, userId, lease, sink,
                             turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, codecCtx,
-                            turnBucketKeys, emittedFileIds, skills, null, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
+                            turnBucketKeys, emittedFileIds, skills, effectiveSystemPrompt, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
                         e -> {
                             log.warn("[agui] run stream error (sid={}): {}", threadId, e.getMessage());
                             emitStreamError(threadId, runId, lease, e);

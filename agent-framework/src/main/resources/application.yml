@@ -214,6 +214,8 @@ agent:
     emit-tool-call-args: ${AGENT_AGUI_EMIT_TOOL_CALL_ARGS:true}
     enable-reasoning: ${AGENT_AGUI_ENABLE_REASONING:true}
     emit-subagent-events-as-native: ${AGENT_AGUI_EMIT_SUBAGENT_EVENTS_AS_NATIVE:false}
+  debug:
+    agui-enabled: ${AGENT_DEBUG_AGUI_ENABLED:false}
   # 浏览器人工接管（默认关闭：端点 404、无中间件、无工具）
   browser:
     enabled: ${AGENT_BROWSER_ENABLED:false}

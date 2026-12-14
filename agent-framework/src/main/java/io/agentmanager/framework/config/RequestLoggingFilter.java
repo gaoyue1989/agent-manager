@@ -38,6 +38,9 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
     /** SSE 流端点：不记录响应日志（流式数据量大、持续时间长） */
     private static final String SSE_PATH_PREFIX = "/threads/";
     private static final String SSE_CHAT_SUFFIX = "/chat";
+    private static final String AGUI_RUNS_PATH = "/agui/runs";
+    private static final String AGUI_THREADS_PREFIX = "/agui/threads/";
+    private static final String AGUI_EVENTS_SUFFIX = "/events";
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -90,11 +93,16 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
     }
 
     /** 从路径变量提取 sessionId（/threads/{sessionId}/...） */
-    private static String extractSessionId(HttpServletRequest request) {
+    static String extractSessionId(HttpServletRequest request) {
         var uri = request.getRequestURI();
         // /threads/{sessionId}/subscribe /status /confirm-stream
         if (uri.startsWith(SSE_PATH_PREFIX)) {
             var rest = uri.substring(SSE_PATH_PREFIX.length());
+            var slashIdx = rest.indexOf('/');
+            return slashIdx > 0 ? rest.substring(0, slashIdx) : null;
+        }
+        if (uri.startsWith(AGUI_THREADS_PREFIX) && uri.endsWith(AGUI_EVENTS_SUFFIX)) {
+            var rest = uri.substring(AGUI_THREADS_PREFIX.length());
             var slashIdx = rest.indexOf('/');
             return slashIdx > 0 ? rest.substring(0, slashIdx) : null;
         }
@@ -103,12 +111,14 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
     }
 
     /** 判断是否为 SSE 流端点（避免逐帧日志刷屏） */
-    private static boolean isSseEndpoint(HttpServletRequest request) {
+    static boolean isSseEndpoint(HttpServletRequest request) {
         var uri = request.getRequestURI();
         // /threads/chat、/threads/{sid}/confirm-stream、/threads/{sid}/subscribe
         return (uri.startsWith(SSE_PATH_PREFIX) && uri.endsWith(SSE_CHAT_SUFFIX))
             || uri.startsWith(SSE_PATH_PREFIX) && uri.endsWith("/confirm-stream")
             || uri.startsWith(SSE_PATH_PREFIX) && uri.endsWith("/subscribe")
-            || uri.equals("/threads/chat");
+            || uri.equals("/threads/chat")
+            || uri.equals(AGUI_RUNS_PATH)
+            || (uri.startsWith(AGUI_THREADS_PREFIX) && uri.endsWith(AGUI_EVENTS_SUFFIX));
     }
 }
