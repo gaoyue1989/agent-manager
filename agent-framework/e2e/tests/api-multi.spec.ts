@@ -250,3 +250,71 @@ test('AG-R2 跨副本 HITL：A 副本权限挂起 → B 副本 resume[] 批准�
   expect(rTypes[rTypes.length - 1]).toBe('RUN_FINISHED');
   expect(interruptsOf(resume.frames[resume.frames.length - 1])).toHaveLength(0);
 });
+
+// ---------- SP 组：per-turn systemPrompt 全链路（转发 → middleware 注入 → HITL 快照跨副本恢复） ----------
+
+test('AG-SP1 per-turn systemPrompt：forwardedProps 转发注入本轮模型调用，下一轮不残留', async () => {
+  const sid = sessionIdFor(`agsp1-${uniq()}`);
+  const mark = `SP-TURN-${uniq()}`;
+  await llmReset();
+
+  const run = aguiRun({
+    threadId: sid,
+    message: '[E2E:plain]',
+    forwardedProps: { systemPrompt: mark },
+    userId: U(),
+    base: REPLICA_A,
+    timeoutMs: 120_000,
+  });
+  await waitAguiTerminal(run);
+  const call = (await llmStats()).calls.filter(c => c.scenario === 'plain').pop();
+  expect(call, 'A 副本未产生模型调用').toBeTruthy();
+  expect(String(call!.systemContent), '本轮 systemPrompt 必须注入模型调用的 system 消息').toContain(mark);
+
+  const next = aguiRun({ threadId: sid, message: '[E2E:plain]', userId: U(), base: REPLICA_A, timeoutMs: 120_000 });
+  await waitAguiTerminal(next);
+  const nextCall = (await llmStats()).calls.filter(c => c.scenario === 'plain').pop();
+  expect(nextCall).toBeTruthy();
+  expect(nextCall).not.toBe(call);
+  expect(String(nextCall!.systemContent), 'systemPrompt 只作用于发起它的那一轮').not.toContain(mark);
+});
+
+test('AG-SP2 HITL 挂起快照携带 systemPrompt：跨副本 resume 恢复后模型调用仍注入', async () => {
+  const app = await createApprovalApp(BASE);
+  const sid = sessionIdFor(`agsp2-${uniq()}`);
+  const mark = `SP-RESUME-${uniq()}`;
+  await llmReset();
+
+  const ask = aguiRun({
+    threadId: sid,
+    message: `[E2E:hitl:submit](${app})`,
+    forwardedProps: { systemPrompt: mark },
+    userId: U(),
+    base: REPLICA_A,
+    timeoutMs: 120_000,
+  });
+  const askFinished = await waitAguiTerminal(ask);
+  expect(askFinished?.type).toBe('RUN_FINISHED');
+  const interrupts = interruptsOf(askFinished);
+  expect(interrupts.length).toBeGreaterThan(0);
+  const interruptId = String(interrupts[0].id);
+  await new Promise(r => setTimeout(r, 800));
+
+  const resume = aguiRun({
+    threadId: sid,
+    resume: [{ interruptId, status: 'resolved', payload: { approved: true } }],
+    userId: U(),
+    base: REPLICA_B,
+    timeoutMs: 120_000,
+  });
+  await waitAguiTerminal(resume);
+  const rTypes = resume.frames.map(f => f.type);
+  expect(rTypes).toContain('TOOL_CALL_RESULT');
+  expect(rTypes[rTypes.length - 1]).toBe('RUN_FINISHED');
+
+  // resume 落在 B 副本：systemPrompt 经 confirm_context.system_prompt（V25/V26）跨副本恢复，
+  // B 副本 resume 轮的模型调用必须仍带该 systemPrompt（列读错/前缀污染即此断言变红）
+  const resumeCall = (await llmStats()).calls.filter(c => c.scenario === 'hitl-submit').pop();
+  expect(resumeCall, 'resume 轮未产生模型调用').toBeTruthy();
+  expect(String(resumeCall!.systemContent), '恢复轮 systemPrompt 必须经快照恢复后注入').toContain(mark);
+});

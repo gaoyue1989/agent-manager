@@ -9,6 +9,8 @@ export interface AguiRunOpts {
   runId?: string;
   message?: string;
   resume?: Array<{ interruptId: string; status: string; payload?: Record<string, unknown> }>;
+  /** 转发属性（官方 RunAgentInput.forwardedProps 投影：systemPrompt/fileIds/model/skills/tools） */
+  forwardedProps?: Record<string, unknown>;
   userId?: string;
   timeoutMs?: number;
   base?: string;
@@ -28,6 +30,7 @@ export function aguiRun(opts: AguiRunOpts): Collected {
         ? [{ id: 'm-e2e', role: 'user', content: opts.message }]
         : [],
       resume: opts.resume,
+      forwardedProps: opts.forwardedProps,
     }),
   });
   return collectStream(p, opts.timeoutMs ?? 60_000);

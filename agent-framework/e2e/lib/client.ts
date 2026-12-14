@@ -17,6 +17,8 @@ export interface ChatOpts {
   skills?: string[];
   /** 本轮可用工具白名单（仅本轮生效；缺省 = 全部；内置恒可见，session-tool-list-design §2/§3） */
   tools?: string[];
+  /** 本轮结构化输出 JSON Schema（→ response_format / 隐藏 generate_response 工具） */
+  outputSchema?: Record<string, unknown>;
   presetTurn?: { question: string; answer: string };
   timeoutMs?: number;
   base?: string;
@@ -38,6 +40,7 @@ export function chat(opts: ChatOpts): Collected {
       model: opts.model,
       skills: opts.skills,
       tools: opts.tools,
+      outputSchema: opts.outputSchema,
       presetTurn: opts.presetTurn,
     }),
   });
