@@ -82,9 +82,12 @@ type Config struct {
 	// ---- OpenViking 记忆供给（openviking-memory-integration-design §11.1）----
 	// Enabled=false（默认）发布链路完全不感知 OpenViking；BaseURL/RootKey 任一为空即使
 	// Enabled=true 也视为未配置（VikingAdmin 为 nil，行为等同关闭）
-	OpenVikingEnabled bool
-	OpenVikingBaseURL string
-	OpenVikingRootKey string
+	OpenVikingEnabled        bool
+	OpenVikingBaseURL        string
+	OpenVikingRootKey        string
+	SandboxImage             string
+	SandboxTaskExecutorImage string
+	SandboxExecdImage        string
 }
 
 func Load() (*Config, error) {
@@ -118,10 +121,13 @@ func Load() (*Config, error) {
 		ExportRegistryUsername: envStr("EXPORT_REGISTRY_USERNAME", ""),
 		ExportRegistryPassword: envStr("EXPORT_REGISTRY_PASSWORD", ""),
 		// OpenViking 记忆供给：root key 仅控制面持有（建/删 account、per-user key 签发）
-		PrometheusURL:     envStr("PROMETHEUS_URL", ""),
-		OpenVikingEnabled: envStr("OPENVIKING_ENABLED", "") == "true",
-		OpenVikingBaseURL: envStr("OPENVIKING_BASE_URL", ""),
-		OpenVikingRootKey: envStr("OPENVIKING_ROOT_API_KEY", ""),
+		PrometheusURL:            envStr("PROMETHEUS_URL", ""),
+		OpenVikingEnabled:        envStr("OPENVIKING_ENABLED", "") == "true",
+		OpenVikingBaseURL:        envStr("OPENVIKING_BASE_URL", ""),
+		OpenVikingRootKey:        envStr("OPENVIKING_ROOT_API_KEY", ""),
+		SandboxImage:             envStr("SANDBOX_IMAGE", ""),
+		SandboxTaskExecutorImage: envStr("SANDBOX_TASK_EXECUTOR_IMAGE", ""),
+		SandboxExecdImage:        envStr("SANDBOX_EXECD_IMAGE", ""),
 	}
 	if c.MySQLDSN == "" {
 		return nil, errors.New("MYSQL_DSN is required")

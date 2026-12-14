@@ -72,8 +72,8 @@ const (
 // 集群内地址派生（与 docs/deployment.md「技能同步」egress 放行 FQDN 同形，dns+nft 策略
 // 按守护实际拨号域名匹配）；INTERVAL 取守护缺省 1m。
 const (
-	skillsyncEnvBaseURL  = "SKILLSYNC_BASE_URL"
-	skillsyncEnvInterval = "SKILLSYNC_INTERVAL"
+	skillsyncEnvBaseURL      = "SKILLSYNC_BASE_URL"
+	skillsyncEnvInterval     = "SKILLSYNC_INTERVAL"
 	skillsyncEnvStoreDir     = "SKILLSYNC_STORE_DIR"
 	skillsyncInterval        = "1m"
 	skillsyncModeHTTP        = "http"
@@ -683,24 +683,9 @@ func (c *Core) resolveSandboxPoolTemplate(t SandboxPoolTemplate) (SandboxPoolTem
 	if image == "" || taskExecutorImage == "" || execdImage == "" {
 		defaults, _ = c.GetPlatformDefaults()
 	}
-	if image == "" {
-		image = sandboxPresetImageFallback
-		if v := strings.TrimSpace(defaults["SANDBOX_IMAGE"]); v != "" {
-			image = v
-		}
-	}
-	if taskExecutorImage == "" {
-		taskExecutorImage = sandboxPresetTaskExecutorImage
-		if v := strings.TrimSpace(defaults["SANDBOX_TASK_EXECUTOR_IMAGE"]); v != "" {
-			taskExecutorImage = v
-		}
-	}
-	if execdImage == "" {
-		execdImage = sandboxPresetExecdImage
-		if v := strings.TrimSpace(defaults["SANDBOX_EXECD_IMAGE"]); v != "" {
-			execdImage = v
-		}
-	}
+	image = firstNonEmptyTrimmed(image, defaults["SANDBOX_IMAGE"], c.Cfg.SandboxImage, sandboxPresetImageFallback)
+	taskExecutorImage = firstNonEmptyTrimmed(taskExecutorImage, defaults["SANDBOX_TASK_EXECUTOR_IMAGE"], c.Cfg.SandboxTaskExecutorImage, sandboxPresetTaskExecutorImage)
+	execdImage = firstNonEmptyTrimmed(execdImage, defaults["SANDBOX_EXECD_IMAGE"], c.Cfg.SandboxExecdImage, sandboxPresetExecdImage)
 	effectiveSkillsync := skillsync
 	if !t.DisableSyncd {
 		var cp SandboxPoolSkillsync
@@ -1333,15 +1318,24 @@ func sandboxPresetPodTemplate(images sandboxPresetImages, extraEnv []SandboxPool
 			},
 			"containers": []map[string]interface{}{
 				{
-					"name":    sandboxPresetMainContainer,
-					"image":   images.main,
-					"command": []string{"/bin/sh", "-c"},
-					"args":    []string{args},
-					"env":     env,
+					"name":         sandboxPresetMainContainer,
+					"image":        images.main,
+					"command":      []string{"/bin/sh", "-c"},
+					"args":         []string{args},
+					"env":          env,
 					"volumeMounts": mainMounts,
 				},
 			},
 			"tolerations": []map[string]interface{}{{"operator": "Exists"}},
 		},
 	}
+}
+
+func firstNonEmptyTrimmed(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }

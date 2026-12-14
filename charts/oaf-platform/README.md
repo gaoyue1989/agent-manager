@@ -62,6 +62,7 @@ air-gapped 无 helm 时：`helm template oaf ./charts/oaf-platform -f values-off
 ## Backend 关键扩展配置（values.yaml）
 
 - `backend.exportBaseImage`：离线/跨集群导出镜像基底（默认 `busybox:1.36`，离线环境须改写为内网镜像地址）。
+- `backend.sandbox.image` / `backend.sandbox.taskExecutorImage` / `backend.sandbox.execdImage`：OpenSandbox 沙箱池模板三类镜像（主容器、`task-executor`、`execd`）的后端环境变量兜底（对应 `SANDBOX_IMAGE` / `SANDBOX_TASK_EXECUTOR_IMAGE` / `SANDBOX_EXECD_IMAGE`）；优先级低于请求入参和平台配置 `platform_config`，离线/内网环境可统一配置为内网镜像地址。
 - `backend.openviking.enabled` / `backend.openviking.baseUrl` / `backend.openviking.rootApiKey`：是否启用 OpenViking 记忆服务、服务地址与根密钥（生产建议通过 `backend.existingSecret` 中的 `openviking-root-api-key` 注入）。
 - `backend.prometheusUrl`：平台可观测面板查询 Prometheus 的地址。
 

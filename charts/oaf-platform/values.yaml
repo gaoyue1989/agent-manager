@@ -85,6 +85,10 @@ backend:
   adminInitPassword: OafConsole2026  # 首个 admin 密码（经 Secret 注入；生产务必覆盖，首登后立即改密）
   packageDownloadBase: ""        # 空 = 集群内默认（platform-backend svc）
   exportBaseImage: "busybox:1.36"
+  sandbox:
+    image: ""
+    taskExecutorImage: ""
+    execdImage: ""
   openviking:
     enabled: false
     baseUrl: ""
