@@ -478,6 +478,7 @@ Store/Bridge 层把 DB/Redis 异常吞成默认值（catch → `false`/`null`）
 | `AGENT_TOOL_EVICTION_ENABLED` / `_MAX_CHARS` / `_PREVIEW_CHARS` | `true` / `80000` / `2000` | | 大工具结果卸载开关/卸载阈值（字符）/卸载后保留预览长度（application.yml `agent.tool-eviction-*`） |
 | `AGENT_PLAN_MODE_ENABLED` | `true` | | Plan Mode 开关（HarnessAgentFactory `enablePlanMode`） |
 | `AGENT_SKILL_MANAGE_ENABLED` | `true` | | skill_manage 工具启用开关（`harness.skillManageEnabled()` → `enableSkillManageTool`） |
+| `AGENT_WEB_SEARCH_ENABLED` | `false` | | 内置 `web_search` 工具启用开关（默认关闭；`false` 时从运行期 Toolkit 移除 `web_search`，保留 `web_fetch`） |
 | `AGENT_MCP_HEALTH_INTERVAL_SECONDS` | `30` | | MCP 连接看门狗探测周期秒（McpConnectionWatchdog）：listTools 短超时探活共享缓存句柄，失联对句柄原地换芯（build+握手成功才 swap，存量会话免重注册自愈，issue #348）；缓存无句柄 compensate 补建；≤0 关闭；OAF reload 进行中让位 |
 | `AGENT_MCP_HEALTH_TIMEOUT_SECONDS` | `5` | | 单次 listTools 探活超时秒 |
 | `AGENT_MEMORY_PROVIDER` | `local` | | 记忆后端提供方：`local`（本地/MySQL）\| `openviking`（OpenViking 语义记忆） |

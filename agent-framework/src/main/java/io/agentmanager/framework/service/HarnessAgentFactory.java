@@ -541,6 +541,23 @@ public class HarnessAgentFactory {
                 builder.enableSkillManageTool(true);
             }
 
+            var effectiveDeniedTools = new java.util.LinkedHashSet<String>();
+            if (oafConfig.deniedTools() != null) {
+                for (var tool : oafConfig.deniedTools()) {
+                    if (tool != null && !tool.isBlank()) {
+                        effectiveDeniedTools.add(tool.trim());
+                    }
+                }
+            }
+            if (!harness.webSearchEnabled()) {
+                effectiveDeniedTools.add("web_search");
+            }
+            if (!effectiveDeniedTools.isEmpty()) {
+                var toolsConfig = new io.agentscope.harness.agent.tools.ToolsConfig();
+                toolsConfig.setDeny(List.copyOf(effectiveDeniedTools));
+                builder.toolsConfig(toolsConfig);
+            }
+
             var agent = builder
                 .compaction(CompactionConfig.builder()
                     .triggerMessages(0)
