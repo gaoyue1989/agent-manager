@@ -1836,8 +1836,7 @@ POST /agui/runs
 ### 15.6 会话协议绑定（V29）
 
 会话经 V29（`session_user.protocol` 列，DEFAULT `'native'`）绑定协议：native 会话调 `/agui/runs`
-返回 SSE 流内 RUN_ERROR 帧（`code="PROTOCOL_MISMATCH"`，HTTP 仍 200），调
-`/agui/threads/{id}/events` 返回 HTTP 409 `protocol_mismatch`；agui 会话调 native 面
+与 `/agui/threads/{id}/events` 均返回 HTTP 409 `protocol_mismatch`；agui 会话调 native 面
 （`/threads/chat`、`/subscribe`、`/confirm`、`/confirm-stream`）返回 HTTP 409 `protocol_mismatch`
 （GlobalExceptionHandler 将 ProtocolMismatchException 统一映射为 CONFLICT）。
 

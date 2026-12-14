@@ -662,7 +662,7 @@ LLM 推理 → 选择工具 (如 get_weather)
 | POST | `/threads/chat` | 单次流 SSE 对话（唯一对话入口，sessionId 在 body，支持 fileIds / model） |
 | POST | `/threads/{sid}/confirm` / `/confirm-stream` | HITL 人工确认（同步 / 流式） |
 | POST | `/threads/{sid}/stop` | 跨副本协作式单轮停止（写 `turn_stop` 表由属主副本消费 interrupt，以 `cancelled` 终态帧收口；202/404/409/503，`AGENT_TURN_STOP_ENABLED=false` 时 503） |
-| POST | `/agui/runs` | AG-UI 协议 run（SSE，`text/event-stream`；**默认开启**，`AGENT_AGUI_ENABLED=false` 时 404；跨协议调用返回 SSE RUN_ERROR 帧 `PROTOCOL_MISMATCH`） |
+| POST | `/agui/runs` | AG-UI 协议 run（SSE，`text/event-stream`；**默认开启**，`AGENT_AGUI_ENABLED=false` 时 404；跨协议调用返回 HTTP 409 `protocol_mismatch`） |
 | GET | `/agui/threads/{id}/events` | AG-UI 续传端点（SSE，`?afterSeq=&runId=` 回放/追赶/终态探测；跨协议调用返回 HTTP 409 `protocol_mismatch`） |
 | POST | `/files/upload` | 文件上传 |
 | GET | `/files/{fileId}` | 文件下载/预览（`?inline=1` 内联） |
