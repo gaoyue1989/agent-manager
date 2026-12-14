@@ -354,4 +354,136 @@ class AguiRunControllerParityTest {
         verify(assetStore).updateReplyId("fid-agui-1", "r-au");
         verify(assetStore).updateSessionId("fid-agui-1", threadId);
     }
+
+    @Test
+    void runsShouldAcceptStandardAguiFrontendToolsArrayWithoutError() throws Exception {
+        var threadId = "t-agui-std-tools";
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-std-tools");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) new AgentEndEvent("r-std-tools")));
+
+        var json = "{\"threadId\":\"t-agui-std-tools\",\"runId\":\"r-std-tools\","
+            + "\"messages\":[{\"id\":\"m1\",\"role\":\"user\",\"content\":\"hello\"}],"
+            + "\"tools\":[{\"name\":\"sort_table\",\"description\":\"sort\",\"parameters\":{\"type\":\"object\"}}]}";
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var req = mapper.readValue(json, AguiRunController.AguiRunRequest.class);
+
+        var frames = controller.runs(req, "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null && f.data().contains("RUN_FINISHED")));
+        var captor = ArgumentCaptor.forClass(InboundMessage.class);
+        verify(chatChannel).dispatchStream(captor.capture());
+        assertTrue(!captor.getValue().messages().get(0).getMetadata()
+            .containsKey(ToolFilterMiddleware.METADATA_TOOLS_KEY));
+    }
+
+    @Test
+    void resolveToolsShouldPreferForwardedPropsAndFallbackOnlyForStringList() {
+        assertEquals(List.of("echo"),
+            AguiRunController.resolveTools(Map.of("tools", List.of("echo")), List.of("other")));
+        assertEquals(List.of(),
+            AguiRunController.resolveTools(Map.of("tools", List.of()), List.of("echo")));
+        assertEquals(List.of("echo"),
+            AguiRunController.resolveTools(null, List.of("echo")));
+        assertEquals(null,
+            AguiRunController.resolveTools(null, List.of()));
+        assertEquals(null,
+            AguiRunController.resolveTools(null, List.of(Map.of("name", "sort_table"))));
+    }
+
+    @Test
+    void runsShouldIgnoreSystemPromptWhenFeatureDisabled() {
+        var threadId = "t-sp-off";
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-sp-off");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) new AgentEndEvent("r-sp-off")));
+
+        controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-sp-off",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "hi")),
+                    null, Map.of("systemPrompt", "custom instruction"),
+                    null, null, null, null, null),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        var captor = ArgumentCaptor.forClass(InboundMessage.class);
+        verify(chatChannel).dispatchStream(captor.capture());
+        assertTrue(!captor.getValue().messages().get(0).getMetadata()
+            .containsKey(io.agentmanager.framework.service.TurnSystemPromptMiddleware.METADATA_SYSTEM_PROMPT_KEY));
+    }
+
+    @Test
+    void runsShouldRejectTooLongSystemPromptWhenEnabled() {
+        controller.setTurnSystemPromptEnabled(true);
+        var tooLong = "x".repeat(
+            io.agentmanager.framework.service.TurnSystemPromptMiddleware.MAX_SYSTEM_PROMPT_LENGTH + 1);
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest("t-sp-long", "r-sp-long",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "hi")),
+                    null, Map.of("systemPrompt", tooLong),
+                    null, null, null, null, null),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(5));
+
+        assertNotNull(frames);
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null && f.data().contains("system_prompt_too_long")));
+        org.mockito.Mockito.verify(chatChannel, org.mockito.Mockito.never()).dispatchStream(any(InboundMessage.class));
+    }
+
+    @Test
+    void runsShouldApplySystemPromptAndPropagateToHitlConfirmContext() {
+        controller.setTurnSystemPromptEnabled(true);
+        var threadId = "t-sp-hitl";
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-sp-hitl");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+        var confirmEvent = new io.agentscope.core.event.RequireUserConfirmEvent(
+            "r-sp-hitl",
+            List.of(io.agentscope.core.message.ToolUseBlock.builder()
+                .id("tc-sp-1").name("shell").input(Map.of("cmd", "ls")).build()));
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) confirmEvent, (AgentEvent) new AgentEndEvent("r-sp-hitl")));
+
+        controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-sp-hitl",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "hi")),
+                    null, Map.of("systemPrompt", "forwarded prompt", "skills", List.of("ops")),
+                    null, null, null, null, "top-level prompt"),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        var captor = ArgumentCaptor.forClass(InboundMessage.class);
+        verify(chatChannel).dispatchStream(captor.capture());
+        assertEquals("forwarded prompt", captor.getValue().messages().get(0).getMetadata()
+            .get(io.agentmanager.framework.service.TurnSystemPromptMiddleware.METADATA_SYSTEM_PROMPT_KEY));
+        verify(runtimeService).storeConfirmContext(eq(threadId), eq(confirmEvent),
+            eq(List.of("ops")), eq("forwarded prompt"));
+
+        when(turnLeaseStore.acquire(eq(threadId), any())).thenReturn("tok-sp-resume");
+        when(runtimeService.pendingTurnSkills(threadId)).thenReturn(List.of("ops"));
+        when(runtimeService.pendingTurnSystemPrompt(threadId)).thenReturn("forwarded prompt");
+        var confirmEvent2 = new io.agentscope.core.event.RequireUserConfirmEvent(
+            "r-sp-resume",
+            List.of(io.agentscope.core.message.ToolUseBlock.builder()
+                .id("tc-sp-2").name("shell").input(Map.of("cmd", "pwd")).build()));
+        when(runtimeService.resumeWithConfirmEvents(eq(threadId), org.mockito.ArgumentMatchers.isNull(), anyList(), any()))
+            .thenReturn(Flux.just((AgentEvent) confirmEvent2, (AgentEvent) new AgentEndEvent("r-sp-resume")));
+
+        controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-sp-resume", null,
+                    List.of(new AguiRunController.AguiResumeDTO("r-sp-hitl:tc-sp-1", "resolved",
+                        Map.of("approved", true)))),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        verify(runtimeService).storeConfirmContext(eq(threadId), eq(confirmEvent2),
+            eq(List.of("ops")), eq("forwarded prompt"));
+    }
 }

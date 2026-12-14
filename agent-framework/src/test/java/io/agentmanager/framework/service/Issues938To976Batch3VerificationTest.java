@@ -101,7 +101,7 @@ class Issues938To976Batch3VerificationTest {
     void debugAguiControllerHasConditionalOnProperty974() {
         var ann = DebugAguiController.class.getAnnotation(ConditionalOnProperty.class);
         assertNotNull(ann);
-        assertArrayEquals(new String[]{"agent.agui.enabled"}, ann.name());
+        assertArrayEquals(new String[]{"agent.debug.agui-enabled"}, ann.name());
         assertEquals("true", ann.havingValue());
     }
 }

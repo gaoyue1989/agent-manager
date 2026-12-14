@@ -45,6 +45,7 @@ case "$E2E_GROUP" in lifecycle|lifecycle-reuse) SANDBOX_ENABLED=true; SANDBOX_US
 # AG 组（agui-native-parity-design §12.4）：api-agui 项目独立组（e2e-agui job，先非必需），
 # 单实例 + AGENT_AGUI_ENABLED=true；core/sandbox 组不开（关闭时 /agui/* 404，存量组不受影响）
 [ "$E2E_GROUP" = "agui" ] && export AGENT_AGUI_ENABLED=true
+[ "$E2E_GROUP" = "core" ] && export AGENT_DEBUG_AGUI_ENABLED=true
 
 
 RUNTIME="$ROOT/.runtime"
