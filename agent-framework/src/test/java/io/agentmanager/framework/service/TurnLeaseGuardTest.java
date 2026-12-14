@@ -403,6 +403,41 @@ class TurnLeaseGuardTest {
     }
 
     @Test
+    void releasingStateIsVisibleToOtherThreadsOnlyWhileReleaseInProgress() throws Exception {
+        stubIntervals(Duration.ofMillis(20), Duration.ofSeconds(30));
+        lenient().when(store.renew("sid", "tok")).thenReturn(TurnLeaseStore.RenewOutcome.HELD);
+
+        guard = new TurnLeaseGuard(store, "sid", "tok");
+        assertTrue(guard.beginRelease(), "ACTIVE→RELEASING 抢到收尾权，登记 releasingThread=当前线程");
+
+        var sampledWhileReleasing = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var sampledAfterRelease = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var sampled = new CountDownLatch(1);
+        var releasedByOwner = new CountDownLatch(1);
+        Thread other = new Thread(() -> {
+            sampledWhileReleasing.set(guard.isReleasingByOtherThread());
+            sampled.countDown();
+            try {
+                releasedByOwner.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            sampledAfterRelease.set(guard.isReleasingByOtherThread());
+        });
+        other.start();
+        assertTrue(sampled.await(5, TimeUnit.SECONDS));
+
+        assertFalse(guard.isReleasingByOtherThread(), "登记了 releasingThread 的本人不算他线程");
+        assertTrue(sampledWhileReleasing.get(), "RELEASING 态对他线程可见：迟到收尾者必须让位");
+
+        guard.release();
+        releasedByOwner.countDown();
+        other.join(5000);
+
+        assertFalse(sampledAfterRelease.get(), "release 之后已到 RELEASED，他线程不得再报 releasing");
+    }
+
+    @Test
     void renewLossAfterBeginReleaseTransitionsReleasingToLostByTakeover() {
         // beginRelease 已把状态推进到 RELEASING（续租闸门已关）之后，阻塞在 store.renew
         // 里的那一拍仍可能带回 LOST（接管发生在这个极短窗口内）：必须照常迁移到丢锁态，

@@ -1,0 +1,35 @@
+{
+ "scenario": "structured",
+ "model": "e2e-mock-model",
+ "recordedAt": "2026-12-14T00:00:00.000Z",
+ "rewrites": [],
+ "calls": [
+  {
+   "request": {
+    "stream": true,
+    "messages": []
+   },
+   "chunks": [
+    "{\"id\":\"stfb-0001-structured-fallback\",\"choices\":[{\"delta\":{\"content\":\"\",\"role\":\"assistant\",\"tool_calls\":null,\"reasoning_content\":null},\"finish_reason\":null,\"index\":0}],\"created\":1789791921,\"model\":\"e2e-mock-model\",\"object\":\"chat.completion.chunk\"}",
+    "{\"id\":\"stfb-0001-structured-fallback\",\"choices\":[{\"delta\":{\"content\":null,\"role\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_structfb01\",\"function\":{\"arguments\":\"\",\"name\":\"generate_response\"},\"type\":\"function\"}],\"reasoning_content\":null},\"finish_reason\":null,\"index\":0}],\"created\":1789791921,\"model\":\"e2e-mock-model\",\"object\":\"chat.completion.chunk\"}",
+    "{\"id\":\"stfb-0001-structured-fallback\",\"choices\":[{\"delta\":{\"content\":null,\"role\":null,\"tool_calls\":[{\"index\":0,\"id\":null,\"function\":{\"arguments\":\"{\\\"city\\\": \\\"上海\\\"}\",\"name\":null},\"type\":\"function\"}],\"reasoning_content\":null},\"finish_reason\":null,\"index\":0}],\"created\":1789791921,\"model\":\"e2e-mock-model\",\"object\":\"chat.completion.chunk\"}",
+    "{\"id\":\"stfb-0001-structured-fallback\",\"choices\":[{\"delta\":{\"content\":null,\"role\":null,\"tool_calls\":null,\"reasoning_content\":null},\"finish_reason\":\"tool_calls\",\"index\":0}],\"created\":1789791921,\"model\":\"e2e-mock-model\",\"object\":\"chat.completion.chunk\"}",
+    "{\"id\":\"stfb-0001-structured-fallback\",\"choices\":[],\"created\":1789791921,\"model\":\"e2e-mock-model\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":8,\"prompt_tokens\":900,\"total_tokens\":908}}",
+    "[DONE]"
+   ]
+  },
+  {
+   "request": {
+    "stream": true,
+    "messages": []
+   },
+   "chunks": [
+    "{\"id\":\"stfb-0003-structured-fallback-final\",\"choices\":[{\"delta\":{\"content\":\"\",\"role\":\"assistant\",\"tool_calls\":null,\"reasoning_content\":null},\"finish_reason\":null,\"index\":0}],\"created\":1789791921,\"model\":\"e2e-mock-model\",\"object\":\"chat.completion.chunk\"}",
+    "{\"id\":\"stfb-0003-structured-fallback-final\",\"choices\":[{\"delta\":{\"content\":\"已生成结构化结果。\",\"role\":null,\"tool_calls\":null,\"reasoning_content\":null},\"finish_reason\":null,\"index\":0}],\"created\":1789791921,\"model\":\"e2e-mock-model\",\"object\":\"chat.completion.chunk\"}",
+    "{\"id\":\"stfb-0003-structured-fallback-final\",\"choices\":[{\"delta\":{\"content\":null,\"role\":null,\"tool_calls\":null,\"reasoning_content\":null},\"finish_reason\":\"stop\",\"index\":0}],\"created\":1789791921,\"model\":\"e2e-mock-model\",\"object\":\"chat.completion.chunk\"}",
+    "{\"id\":\"stfb-0003-structured-fallback-final\",\"choices\":[],\"created\":1789791921,\"model\":\"e2e-mock-model\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":6,\"prompt_tokens\":950,\"total_tokens\":956}}",
+    "[DONE]"
+   ]
+  }
+ ]
+}

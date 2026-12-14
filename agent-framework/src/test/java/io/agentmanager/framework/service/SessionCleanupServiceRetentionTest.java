@@ -1,5 +1,6 @@
 package io.agentmanager.framework.service;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -25,6 +26,7 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 
@@ -123,10 +125,18 @@ class SessionCleanupServiceRetentionTest {
         RemoteTaskRegistryStore remoteTaskRegistryStore = mock(RemoteTaskRegistryStore.class);
         FileStorage fileStorage = mock(FileStorage.class);
         CleanupConfig cfg = new CleanupConfig(30, 60, 20, 30, 15);
+        io.agentmanager.framework.guard.GuardJudgeLogStore guardJudgeLogStore =
+            mock(io.agentmanager.framework.guard.GuardJudgeLogStore.class);
+        when(guardJudgeLogStore.retentionDays()).thenReturn(7);
+
+        SessionCleanupService service = createService(dataSource, sessionUserStore, remoteTaskRegistryStore, fileStorage, cfg);
+        ReflectionTestUtils.setField(service, "guardJudgeLogStore", guardJudgeLogStore);
 
         Instant before = Instant.now().minus(15, ChronoUnit.DAYS);
-        createService(dataSource, sessionUserStore, remoteTaskRegistryStore, fileStorage, cfg).cleanup();
+        Instant judgeBefore = Instant.now().minus(7, ChronoUnit.DAYS);
+        service.cleanup();
         Instant after = Instant.now().minus(15, ChronoUnit.DAYS);
+        Instant judgeAfter = Instant.now().minus(7, ChronoUnit.DAYS);
 
         assertTrue(executedSqls.stream().anyMatch(
             sql -> sql.equals("DELETE FROM agent_state WHERE updated_at < ? LIMIT 1000")));
@@ -159,6 +169,27 @@ class SessionCleanupServiceRetentionTest {
         verify(fileStorage, times(1)).delete("outputs/gen-1.pdf");
         verify(sessionUserStore).deleteBefore(any(Instant.class));
         verify(remoteTaskRegistryStore).deleteTerminalBefore(any(Timestamp.class));
+
+        ArgumentCaptor<Instant> judgeCutoff = ArgumentCaptor.forClass(Instant.class);
+        verify(guardJudgeLogStore).deleteBefore(judgeCutoff.capture());
+        Instant judgeValue = judgeCutoff.getValue();
+        assertTrue(!judgeValue.isBefore(judgeBefore.minusSeconds(2)) && !judgeValue.isAfter(judgeAfter.plusSeconds(2)),
+            "guard judge log 清理必须用自身的 retentionDays（7 天）作 cutoff，实际: " + judgeValue);
+    }
+
+    @Test
+    void cleanupDoesNotThrowWhenGuardJudgeLogStoreNotWired() {
+        SessionUserStore sessionUserStore = mock(SessionUserStore.class);
+
+        SessionCleanupService service = createService(
+            mock(DataSource.class),
+            sessionUserStore,
+            mock(RemoteTaskRegistryStore.class),
+            mock(FileStorage.class),
+            null);
+
+        assertDoesNotThrow(service::cleanup);
+        verify(sessionUserStore).deleteBefore(any(Instant.class));
     }
 
     @Test

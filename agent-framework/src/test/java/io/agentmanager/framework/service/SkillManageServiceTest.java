@@ -714,6 +714,68 @@ class SkillManageServiceTest {
     }
 
     @Test
+    void toggleSkillSurvivesS3ManifestBumpFailure() throws Exception {
+        var skillDir = skillsDir.resolve("sys-skill");
+        Files.createDirectories(skillDir);
+        Files.writeString(skillDir.resolve("SKILL.md"), "---\nname: sys-skill\ndescription: sys\n---\n# Sys\n");
+
+        var sharedRows = new java.util.concurrent.ConcurrentHashMap<String, java.util.Set<String>>();
+        javax.sql.DataSource sharedDs = org.mockito.Mockito.mock(javax.sql.DataSource.class);
+        org.mockito.Mockito.when(sharedDs.getConnection()).thenAnswer(inv -> {
+            var conn = org.mockito.Mockito.mock(java.sql.Connection.class);
+            var stmt = org.mockito.Mockito.mock(java.sql.Statement.class);
+            org.mockito.Mockito.when(conn.createStatement()).thenReturn(stmt);
+            org.mockito.Mockito.when(conn.prepareStatement(org.mockito.ArgumentMatchers.anyString())).thenAnswer(pi -> {
+                String sql = pi.getArgument(0, String.class);
+                var ps = org.mockito.Mockito.mock(java.sql.PreparedStatement.class);
+                var params = new String[4];
+                org.mockito.Mockito.doAnswer(a -> {
+                    params[a.getArgument(0, Integer.class)] = a.getArgument(1, String.class);
+                    return null;
+                }).when(ps).setString(org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyString());
+                if (sql.startsWith("SELECT")) {
+                    org.mockito.Mockito.when(ps.executeQuery()).thenAnswer(qi -> {
+                        var list = new java.util.ArrayList<>(sharedRows.getOrDefault(params[1], java.util.Set.of()));
+                        var cursor = new int[]{-1};
+                        var rs = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+                        org.mockito.Mockito.when(rs.next()).thenAnswer(ni -> ++cursor[0] < list.size());
+                        org.mockito.Mockito.when(rs.getString(1)).thenAnswer(gi -> list.get(cursor[0]));
+                        return rs;
+                    });
+                } else if (sql.startsWith("DELETE")) {
+                    org.mockito.Mockito.when(ps.executeUpdate()).thenAnswer(di -> {
+                        var set = sharedRows.get(params[1]);
+                        if (set == null) return 0;
+                        int removed = 0;
+                        if (params[2] != null && set.remove(params[2])) removed++;
+                        if (params[3] != null && set.remove(params[3])) removed++;
+                        return removed;
+                    });
+                } else if (sql.startsWith("INSERT")) {
+                    org.mockito.Mockito.when(ps.executeUpdate()).thenAnswer(bi -> {
+                        sharedRows.computeIfAbsent(params[1], k -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(params[2]);
+                        return 1;
+                    });
+                }
+                return ps;
+            });
+            return conn;
+        });
+
+        var s3 = org.mockito.Mockito.mock(S3SkillSyncService.class);
+        org.mockito.Mockito.doThrow(new java.io.IOException("s3 unavailable"))
+            .when(s3).bumpRevisionAndPublishManifest();
+
+        var service = new SkillManageService(props, sharedDs, null,
+            io.agentmanager.framework.config.DbTableNames.unprefixed(), s3);
+
+        assertFalse(service.toggleSkill("sys-skill"), "空库首次 toggle：DELETE 0 行 → INSERT disabled → 返回 false");
+        org.mockito.Mockito.verify(s3, org.mockito.Mockito.times(1)).bumpRevisionAndPublishManifest();
+        org.mockito.Mockito.verify(s3).markManifestDirty();
+        assertFalse(Files.exists(skillsDir.resolve(".skill-states.json")), "S3/DB 模式不得回落写本地状态文件");
+    }
+
+    @Test
     void uploadSkillsBatchShouldRejectCrossEntryDirsToReplaceConflict() throws Exception {
         var existingDir = skillsDir.resolve("dir-a");
         Files.createDirectories(existingDir);

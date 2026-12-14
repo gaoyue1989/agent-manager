@@ -42,6 +42,7 @@ const MARKER_MAP = {
   'direct:plain': 'direct-plain', 'direct:submit': 'direct-submit', 'direct:mixed': 'direct-mixed',
   'direct:image': 'direct-image',   // DR9 纯图片直返（issue #492）
   'direct:two-part': 'direct-two-part',   // DR10 多 text 块直返（issue #494）
+  'structured': 'structured',               // outputSchema fallback：隐藏 generate_response 工具调用
 };
 
 // 需要运行时参数的场景：tool_call arguments 整体重写为指定 JSON（{{appId}} → 标记参数）。
@@ -51,6 +52,9 @@ const ARGS_OVERRIDE = {
   'mcpapp-form': '{"application_id": "{{appId}}"}',
   // X21（issue #345）：present_file 目标路径运行时注入——同一录制件 present 任意沙箱路径
   'file-present': '{"file_path": "{{appId}}"}',
+  // ST1：generate_response 隐藏工具的 arguments 固定 JSON（SDK 把用户 schema 包在 response 属性下）；
+  // 同时换取每次回放唯一 tool_call id（同会话多轮回放共用冻结 id 会被 SDK 短路复用既有 tool_result，fallback 轮空转）
+  'structured': '{"response": {"city": "上海"}}',
 };
 
 const cache = new Map(); // name → { mtime, fx }
@@ -155,6 +159,7 @@ const server = http.createServer((req, res) => {
       let reqBody = {};
       try { reqBody = JSON.parse(Buffer.concat(cs).toString()); } catch { /* 保持空 */ }
       const { messages, marker, arg, deniedResume, systemContent } = route(reqBody);
+
       const name = MARKER_MAP[marker];
       // jar 后台调用（记忆提取/会话标题等）：无 system 消息，或 system 提示为
       // 记忆提取（MemoryFlushMiddleware，判据与 record-llm.mjs/normalize-fixtures.mjs
@@ -183,6 +188,8 @@ const server = http.createServer((req, res) => {
           reasoning_effort: reqBody.reasoning_effort ?? null,
           frequency_penalty: reqBody.frequency_penalty ?? null,
         },
+        // 结构化输出 wire 形态（ST 组断言面：always 下发 response_format；without_tools 不下发）
+        response_format: reqBody.response_format ?? null,
         at: Date.now(),
       });
       if (isBackground) {
