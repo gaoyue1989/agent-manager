@@ -8,6 +8,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -134,6 +135,17 @@ func (c *Core) UpdatePlatformConfig(values map[string]string) (*PlatformConfigVi
 		}
 		if k == "LLM_STRUCTURED_OUTPUT_MODE" && v != "" && !store.IsValidStructuredOutputMode(v) {
 			return nil, fmt.Errorf("%w: LLM_STRUCTURED_OUTPUT_MODE must be always, without_tools, or off, got %q", ErrInvalidForm, v)
+		}
+		if k == "SKILLSYNC_MODE" && v != "" {
+			mode := strings.ToLower(strings.TrimSpace(v))
+			if mode != "http" && mode != "hostpath" {
+				return nil, fmt.Errorf("%w: SKILLSYNC_MODE must be %s or %s, got %q", ErrInvalidForm, "http", "hostpath", v)
+			}
+		}
+		if k == "SKILLSYNC_HOST_ROOT" && v != "" {
+			if err := validateSkillsyncHostRoot(v); err != nil {
+				return nil, fmt.Errorf("%w: invalid SKILLSYNC_HOST_ROOT: %v", ErrInvalidForm, err)
+			}
 		}
 		if v == "" {
 			if f := platformconfig.Lookup(k); f != nil && f.Required {

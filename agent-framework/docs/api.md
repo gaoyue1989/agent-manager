@@ -920,8 +920,7 @@ native/agui。跨协议调用 `POST /threads/chat`（ChatStreamController.java:4
 `GET /threads/{sid}/subscribe`（SessionStreamController.java:91-92）、`POST /confirm`
 （ConfirmController.java:179-181）、`POST /confirm-stream`（ConfirmController.java:280-281）、
 `GET /agui/threads/{id}/events`（AguiRunController.java:860-861）均经
-GlobalExceptionHandler.java:167-180 返回 HTTP 409 `protocol_mismatch`；
-注意 `POST /agui/runs` 的跨协议拒绝是 SSE 错误帧 `protocol_mismatch`
+GlobalExceptionHandler.java:167-180 返回 HTTP 409 `protocol_mismatch`（含 `POST /agui/runs`）
 （AguiRunController.java:237-242，runErrorSSE），不是 HTTP 409。
 
 ### POST /agui/runs

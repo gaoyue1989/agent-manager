@@ -84,11 +84,17 @@ test('AG2 会话级协议绑定与跨协议拦截 + 公共端点互通', async (
   await nativeTurn.closed;
   expect(nativeTurn.frames.length).toBeGreaterThan(0);
 
-  const crossRun = aguiRun({ threadId: nativeSid, message: '[E2E:plain]', userId: U });
-  await waitAguiTerminal(crossRun);
-  const crossErr = crossRun.frames.find(f => f.type === 'RUN_ERROR');
-  expect(crossErr).toBeTruthy();
-  expect(String(crossErr!.message)).toContain('protocol_mismatch');
+  const crossRunResp = await fetch(`${BASE}/agui/runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...userHeaders(U) },
+    body: JSON.stringify({
+      threadId: nativeSid,
+      runId: `cross-${uniq()}`,
+      messages: [{ id: `m-${uniq()}`, role: 'user', content: '[E2E:plain]' }],
+    }),
+  });
+  expect(crossRunResp.status).toBe(409);
+  expect(await crossRunResp.text()).toContain('protocol_mismatch');
 
   const crossEventsResp = await fetch(`${BASE}/agui/threads/${encodeURIComponent(nativeSid)}/events?afterSeq=0`,
     { headers: userHeaders(U) });

@@ -29,9 +29,11 @@ import reactor.core.publisher.Mono;
  *   <li>{@code mcp.server.name}：MCP server 名；</li>
  *   <li>{@code mcp.tool.name}：出站工具名；</li>
  *   <li>{@code mcp.call.arguments}：注入 merge 后的**最终出站入参** JSON（8192 截断，
- *       与 {@code ModelIoTracingMiddleware} 同口径）；</li>
- *   <li>{@code mcp.call.header_names}：本次注入 header 的 **key 名清单**（逗号连接）——
- *       只记名、永不记值（header 值是凭据/透传头，与既有「错误只含 key 名」同一安全口径）；</li>
+ *       与 {@code ModelIoTracingMiddleware} 同口径）；若配置了 {@code userHeaders.arguments}
+ *       且启用 OTel 追踪，默认记录最终入参值，含凭据场景需在 server 规则中显式开启
+ *       {@code redact-trace-arguments: true} 脱敏；</li>
+ *   <li>{@code mcp.call.header_names}：本次注入 HTTP header 的 **key 名清单**（逗号连接）——
+ *       仅针对 header 通道只记名、不记值（与既有「错误只含 key 名」同一口径）；</li>
  *   <li>{@code mcp.call.meta_keys}：出站 {@code _meta} 的 key 名清单（{@code reqHeader:*}
  *       已剥离后）——同理只记名。</li>
  * </ul>

@@ -355,8 +355,8 @@ public class SessionCleanupService {
     }
 
     private int cleanupExpiredSessionFiles(Instant cutoff) {
-        String selectSql = "SELECT id, origin, storage_key FROM " + tableNames().fileAsset()
-            + " WHERE origin IN ('generated', 'external') AND created_at < ? LIMIT " + DELETE_BATCH_SIZE;
+        String selectSql = "SELECT id, storage_type, storage_key FROM " + tableNames().fileAsset()
+            + " WHERE (origin = 'generated' OR storage_type = 'external') AND created_at < ? LIMIT " + DELETE_BATCH_SIZE;
         String deleteSql = "DELETE FROM " + tableNames().fileAsset() + " WHERE id = ?";
         java.sql.Timestamp ts = java.sql.Timestamp.from(cutoff);
         int total = 0;
@@ -368,7 +368,7 @@ public class SessionCleanupService {
                     ps.setTimestamp(1, ts);
                     try (var rs = ps.executeQuery()) {
                         while (rs.next()) {
-                            rows.add(new String[] { rs.getString("id"), rs.getString("origin"), rs.getString("storage_key") });
+                            rows.add(new String[] { rs.getString("id"), rs.getString("storage_type"), rs.getString("storage_key") });
                         }
                     }
                 }

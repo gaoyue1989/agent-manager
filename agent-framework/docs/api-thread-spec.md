@@ -518,7 +518,7 @@ GET /threads?userId=user-123
 | 404 | `confirm_context_not_found` | 确认上下文不存在或已过期 |
 | 409 | `confirm_already_consumed` | 确认已被处理 |
 | 409 | `turn_in_progress` | 会话正在执行中，等本轮终态后重试 |
-| 409 | `protocol_mismatch` | 会话协议锁定拒绝（V29）：`/chat`、`/subscribe`、`/confirm`、`/confirm-stream` 与 `GET /agui/threads/{tid}/events` 跨协议调用返回 HTTP 409，响应体 `{"error":"protocol_mismatch","message":"…","sessionProtocol":"…"}`；`POST /agui/runs` 的跨协议拒绝是 HTTP 200 SSE 流内的 RUN_ERROR 帧（`code="PROTOCOL_MISMATCH"`），非 409。按 `/threads` 的 `protocol` 字段选择正确入口（见 §2.4） |
+| 409 | `protocol_mismatch` | 会话协议锁定拒绝（V29）：`/chat`、`/subscribe`、`/confirm`、`/confirm-stream` 与 `/agui/runs`、`GET /agui/threads/{tid}/events` 跨协议调用均返回 HTTP 409，响应体 `{"error":"protocol_mismatch","message":"…","sessionProtocol":"…"}`。按 `/threads` 的 `protocol` 字段选择正确入口（见 §2.4） |
 | — (SSE error 帧) | `turn_pending_confirm` | 会话挂起等待人工确认，新 turn 入口预检拒绝（先走 confirm 流程再发新消息） |
 | 503 | — | `GET /status` 事件存储不可用，响应体 `{"error":"event_store_unavailable"}`（保留本地游标，勿重置） |
 | 500 | `error` | 服务端内部错误 |

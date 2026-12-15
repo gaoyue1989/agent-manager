@@ -289,12 +289,12 @@ func renderExportValues(in *exportRenderInput) (string, error) {
 		if strings.TrimSpace(plain["OAF_PACKAGE_VERSION"]) == "" {
 			plain["OAF_PACKAGE_VERSION"] = "sha256:" + in.Mark.Checksum
 		}
-		if strings.TrimSpace(plain["SKILL_STORAGE_S3_PREFIX"]) == "" {
+		if strings.Trim(strings.TrimSpace(plain["SKILL_STORAGE_S3_PREFIX"]), "/") == "" {
 			plain["SKILL_STORAGE_S3_PREFIX"] = "oaf-skills/" + in.Workspace.Slug + "/" + short
 		}
 	}
 	if strings.EqualFold(strings.TrimSpace(plain["FILE_STORAGE_TYPE"]), "s3") {
-		if strings.TrimSpace(plain["FILE_STORAGE_S3_PREFIX"]) == "" {
+		if strings.Trim(strings.TrimSpace(plain["FILE_STORAGE_S3_PREFIX"]), "/") == "" {
 			plain["FILE_STORAGE_S3_PREFIX"] = "oaf-files/" + in.Workspace.Slug + "/" + short
 		}
 	}

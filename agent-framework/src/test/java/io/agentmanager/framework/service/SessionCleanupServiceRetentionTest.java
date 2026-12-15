@@ -102,7 +102,7 @@ class SessionCleanupServiceRetentionTest {
             if (sql.contains("DELETE FROM ui_context")) {
                 return uiCtxPs;
             }
-            if (sql.contains("origin IN ('generated', 'external')")) {
+            if (sql.contains("origin = 'generated' OR storage_type = 'external'")) {
                 return fileSelectPs;
             }
             if (sql.equals("DELETE FROM file_asset WHERE id = ?")) {
@@ -117,7 +117,7 @@ class SessionCleanupServiceRetentionTest {
         when(fileSelectPs.executeQuery()).thenReturn(fileRs);
         when(fileRs.next()).thenReturn(true, true, false);
         when(fileRs.getString("id")).thenReturn("f-gen-1", "f-ext-2");
-        when(fileRs.getString("origin")).thenReturn("generated", "external");
+        when(fileRs.getString("storage_type")).thenReturn("local", "external");
         when(fileRs.getString("storage_key")).thenReturn("outputs/gen-1.pdf", "owner|https://example.com/report.pdf");
         when(fileDeletePs.executeUpdate()).thenReturn(1);
 
@@ -147,7 +147,7 @@ class SessionCleanupServiceRetentionTest {
         assertTrue(executedSqls.stream().anyMatch(
             sql -> sql.equals("DELETE FROM ui_context WHERE updated_at < ? LIMIT 1000")));
         assertTrue(executedSqls.stream().anyMatch(
-            sql -> sql.equals("SELECT id, origin, storage_key FROM file_asset WHERE origin IN ('generated', 'external') AND created_at < ? LIMIT 1000")));
+            sql -> sql.equals("SELECT id, storage_type, storage_key FROM file_asset WHERE (origin = 'generated' OR storage_type = 'external') AND created_at < ? LIMIT 1000")));
 
         verify(statePs, times(2)).executeUpdate();
         ArgumentCaptor<Timestamp> stateTs = ArgumentCaptor.forClass(Timestamp.class);

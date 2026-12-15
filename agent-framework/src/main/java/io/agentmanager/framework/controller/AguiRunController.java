@@ -236,9 +236,7 @@ public class AguiRunController {
         if (!isNewSession && SessionUserStore.PROTOCOL_NATIVE.equals(
                 sessionUserStore.findProtocolBySession(threadId))) {
             log.info("[agui] reject native session on agui endpoint: threadId={}", threadId);
-            return Flux.just(runErrorSSE(threadId, runId,
-                "protocol_mismatch: session '" + threadId + "' is bound to protocol 'native'",
-                "PROTOCOL_MISMATCH"));
+            throw new ProtocolMismatchException(threadId, SessionUserStore.PROTOCOL_NATIVE);
         }
 
         var forwardHeaders = io.agentmanager.framework.mcp.ChatRequestHeaders.capture(
