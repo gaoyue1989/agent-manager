@@ -8,7 +8,6 @@ import java.util.Map;
 
 import io.agentmanager.framework.service.AgentRuntimeService;
 import io.agentmanager.framework.service.ConfirmContextStore;
-import io.agentmanager.framework.service.LLMLogger;
 import io.agentmanager.framework.service.protocol.AgentProtocolAuthFilter;
 import io.agentscope.extensions.agentprotocol.AgentFactory;
 import io.agentscope.extensions.agentprotocol.AgentProtocolAutoConfiguration;
@@ -43,7 +42,7 @@ class AgentProtocolConfigTest {
     /** 真实 AgentRuntimeService（构造仅做赋值），agent 引用经构造注入 */
     private static AgentRuntimeService runtimeService(HarnessAgent agent) {
         return new AgentRuntimeService(mock(io.agentmanager.framework.model.OafConfig.class),
-            agent, List.of(), new LLMLogger(), mock(ConfirmContextStore.class));
+            agent, List.of(), mock(ConfirmContextStore.class));
     }
 
     /** 提供模拟 HarnessAgent 与真实 AgentRuntimeService 的最小用户配置 */

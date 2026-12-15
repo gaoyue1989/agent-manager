@@ -11,7 +11,6 @@ import io.agentmanager.framework.service.A2uiService;
 import io.agentmanager.framework.service.McpManager;
 import io.agentmanager.framework.service.McpToolRegistrar;
 import io.agentmanager.framework.service.WorkspaceInitializer;
-import io.agentmanager.framework.service.LLMLogger;
 import io.agentmanager.framework.tool.BusinessTools;
 import io.agentscope.harness.agent.DistributedStore;
 
@@ -145,7 +144,7 @@ class AgentScopeConfigTest {
             mock(io.agentmanager.framework.service.RemoteConfirmBridge.class), null, null,
             mock(io.agentmanager.framework.service.SessionToolScopeService.class));
         assertThrows(RuntimeException.class,
-            () -> factory.build(oaf, store, new LLMLogger(), null, null,
+            () -> factory.build(oaf, store, null, null,
                 mock(io.agentmanager.framework.service.ModelCatalog.class), null));
     }
 
@@ -312,7 +311,7 @@ class AgentScopeConfigTest {
 
         var oaf = oafForBuild(java.util.List.of(
             new OafConfig.McpServerConfig("openviking", "openviking", "1.0.0", "", false)));
-        factory.build(oaf, buildableStore(), new LLMLogger(), null, null,
+        factory.build(oaf, buildableStore(), null, null,
             mock(io.agentmanager.framework.service.ModelCatalog.class), null);
 
         org.mockito.Mockito.verify(registrar, org.mockito.Mockito.never())
@@ -327,7 +326,7 @@ class AgentScopeConfigTest {
         var factory = vikingEnabledFactory(registrar);
 
         var oaf = oafForBuild(java.util.List.of());
-        factory.build(oaf, buildableStore(), new LLMLogger(), null, null,
+        factory.build(oaf, buildableStore(), null, null,
             mock(io.agentmanager.framework.service.ModelCatalog.class), null);
 
         org.mockito.Mockito.verify(registrar).registerSyntheticClient(
@@ -449,7 +448,7 @@ class AgentScopeConfigTest {
             props, ws, mcp, List.of((io.agentmanager.framework.tool.CustomTool) new BusinessTools()),
             mock(io.agentmanager.framework.service.RemoteConfirmBridge.class), null, null,
             mock(io.agentmanager.framework.service.SessionToolScopeService.class));
-        var agent = factory.build(oaf, store, new LLMLogger(), null, null,
+        var agent = factory.build(oaf, store, null, null,
             mock(io.agentmanager.framework.service.ModelCatalog.class), null);
         return new java.util.TreeSet<>(agent.getToolkit().getToolNames());
     }

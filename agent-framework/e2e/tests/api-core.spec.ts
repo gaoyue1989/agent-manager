@@ -275,16 +275,6 @@ test('S7 线程生命周期管理', async ({ request }) => {
     return rows.find(row => row.session_id === sid);
   }, row => row?.title === manualTitle);
   expect(titled?.title).toBe(manualTitle);
-  const llmCalls = await request.get(`/threads/${sid}/llm-calls`, { headers: { 'X-User-Id': U } });
-  expect(llmCalls.status()).toBe(200);
-  // 记录键必须与查询键一致：Channel 链路 ctx.sessionId 是全进程共享的网关 gw-hash，
-  // 按它落记录会让本查询恒为空、且各会话记录串进同一个桶（issue #44）。
-  // 此前只断 200 正是 CI 看不见该缺陷的原因，这里必须断到非空。
-  const callsBody = await pollUntil(
-    async () => (await request.get(`/threads/${sid}/llm-calls`, { headers: { 'X-User-Id': U } })).json() as { calls: unknown[] },
-    body => (body.calls?.length ?? 0) > 0,
-  );
-  expect(callsBody.calls.length).toBeGreaterThan(0);
   expect(await deleteThread(sid, BASE, U)).toBeLessThan(300);
   // 实测：删除后 GET 详情仍 200（空壳），权威信号是列表移除
   await pollUntil(async () => threads(BASE, U), list => !JSON.stringify(list).includes(sid), 15_000);
@@ -303,7 +293,6 @@ test('SEC1 用户 A 会话对用户 B/匿名全端点不可见；B 的 chat 不�
   expect((await history(sid, BASE, userB))._http).toBe(404);
   expect((await status(sid, BASE, userB))._http).toBe(404);
   expect((await request.get(`/threads/${sid}`, { headers: { 'X-User-Id': userB } })).status()).toBe(404);
-  expect((await request.get(`/threads/${sid}/llm-calls`, { headers: { 'X-User-Id': userB } })).status()).toBe(404);
   expect((await patchThread(sid, { title: 'hijack' }, BASE, userB)).status).toBe(404);
   expect(await deleteThread(sid, BASE, userB)).toBe(404);
 
@@ -772,105 +761,6 @@ test('A3/A4 tasks/get 路由与 A2A 限制声明', async () => {
   expect(r.json.error === undefined || r.json.error?.code !== -32601).toBe(true); // 方法已路由（非 Method not found）
 });
 
-// A5（e5d6ff3 回归门禁·A2A 面）：S7 只钉了 Channel 链路的 llm-calls 反查，
-// A2A 链路此前零断言——SessionKeyResolver 在 A2A 下应把记录落在调用方 metadata.sessionId
-//（SessionKeyResolver.java 链路表；单测 LlmLoggingMiddlewareTest#shouldPreferSessionIdOnA2ALink），
-// 解析回归（记录落共享桶/别的键 → 按 sid 查询恒空）在门禁不可见。复用 plain 夹具，无 mock 扩展。
-test('A5 A2A message/stream 后 llm-calls 按 metadata sessionId 反查非空', async ({ request }) => {
-  const sid = sessionIdFor(`a5-${uniq()}`);
-  const res = await request.post('/', {
-    data: {
-      jsonrpc: '2.0', id: 5, method: 'message/stream',
-      params: {
-        message: {
-          kind: 'message', messageId: crypto.randomUUID(), role: 'user', blocking: true,
-          parts: [{ kind: 'text', text: `[E2E:plain]` }],
-          metadata: { userId: U, sessionId: sid },
-        },
-      },
-    },
-  });
-  expect(res.status()).toBe(200);
-  const text = await res.text(); // blocking：流读完即任务终态（A2 同款完成 barrier）
-  expect(text).toContain('data:'); // SSE 形态（A2AController.convertToSse → ServerSentEvent）
-
-  type LlmCallsBody = {
-    session_id: string;
-    calls: Array<{
-      call_id: string; timestamp: number;
-      request: { messages: Array<{ role: string; content: string }> };
-      response: { usage: Record<string, number> };
-    }>;
-  };
-  const body = await pollUntil(
-    async () => (await request.get(`/threads/${sid}/llm-calls`, { headers: { 'X-User-Id': U } })).json() as LlmCallsBody,
-    b => (b.calls?.length ?? 0) > 0,
-  );
-  // 回显查询键：记录键口径 = 规范会话 id（docs/api.md llm-calls 节）
-  expect(body.session_id).toBe(sid);
-  const call = body.calls[0];
-  expect(String(call.call_id)).toContain('call-');
-  expect(Number(call.timestamp)).toBeGreaterThan(0);
-  // 记录的是模型输入消息：A2A 文本 part 原样进 user 消息（role 为 SDK 枚举大写 'USER'）
-  expect(call.request.messages.some(m => m.role === 'USER' && m.content.includes('[E2E:plain]'))).toBe(true);
-  // usage 契约（LlmLoggingMiddleware：三键恒在，数值可为 0）
-  for (const k of ['input_tokens', 'output_tokens', 'total_tokens']) {
-    expect(Number(call.response.usage[k]), `usage.${k}`).toBeGreaterThanOrEqual(0);
-  }
-});
-
-// A6（e5d6ff3 串桶回归·A2A 面，数据正确性）：两个 A2A 会话（message/send，A1 同款面）各带
-// run 内唯一 token，互查双方记录。两道判据对应两类回归形态：
-// ① 记录退化到共享桶（gw-hash/"global"）或互换/错路由到对方会话键——按 sid 精确查询与
-//    末段归一回退（LLMLogger.java:43-49）均未命中，GET 恒返回 []，红在 callsOf 的
-//    pollUntil 超时（超时消息携带最后观测 calls:[]）；
-// ② 串写进仍可按 sid 反查到的桶（双写/归一末段碰撞/回退命中对方桶）——非空收敛通过，
-//    红在交叉 token 断言（not.toContain 对方 token）。
-// 两 sid 末段（a6a-/a6b- + uniq）互异（LLMLogger.java:54-60 归一规则）：既保证①不发生
-// 回退误命中，也保证②的负向断言不被回退误伤。
-test('A6 双 A2A 会话 llm-calls 互查不串桶', async ({ request }) => {
-  const sidA = sessionIdFor(`a6a-${uniq()}`);
-  const sidB = sessionIdFor(`a6b-${uniq()}`);
-  const tokenA = `A6A-${uniq()}`;
-  const tokenB = `A6B-${uniq()}`;
-  const send = (sid: string, token: string) => a2a('message/send', {
-    message: {
-      kind: 'message', messageId: crypto.randomUUID(), role: 'user', blocking: true,
-      parts: [{ kind: 'text', text: `[E2E:plain] ${token}` }],
-      metadata: { userId: U, sessionId: sid },
-    },
-  });
-  for (const [sid, token] of [[sidA, tokenA], [sidB, tokenB]] as const) {
-    const r = await send(sid, token);
-    expect(r.status).toBe(200);
-    expect(r.json.error).toBeUndefined();
-  }
-  const callsOf = (sid: string) => pollUntil(
-    async () => (await request.get(`/threads/${sid}/llm-calls`, { headers: { 'X-User-Id': U } })).json() as { session_id: string; calls: unknown[] },
-    b => (b.calls?.length ?? 0) > 0,
-  );
-  const bodyA = await callsOf(sidA); // 判据①：共享桶/错键形态在此超时红
-  const bodyB = await callsOf(sidB);
-  expect(bodyA.session_id).toBe(sidA);
-  expect(bodyB.session_id).toBe(sidB);
-  expect(JSON.stringify(bodyA)).toContain(tokenA);
-  expect(JSON.stringify(bodyA), 'B 的内容落进了 A 的桶').not.toContain(tokenB); // 判据②
-  expect(JSON.stringify(bodyB)).toContain(tokenB);
-  expect(JSON.stringify(bodyB), 'A 的内容落进了 B 的桶').not.toContain(tokenA); // 判据②
-});
-
-// A7（查询契约负例·无 LLM，MOD 组风格）：未运行过的会话查 llm-calls 恒空——为 A5/A6 的
-// "非空"锚定意义：端点不得对任意 sid 全局倾倒记录（LLMLogger.getCalls 退化为全量返回时在此红）。
-// 未知 sid 无 session_user 归属行 → 归属校验放行（存量语义），固定 200 + 空数组。
-test('A7 llm-calls 未知会话恒空（查询契约）', async ({ request }) => {
-  const ghost = sessionIdFor(`a7-${uniq()}`);
-  const res = await request.get(`/threads/${ghost}/llm-calls`);
-  expect(res.status()).toBe(200);
-  const body = await res.json() as { session_id: string; calls: unknown[] };
-  expect(body.session_id).toBe(ghost);
-  expect(body.calls).toEqual([]);
-});
-
 // ---------- SKL-L 组：会话级技能白名单收敛进模型提示（59dcbf7 #212，session-skill-list-design §3） ----------
 // 此前该契约只有脱离门禁的手工脚本（e2e/session-skills-e2e.sh，需 kind 集群 + 真实 LLM）验证过，
 // CI 内零守卫。观测通道与 A5 同源：GET /threads/{sid}/llm-calls 的 request.messages 里
@@ -881,26 +771,19 @@ test('A7 llm-calls 未知会话恒空（查询契约）', async ({ request }) =>
 // 定位方式：每轮 user 消息带唯一 token（A6 同款），按 token 找到该轮调用、取其 SYSTEM 内容，
 // 不受背景调用（记忆提取等）插入顺序影响。
 
-type SklLlmCall = {
-  call_id: string;
-  request: { messages: Array<{ role: string; content: string }> };
-};
-
-/** 按本轮 user token 定位调用并取 SYSTEM 提示词全文（未命中在 pollUntil 超时里带观测值） */
-async function systemContentOfRound(
-  request: APIRequestContext, sid: string, token: string,
-): Promise<string> {
-  const body = await pollUntil(
-    async () => (await request.get(`/threads/${sid}/llm-calls`, { headers: { 'X-User-Id': U } })).json() as { calls: SklLlmCall[] },
-    b => (b.calls ?? []).some(c => c.request?.messages?.some(m => m.role === 'USER' && m.content.includes(token))),
+async function systemContentOfRound(token: string): Promise<string> {
+  const call = await pollUntil(
+    async () => (await llmStats()).calls.find(
+      c => c.scenario !== 'background-synth' && String(c.systemContent ?? '').includes('## AgentStateStore Context') && JSON.stringify(c.dialogue ?? []).includes(token),
+    ),
+    c => Boolean(c),
   );
-  const call = body.calls.find(c => c.request?.messages?.some(m => m.role === 'USER' && m.content.includes(token)));
-  const sys = call!.request.messages.find(m => m.role === 'SYSTEM');
-  expect(sys, `token=${token} 的调用缺 SYSTEM 消息`).toBeTruthy();
-  return String(sys!.content ?? '');
+  const sys = String(call?.systemContent ?? '');
+  expect(sys.length, `token=${token} 的调用缺 SYSTEM 消息`).toBeGreaterThan(0);
+  return sys;
 }
 
-test('SKL-L1 会话级技能白名单收敛进 <available_skills>，下一轮恢复全部', async ({ request }) => {
+test('SKL-L1 会话级技能白名单收敛进 <available_skills>，下一轮恢复全部', async () => {
   const sid = sessionIdFor(`skl1-${uniq()}`);
   const tokenA = `SKL1-A-${uniq()}`;
   const tokenB = `SKL1-B-${uniq()}`;
@@ -911,7 +794,7 @@ test('SKL-L1 会话级技能白名单收敛进 <available_skills>，下一轮恢
   const r1 = chat({ message: `[E2E:plain] ${tokenA}`, userId: U, sessionId: sid });
   await waitTerminal(r1);
   expect(r1.terminal?.type).toBe('done');
-  const sys1 = await systemContentOfRound(request, sid, tokenA);
+  const sys1 = await systemContentOfRound(tokenA);
   expect(skillBlockOf(sys1), '缺省轮 <available_skills> 块缺失').toContain('<available_skills>');
   expect(skillBlockOf(sys1)).toContain('demo-skill');
 
@@ -919,14 +802,14 @@ test('SKL-L1 会话级技能白名单收敛进 <available_skills>，下一轮恢
   const r2 = chat({ message: `[E2E:plain] ${tokenB}`, userId: U, sessionId: sid, skills: [] });
   await waitTerminal(r2);
   expect(r2.terminal?.type).toBe('done');
-  const sys2 = await systemContentOfRound(request, sid, tokenB);
+  const sys2 = await systemContentOfRound(tokenB);
   expect(skillBlockOf(sys2), 'skills:[] 轮仍向模型暴露 demo-skill（白名单未收敛）').not.toContain('demo-skill');
 
   // 轮3 缺省 → 恢复全部：轮2 收敛未跨轮（「仅本轮生效、下一轮恢复全部」核心契约）
   const r3 = chat({ message: `[E2E:plain] ${tokenC}`, userId: U, sessionId: sid });
   await waitTerminal(r3);
   expect(r3.terminal?.type).toBe('done');
-  const sys3 = await systemContentOfRound(request, sid, tokenC);
+  const sys3 = await systemContentOfRound(tokenC);
   expect(skillBlockOf(sys3), '缺省恢复轮未恢复 demo-skill（收敛跨轮泄漏）').toContain('demo-skill');
 });
 
@@ -947,24 +830,17 @@ test('SKL-L2 /agui 默认开启装配并受理请求', async ({ request }) => {
 // 自定义业务工具 echo/get_current_time；白名单传未知名会被「未知名忽略」静默退化——不在此用。
 // 随必需检查「E2E 核心（API+UI）」生效；仓库根 e2e/session-tools-e2e.sh 为手动 kind 脚本不入门禁。
 
-type ToolLlmCall = {
-  call_id: string;
-  request: { messages: Array<{ role: string; content: string }>; tools?: string[] };
-};
-
-/** 按本轮 user token 定位调用并取 request.tools（模型可见 schema 名列表，A6/SKL-L 同款定位） */
-async function visibleToolsOfRound(
-  request: APIRequestContext, sid: string, token: string,
-): Promise<string[]> {
-  const body = await pollUntil(
-    async () => (await request.get(`/threads/${sid}/llm-calls`, { headers: { 'X-User-Id': U } })).json() as { calls: ToolLlmCall[] },
-    b => (b.calls ?? []).some(c => c.request?.messages?.some(m => m.role === 'USER' && m.content.includes(token))),
+async function visibleToolsOfRound(token: string): Promise<string[]> {
+  const call = await pollUntil(
+    async () => (await llmStats()).calls.find(
+      c => c.scenario !== 'background-synth' && String(c.systemContent ?? '').includes('## AgentStateStore Context') && JSON.stringify(c.dialogue ?? []).includes(token),
+    ),
+    c => Boolean(c),
   );
-  const call = body.calls.find(c => c.request?.messages?.some(m => m.role === 'USER' && m.content.includes(token)));
-  return call?.request?.tools ?? [];
+  return (call?.toolNames as string[] | undefined) ?? [];
 }
 
-test('TL-L1 会话级工具白名单收敛进模型请求，下一轮恢复全集', async ({ request }) => {
+test('TL-L1 会话级工具白名单收敛进模型请求，下一轮恢复全集', async () => {
   const sid = sessionIdFor(`tll1-${uniq()}`);
   const tokenA = `TLL1-A-${uniq()}`;
   const tokenB = `TLL1-B-${uniq()}`;
@@ -974,7 +850,7 @@ test('TL-L1 会话级工具白名单收敛进模型请求，下一轮恢复全�
   const r1 = chat({ message: `[E2E:plain] ${tokenA}`, userId: U, sessionId: sid, tools: ['bench_echo'] });
   await waitTerminal(r1);
   expect(r1.terminal?.type).toBe('done');
-  const tools1 = await visibleToolsOfRound(request, sid, tokenA);
+  const tools1 = await visibleToolsOfRound(tokenA);
   expect(tools1, '白名单内 MCP 工具未进模型请求（metadata 传递链路断）').toContain('mcp__bench__bench_echo');
   expect(tools1, '自定义工具 echo 应被白名单收敛（不进模型请求）').not.toContain('echo');
   expect(tools1, '自定义工具 get_current_time 应被白名单收敛').not.toContain('get_current_time');
@@ -984,7 +860,7 @@ test('TL-L1 会话级工具白名单收敛进模型请求，下一轮恢复全�
   const r2 = chat({ message: `[E2E:plain] ${tokenB}`, userId: U, sessionId: sid });
   await waitTerminal(r2);
   expect(r2.terminal?.type).toBe('done');
-  const tools2 = await visibleToolsOfRound(request, sid, tokenB);
+  const tools2 = await visibleToolsOfRound(tokenB);
   expect(tools2, '缺省恢复轮未恢复自定义工具 echo（收敛跨轮泄漏）').toContain('echo');
   expect(tools2, '缺省恢复轮未恢复 MCP 工具 bench_echo').toContain('mcp__bench__bench_echo');
 });
@@ -1883,13 +1759,6 @@ test('PA1 新会话预置轮：首帧 session_created；答案逐字下发；零
   expect(titleCalls[0].roles).toEqual(['system', 'user']);
   expect(String(titleCalls[0].systemContent)).not.toContain('## AgentStateStore Context');
   expect(await agentTurnCalls('plain'), '预置轮不得触达真实模型').toEqual([]);
-
-  const traced = await pollUntil(async () => {
-    const res = await request.get(`/threads/${sid}/llm-calls`, { headers: userHeaders(U) });
-    return await res.json() as { calls: Array<{ request: { model: string }; response: { usage: { total_tokens: number } } }> };
-  }, body => body.calls.length === 1, 15_000);
-  expect(traced.calls[0].request.model, '服务端调用记录应标注为预置模型').toBe('preset-answer');
-  expect(traced.calls[0].response.usage.total_tokens).toBe(0);
 
   const generated = await pollUntil(async () => {
     const res = await request.get(`/threads?userId=${encodeURIComponent(U)}`);

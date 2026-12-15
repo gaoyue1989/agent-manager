@@ -23,7 +23,6 @@ import org.springframework.web.bind.annotation.RestController;
 
 import io.agentmanager.framework.service.AgentStateReader;
 import io.agentmanager.framework.service.ConfirmContextStore;
-import io.agentmanager.framework.service.LLMLogger;
 import io.agentmanager.framework.service.SessionEventStore;
 import io.agentmanager.framework.service.SessionContextStore;
 import io.agentmanager.framework.service.SessionUserStore;
@@ -38,7 +37,6 @@ import io.agentmanager.framework.util.TimeDisplay;
  *       取 MAX(updated_at)；表结构与存量数据由 Flyway 迁移管理（db/migration）</li>
  *   <li>GET /threads/{sessionId}/history —— state_data 尽力解析 + 附 pendingConfirm
  *       （confirm_context 未消费待确认，供刷新后重建确认卡片）</li>
- *   <li>GET /threads/{sessionId}/llm-calls —— LLM 调用记录</li>
  * </ul>
  */
 @RestController
@@ -70,7 +68,6 @@ public class ThreadController {
         return tableNames != null ? tableNames : DbTableNames.unprefixed();
     }
 
-    private final LLMLogger llmLogger;
     private final ConfirmContextStore confirmContextStore;
     private final SessionUserStore sessionUserStore;
     private final SessionEventStore sessionEventStore;
@@ -98,12 +95,11 @@ public class ThreadController {
 
     /** 测试用简化构造：不注入 state 读取器配置（用默认截断上限，不启用归档合并） */
     public ThreadController(DataSource dataSource,
-                            LLMLogger llmLogger,
                             ConfirmContextStore confirmContextStore,
                             SessionUserStore sessionUserStore,
                             SessionEventStore sessionEventStore,
                             io.agentmanager.framework.service.ModelCatalog modelCatalog) {
-        this(dataSource, llmLogger, confirmContextStore, sessionUserStore, sessionEventStore,
+        this(dataSource, confirmContextStore, sessionUserStore, sessionEventStore,
             new AgentStateReader(dataSource), modelCatalog,
             io.agentmanager.framework.service.StateDataParser.DEFAULT_TOOL_OUTPUT_MAX_CHARS,
             false, null);
@@ -113,7 +109,6 @@ public class ThreadController {
      *  归档开关取 AGENT_HISTORY_ARCHIVE_ENABLED（默认 true，详见 docs/session-history-archive-design.md） */
     @org.springframework.beans.factory.annotation.Autowired
     public ThreadController(DataSource dataSource,
-                            LLMLogger llmLogger,
                             ConfirmContextStore confirmContextStore,
                             SessionUserStore sessionUserStore,
                             SessionEventStore sessionEventStore,
@@ -121,7 +116,7 @@ public class ThreadController {
                             io.agentmanager.framework.service.ModelCatalog modelCatalog,
                             io.agentmanager.framework.config.HistoryConfig historyConfig,
                             io.agentmanager.framework.service.SessionMessageStore sessionMessageStore) {
-        this(dataSource, llmLogger, confirmContextStore, sessionUserStore, sessionEventStore,
+        this(dataSource, confirmContextStore, sessionUserStore, sessionEventStore,
             agentStateReader, modelCatalog,
             historyConfig != null ? historyConfig.toolOutputMaxChars()
                 : io.agentmanager.framework.service.StateDataParser.DEFAULT_TOOL_OUTPUT_MAX_CHARS,
@@ -131,20 +126,18 @@ public class ThreadController {
 
     /** 兼容构造（测试可直接指定截断上限，不启用归档合并） */
     public ThreadController(DataSource dataSource,
-                            LLMLogger llmLogger,
                             ConfirmContextStore confirmContextStore,
                             SessionUserStore sessionUserStore,
                             SessionEventStore sessionEventStore,
                             AgentStateReader agentStateReader,
                             io.agentmanager.framework.service.ModelCatalog modelCatalog,
                             int toolOutputMaxChars) {
-        this(dataSource, llmLogger, confirmContextStore, sessionUserStore, sessionEventStore,
+        this(dataSource, confirmContextStore, sessionUserStore, sessionEventStore,
             agentStateReader, modelCatalog, toolOutputMaxChars, false, null);
     }
 
     /** 全参构造（测试可指定归档合并） */
     public ThreadController(DataSource dataSource,
-                            LLMLogger llmLogger,
                             ConfirmContextStore confirmContextStore,
                             SessionUserStore sessionUserStore,
                             SessionEventStore sessionEventStore,
@@ -154,7 +147,6 @@ public class ThreadController {
                             boolean archiveEnabled,
                             io.agentmanager.framework.service.SessionMessageStore sessionMessageStore) {
         this.dataSource = dataSource;
-        this.llmLogger = llmLogger;
         this.confirmContextStore = confirmContextStore;
         this.sessionUserStore = sessionUserStore;
         this.sessionEventStore = sessionEventStore;
@@ -422,9 +414,6 @@ public class ThreadController {
         // 6. file_asset（产出文件：按 session_id 精确过滤）
         totalDeleted += deleteGeneratedFiles(sessionId);
 
-        if (llmLogger != null) {
-            llmLogger.clearThread(sessionId);
-        }
 
         log.info("Thread deleted: {} (total rows affected: {})", sessionId, totalDeleted);
         return ResponseEntity.ok(Map.of(
@@ -482,24 +471,6 @@ public class ThreadController {
     /** PATCH 请求体：title / model 均可选，至少传一个才有实际效果 */
     public record PatchRequest(String title, String model) {}
 
-    /** LLM 调用记录（LLMLogger） */
-    @GetMapping("/{sessionId}/llm-calls")
-    public ResponseEntity<Map<String, Object>> llmCalls(
-            @PathVariable String sessionId,
-            @RequestHeader(value = "X-User-Id", required = false) String headerUserId) {
-        var safeSessionId = io.agentmanager.framework.util.PathSafe.sanitize(sessionId);
-        if (!io.agentmanager.framework.service.SessionAccessGuard.ownedBy(
-                sessionUserStore, safeSessionId, headerUserId)) {
-            return threadNotFound(safeSessionId);
-        }
-        var calls = llmLogger.getCalls(safeSessionId).stream().map(c -> Map.<String, Object>of(
-            "call_id", c.callId(),
-            "timestamp", c.timestamp(),
-            "request", c.request(),
-            "response", c.response()
-        )).toList();
-        return ResponseEntity.ok(Map.of("session_id", safeSessionId, "calls", calls));
-    }
 
     /**
      * 待确认上下文 → 前端 pendingConfirm 词表；无则 null。

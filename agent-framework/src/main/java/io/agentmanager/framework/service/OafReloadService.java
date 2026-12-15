@@ -56,7 +56,6 @@ public class OafReloadService {
     private final AgentRuntimeService agentRuntimeService;
     private final A2aAgentRefHolder a2aAgentRefHolder;
     private final DistributedStore distributedStore;
-    private final LLMLogger llmLogger;
     private final UiContextStore uiContextStore;
     private final SessionUserStore sessionUserStore;
     private final io.agentmanager.framework.service.ModelCatalog modelCatalog;
@@ -83,7 +82,6 @@ public class OafReloadService {
         AgentRuntimeService agentRuntimeService,
         A2aAgentRefHolder a2aAgentRefHolder,
         DistributedStore distributedStore,
-        LLMLogger llmLogger,
         UiContextStore uiContextStore,
         SessionUserStore sessionUserStore,
         io.agentmanager.framework.service.ModelCatalog modelCatalog,
@@ -99,7 +97,6 @@ public class OafReloadService {
         this.agentRuntimeService = agentRuntimeService;
         this.a2aAgentRefHolder = a2aAgentRefHolder;
         this.distributedStore = distributedStore;
-        this.llmLogger = llmLogger;
         this.uiContextStore = uiContextStore;
         this.sessionUserStore = sessionUserStore;
         this.modelCatalog = modelCatalog;
@@ -274,7 +271,7 @@ public class OafReloadService {
         mcpToolRegistrar.evictSharedWrappers();
         HarnessAgent newAgent;
         try {
-            newAgent = harnessAgentFactory.build(newConfig, distributedStore, llmLogger,
+            newAgent = harnessAgentFactory.build(newConfig, distributedStore,
                 uiContextStore, sessionUserStore, modelCatalog, sandboxSpecProvider.getIfAvailable());
         } catch (Exception e) {
             log.error("[Reload] agent rebuild failed, keeping old agent: {}", e.getMessage(), e);
@@ -289,7 +286,7 @@ public class OafReloadService {
         // 4.5 per-session agent 隔离世代失效 + 工厂更新：缓存的旧实例按旧配置构建，全部作废；
         //     会话级工厂改绑新配置构建器（capture 本次的构建参数，等价于 reloadAgent 对共享 agent 的重建）
         agentRuntimeService.setSessionAgentFactory(() -> harnessAgentFactory.build(oafConfigHolder.get(),
-            distributedStore, llmLogger, uiContextStore, sessionUserStore, modelCatalog,
+            distributedStore, uiContextStore, sessionUserStore, modelCatalog,
             sandboxSpecProvider.getIfAvailable()));
         agentRuntimeService.evictAllSessionAgents();
 

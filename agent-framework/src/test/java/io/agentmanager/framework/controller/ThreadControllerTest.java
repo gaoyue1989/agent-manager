@@ -21,7 +21,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
 
 import io.agentmanager.framework.service.ConfirmContextStore;
-import io.agentmanager.framework.service.LLMLogger;
 import io.agentmanager.framework.service.ModelCatalog;
 import io.agentmanager.framework.service.SessionEventStore;
 import io.agentmanager.framework.service.SessionUserStore;
@@ -40,7 +39,6 @@ import static org.mockito.Mockito.when;
 class ThreadControllerTest {
 
     private DataSource dataSource;
-    private LLMLogger llmLogger;
     private ConfirmContextStore confirmContextStore;
     private SessionUserStore sessionUserStore;
     private SessionEventStore sessionEventStore;
@@ -50,12 +48,11 @@ class ThreadControllerTest {
     @BeforeEach
     void setUp() {
         dataSource = mock(DataSource.class);
-        llmLogger = new LLMLogger();
         confirmContextStore = mock(ConfirmContextStore.class);
         sessionUserStore = mock(SessionUserStore.class);
         sessionEventStore = mock(SessionEventStore.class);
         modelCatalog = mock(ModelCatalog.class);
-        controller = new ThreadController(dataSource, llmLogger, confirmContextStore, sessionUserStore, sessionEventStore, modelCatalog);
+        controller = new ThreadController(dataSource, confirmContextStore, sessionUserStore, sessionEventStore, modelCatalog);
     }
 
     /** 直接返回业务 conn（schema 迁移移交 Flyway 后，listThreads 只取一次连接） */
@@ -681,27 +678,6 @@ class ThreadControllerTest {
         assertEquals("simple-id", result.get(0).get("thread_id"));
     }
 
-    // ========== llm calls ==========
-
-    @Test
-    void llmCallsShouldReturnRecords() {
-        llmLogger.logCall("s1", Map.of("model", "gpt-4"), Map.of("content", "ok"));
-        var result = controller.llmCalls("s1", null).getBody();
-        @SuppressWarnings("unchecked")
-        var calls = (List<Map<String, Object>>) result.get("calls");
-        assertEquals(1, calls.size());
-        assertNotNull(calls.get(0).get("call_id"));
-        assertEquals("gpt-4", ((Map<?, ?>) calls.get(0).get("request")).get("model"));
-    }
-
-    @Test
-    void llmCallsShouldReturnEmptyForUnknownThread() {
-        var result = controller.llmCalls("unknown", null).getBody();
-        @SuppressWarnings("unchecked")
-        var calls = (List<Map<String, Object>>) result.get("calls");
-        assertTrue(calls.isEmpty());
-    }
-
     // ========== 归属校验（issue #158：非归属用户 404，不泄露存在性） ==========
 
     @Test
@@ -772,34 +748,4 @@ class ThreadControllerTest {
         verify(sessionUserStore, never()).updateRemark(anyString(), anyString());
     }
 
-    @Test
-    void llmCallsShouldRejectForeignUser() {
-        when(sessionUserStore.findUserIdBySession("s1")).thenReturn("alice");
-
-        var response = controller.llmCalls("s1", "bob");
-
-        assertEquals(404, response.getStatusCode().value());
-        assertEquals("thread_not_found", response.getBody().get("error"));
-    }
-
-    @Test
-    void llmCallsShouldRejectLeadingSpaceReservedNamespaceAndPrefixForgery() {
-        when(sessionUserStore.findUserIdBySession("webui-alice1")).thenReturn("u-1001");
-        llmLogger.logCall("webui-alice1", Map.of("system", "secret-ctx"), Map.of("text", "ok"));
-
-        var forgedUnderscore = controller.llmCalls("x_webui-alice1", "u-2002");
-        assertEquals(200, forgedUnderscore.getStatusCode().value());
-        @SuppressWarnings("unchecked")
-        var forgedCalls = (List<?>) forgedUnderscore.getBody().get("calls");
-        assertTrue(forgedCalls.isEmpty());
-
-        var forgedColon = controller.llmCalls("x:webui-alice1", "u-2002");
-        assertEquals(200, forgedColon.getStatusCode().value());
-        @SuppressWarnings("unchecked")
-        var forgedColonCalls = (List<?>) forgedColon.getBody().get("calls");
-        assertTrue(forgedColonCalls.isEmpty());
-
-        var leadingSpaceReserved = controller.llmCalls(" u-1001", "u-2002");
-        assertEquals(404, leadingSpaceReserved.getStatusCode().value());
-    }
 }

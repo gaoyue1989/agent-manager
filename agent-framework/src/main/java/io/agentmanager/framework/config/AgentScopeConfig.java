@@ -397,10 +397,6 @@ public class AgentScopeConfig {
         return new A2uiService(oafConfig.getCatalogId());
     }
 
-    @Bean
-    public LLMLogger llmLogger() {
-        return new LLMLogger();
-    }
 
     @Bean
     public DataSource dataSource(AgentManagerProperties props) {
@@ -705,13 +701,12 @@ public class AgentScopeConfig {
         HarnessAgentFactory harnessAgentFactory,
         DistributedStore distributedStore,
         OafConfig oafConfig,
-        LLMLogger llmLogger,
         UiContextStore uiContextStore,
         SessionUserStore sessionUserStore,
         io.agentmanager.framework.service.ModelCatalog modelCatalog,
         @Autowired(required = false) OpenSandboxFilesystemSpec sandboxSpec
     ) {
-        return harnessAgentFactory.build(oafConfig, distributedStore, llmLogger,
+        return harnessAgentFactory.build(oafConfig, distributedStore,
             uiContextStore, sessionUserStore, modelCatalog, sandboxSpec);
     }
 
@@ -834,7 +829,6 @@ public class AgentScopeConfig {
         OafConfigHolder oafConfigHolder,
         HarnessAgent harnessAgent,
         List<Map<String, Object>> mcpConfigs,
-        LLMLogger llmLogger,
         io.agentmanager.framework.service.ConfirmContextStore confirmContextStore,
         io.agentmanager.framework.service.AgentStateReader agentStateReader,
         org.springframework.beans.factory.ObjectProvider<SandboxRuntime> sandboxRuntimeProvider,
@@ -848,16 +842,16 @@ public class AgentScopeConfig {
         var sandboxRuntime = sandboxRuntimeProvider.getIfAvailable();
         boolean isolation = sandboxRuntime != null && sandboxRuntime.sessionAgentIsolationEnabled();
         var service = isolation
-            ? new AgentRuntimeService(oafConfig, harnessAgent, mcpConfigs, llmLogger, confirmContextStore,
+            ? new AgentRuntimeService(oafConfig, harnessAgent, mcpConfigs, confirmContextStore,
                 true, sandboxRuntime.sessionAgentCacheMax(), sandboxRuntime.sessionAgentCacheTtlMinutes())
-            : new AgentRuntimeService(oafConfig, harnessAgent, mcpConfigs, llmLogger, confirmContextStore);
+            : new AgentRuntimeService(oafConfig, harnessAgent, mcpConfigs, confirmContextStore);
         // HITL 恢复优先走 AgentState（无 TTL）：官方 SDK 把 ASKING 工具连同 replyId 持久化在 state 里
         service.setAgentStateReader(agentStateReader);
         if (isolation) {
             // 会话级工厂与 OafReloadService 的 B 路径同参（build 入参完全一致）；
             // reload 时 OafReloadService 会更新此工厂并清缓存（世代失效）
             service.setSessionAgentFactory(() -> harnessAgentFactory.build(oafConfigHolder.get(),
-                distributedStore, llmLogger, uiContextStore, sessionUserStore, modelCatalog,
+                distributedStore, uiContextStore, sessionUserStore, modelCatalog,
                 sandboxSpecProvider.getIfAvailable()));
             log.info("Per-session agent isolation enabled (cacheMax={}, ttlMinutes={}m)",
                 sandboxRuntime.sessionAgentCacheMax(), sandboxRuntime.sessionAgentCacheTtlMinutes());

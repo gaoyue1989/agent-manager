@@ -21,7 +21,6 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import io.agentmanager.framework.service.AgentStateReader;
 import io.agentmanager.framework.service.ConfirmContextStore;
-import io.agentmanager.framework.service.LLMLogger;
 import io.agentmanager.framework.service.ModelCatalog;
 import io.agentmanager.framework.service.SessionContextStore;
 import io.agentmanager.framework.service.SessionEventStore;
@@ -39,7 +38,7 @@ class ThreadControllerSessionContextTest {
         when(dataSource.getConnection()).thenThrow(new RuntimeException("skip db paths"));
         var confirmContextStore = mock(ConfirmContextStore.class);
         when(confirmContextStore.findHeadPending(anyString())).thenReturn(Optional.empty());
-        controller = new ThreadController(dataSource, new LLMLogger(), confirmContextStore,
+        controller = new ThreadController(dataSource, confirmContextStore,
             mock(SessionUserStore.class), mock(SessionEventStore.class), mock(AgentStateReader.class),
             mock(ModelCatalog.class), 8000, true, mock(SessionMessageStore.class));
         ReflectionTestUtils.setField(controller, "sessionContextStore", sessionContextStore);
