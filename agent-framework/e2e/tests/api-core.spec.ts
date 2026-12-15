@@ -774,7 +774,7 @@ test('A3/A4 tasks/get 路由与 A2A 限制声明', async () => {
 async function systemContentOfRound(token: string): Promise<string> {
   const call = await pollUntil(
     async () => (await llmStats()).calls.find(
-      c => c.scenario !== 'background-synth' && JSON.stringify(c.dialogue ?? []).includes(token),
+      c => c.scenario !== 'background-synth' && String(c.systemContent ?? '').includes('## AgentStateStore Context') && JSON.stringify(c.dialogue ?? []).includes(token),
     ),
     c => Boolean(c),
   );
@@ -833,7 +833,7 @@ test('SKL-L2 /agui 默认开启装配并受理请求', async ({ request }) => {
 async function visibleToolsOfRound(token: string): Promise<string[]> {
   const call = await pollUntil(
     async () => (await llmStats()).calls.find(
-      c => c.scenario !== 'background-synth' && JSON.stringify(c.dialogue ?? []).includes(token),
+      c => c.scenario !== 'background-synth' && String(c.systemContent ?? '').includes('## AgentStateStore Context') && JSON.stringify(c.dialogue ?? []).includes(token),
     ),
     c => Boolean(c),
   );
