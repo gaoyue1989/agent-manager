@@ -2484,7 +2484,8 @@ class ChatStreamControllerTest {
         assertTrue(frames.stream().noneMatch(f -> f != null && f.contains("\"type\":\"structured_output\"")));
         assertTrue(frames.stream().anyMatch(f -> f != null && f.contains("\"type\":\"AGENT_END\"")));
         verify(runtimeService).storeConfirmContext(eq(sessionId),
-            any(io.agentscope.core.event.RequireUserConfirmEvent.class), isNull());
+            any(io.agentscope.core.event.RequireUserConfirmEvent.class), isNull(), isNull(),
+            eq("{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}}}"));
 
         var capturedCtx = ctxCaptor.getValue();
         assertEquals("gw-aabbccddeeff", capturedCtx.getSessionId());

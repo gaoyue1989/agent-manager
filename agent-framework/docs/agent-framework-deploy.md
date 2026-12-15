@@ -656,7 +656,6 @@ LLM 推理 → 选择工具 (如 get_weather)
 | GET | `/threads/{sid}/history` | 历史消息 + pendingConfirm + files |
 | PATCH | `/threads/{sid}` | 重命名 / 换会话模型 |
 | DELETE | `/threads/{sid}` | 删除会话（级联） |
-| GET | `/threads/{sid}/llm-calls` | LLM 调用记录（内存，重启即丢） |
 | GET | `/threads/{sid}/subscribe` | **断线重连 / 跨副本续传**（`?afterSeq=` `&replyId=`） |
 | GET | `/threads/{sid}/status` | **刷新恢复判态**（5 态；存储不可用返回 503） |
 | POST | `/threads/chat` | 单次流 SSE 对话（唯一对话入口，sessionId 在 body，支持 fileIds / model） |

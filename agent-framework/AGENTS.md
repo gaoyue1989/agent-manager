@@ -81,7 +81,6 @@ agent-framework/
 │   │   │   │   ├── SessionCleanupService.java   # 过期会话/附件联动清理
 │   │   │   │   ├── storage/                     # 文件存储后端 (FileStorage: LocalFileStorage / S3FileStorage)
 │   │   │   │   ├── A2uiService.java             # A2UI 协议
-│   │   │   │   └── LLMLogger.java               # LLM 调用日志
 │   │   │   ├── sandbox/opensandbox/             # OpenSandbox 沙箱集成 (OpenSandbox/Client/FilesystemSpec/WorkspaceSyncService：MEMORY.md+memory/ 与 skills/ 回写 KV)
 │   │   │   ├── tool/
 │   │   │   │   ├── BusinessTools.java           # @Tool 注解自定义工具 (get_current_time, echo)
@@ -98,7 +97,7 @@ agent-framework/
 │   │   │       ├── DebugController.java         # GET /debug
 │   │   │       ├── DebugApiController.java      # GET /debug/config、/debug/monitor（监控概览+跨用户会话）等（/debug 面纯只读；写钩子在独立条件注册类 SandboxCleanupHookController）
 │   │   │       ├── MonitorPageController.java   # GET /monitor（运营监控独立页入口，从调试页独立出来）
-│   │   │       ├── ThreadController.java        # GET /threads、/{sid}/history、/{sid}/llm-calls
+│   │   │       ├── ThreadController.java        # GET /threads、/{sid}/history
 │   │   │       ├── ChatStreamController.java    # POST /threads/chat (SSE 单次流, 唯一对话入口)
 │   │   │       ├── SessionStreamController.java # GET /threads/{sid}/subscribe、/{sid}/status
 │   │   │       ├── ConfirmController.java       # POST /threads/{sid}/confirm、/confirm-stream (HITL)
@@ -582,7 +581,6 @@ Store/Bridge 层把 DB/Redis 异常吞成默认值（catch → `false`/`null`）
 | GET | `/system-prompt` | 系统提示词 |
 | GET | `/threads` | Thread 列表（含 `title`、`model`=会话绑定模型与 `protocol`=`native`\|`agui` 会话协议标识） |
 | GET | `/threads/{sid}/history` | 历史消息 + pendingConfirm（含文件下载卡片补齐；顶层 `files[]` 与 SSE `file_ready` 同构：`type/file_id/file_name/mime_type/size/download_url` + 挂载键 `reply_id`，`download_url` 同口径带 `X-Forwarded-Prefix`；用户上传卡片另带 `origin=upload`）；归档开启时为双源合并视图（压缩前历史 + `role=compaction` 分隔条），参数 includeArchived/limit/beforeId，响应附 hasMore/nextBeforeId；顶层 `context[]` 为与 `messages` 平级的已注入会话上下文（控制台展示用，见下「会话上下文注入」） |
-| GET | `/threads/{sid}/llm-calls` | LLM 调用记录（记录键 = 规范 sid，由 `SessionKeyResolver` 从 RuntimeContext 反查——Channel 链路的 ctx.sessionId 是全进程共享的网关 gw-hash，见 issue #44） |
 | POST | `/threads/{sid}/context` | **会话上下文注入**（[../docs/design/session-context-injection-design-261125.md](../docs/design/session-context-injection-design-261125.md)）：body `{key, title?, content}`，按资料名 `key` 覆盖（新建 201 / 覆盖 200）；**不调用模型**，对下一轮生效——每轮组装系统提示词时追加，不进 AgentState，因此不被上下文压缩、不进记忆 flush 与 OpenViking 会话归档；全新会话由首次注入认领，注入刷新会话的保留时钟（视为会话活跃）；他人会话 404、单会话条目超限（默认 50 条）413 `context_entry_limit_exceeded`、会话合计超限 413 `context_budget_exceeded`、存储不可用 503 `storage_unavailable`；`title` 必须单行 |
 | GET | `/threads/{sid}/context` | 列出会话已注入的上下文（默认不带正文，`?includeContent=true` 附带）；他人会话 404，归属读取失败 503 不放行 |
 | DELETE | `/threads/{sid}/context/{key}` | 移除指定资料名的上下文（未知 key 404 `context_not_found`）；归属在事务内持锁裁决 |

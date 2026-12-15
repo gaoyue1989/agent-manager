@@ -287,7 +287,10 @@ public class S3SkillSyncService {
         }
     }
 
-    private record PreparedManifest(List<Map<String, Object>> skills, String fingerprint) {
+    private record PreparedManifest(
+            List<Map<String, Object>> skills,
+            String fingerprint,
+            long capturedAppliedRevision) {
     }
 
     private void reconcileDirtyManifest(long currentRev) throws IOException {
@@ -298,7 +301,10 @@ public class S3SkillSyncService {
         if (dataSource != null) {
             withRowLock(state -> {
                 long applied = appliedRevision.get();
-                if (applied >= 0 && applied < state.skillRevision) {
+                if ((prepared.capturedAppliedRevision() >= 0 && prepared.capturedAppliedRevision() < state.skillRevision)
+                        || (applied >= 0 && applied < state.skillRevision)
+                        || applied != prepared.capturedAppliedRevision()) {
+                    manifestDirty.set(true);
                     return state.skillRevision;
                 }
                 if (publishedManifestRevision.get() >= state.skillRevision) {
@@ -330,7 +336,9 @@ public class S3SkillSyncService {
                     return state.skillRevision;
                 }
                 long applied = appliedRevision.get();
-                if (applied >= 0 && applied < state.skillRevision) {
+                if ((prepared.capturedAppliedRevision() >= 0 && prepared.capturedAppliedRevision() < state.skillRevision)
+                        || (applied >= 0 && applied < state.skillRevision)
+                        || applied != prepared.capturedAppliedRevision()) {
                     manifestDirty.set(true);
                     return state.skillRevision;
                 }
@@ -349,6 +357,7 @@ public class S3SkillSyncService {
     private PreparedManifest prepareManifestOutsideLock() throws IOException {
         localSyncLock.lock();
         try {
+            long capturedApplied = appliedRevision.get();
             if (!Files.isDirectory(skillsDir)) {
                 return null;
             }
@@ -397,7 +406,7 @@ public class S3SkillSyncService {
             }
             var overlay = disabled.stream().sorted().map(n -> "disabled|" + n).toList();
             String fingerprint = PackageSourceFingerprint.digest(skillsDir, overlay);
-            return new PreparedManifest(manifestSkills, fingerprint);
+            return new PreparedManifest(manifestSkills, fingerprint, capturedApplied);
         } finally {
             localSyncLock.unlock();
         }

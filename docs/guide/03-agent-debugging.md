@@ -33,7 +33,7 @@ Agent 发布为 `running` 状态后，可以通过**控制台内嵌调试**、**
 | **Workspace（工作区）** | 浏览 Agent 生成的工作区目录结构与文件（`.agentscope/workspace/`） |
 | **Config（配置）** | 只读查看当前生效的 OAF 配置、系统提示词、运行模式与协议开关状态 |
 | **Database（数据库）** | 只读查看底层 Checkpoint 状态表（如 `agent_state`、`confirm_context`、`session_message`）用于定位状态机与 HITL 挂起问题 |
-| **Logs（日志）** | 实时查看运行时日志与单会话 LLM 调用明细（`/threads/{sid}/llm-calls`），核对发给大模型的实际提示词、工具清单与 Token 消耗 |
+| **Logs（日志）** | 实时查看运行时日志；核对提示词、工具调用与 Token 消耗请结合 OTel 链路追踪、`MODEL_CALL_END` / `AGENT_END.usage` 帧与 `/debug/monitor/guard` |
 
 ---
 
@@ -42,7 +42,7 @@ Agent 发布为 `running` 状态后，可以通过**控制台内嵌调试**、**
 ### 3.1 验证系统提示词、模型与基础问答
 
 1. 打开 `{Endpoint}/debug/`，先在 **Models** 模块点击目标模型的「测试」按钮，确认上游 LLM 接口返回 `ok: true` 及正常延迟。
-2. 切回 **Chat** 模块，发起对话；打开消息气泡旁或 **Logs** 模块查看 `GET /threads/{sid}/llm-calls`，核对：
+2. 切回 **Chat** 模块，发起对话；通过 OTel 链路追踪或 SSE `MODEL_CALL_END` / `AGENT_END` 帧核对：
    - 系统提示词是否与 `AGENTS.md` 一致；
    - 思维链（`THINKING_BLOCK_*`）与阶段进度（`stage_progress`）是否按预期输出；
    - 末帧 `AGENT_END` 的 `usage`（`input_tokens` / `cached_tokens` / `output_tokens`）与 `elapsed_ms`。

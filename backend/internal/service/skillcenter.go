@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -648,7 +649,7 @@ func (c *Core) UpdateSkillDraft(workspaceID, skillID uint, content string) error
 		return err
 	}
 	newContentJSON := mustJSON(map[string]string{"content": content})
-	if draft.ContentJSON == newContentJSON {
+	if jsonEqual(draft.ContentJSON, newContentJSON) {
 		return nil
 	}
 	res := c.DB.Model(&store.SkillVersion{}).
@@ -917,7 +918,7 @@ func (c *Core) updateSkillVersionContentLocked(workspaceID, skillID, versionID u
 	if changelog != nil {
 		v.Changelog = strings.TrimSpace(*changelog)
 	}
-	if v.ContentJSON == prevContentJSON && v.Checksum == prevChecksum && v.FilesJSON == prevFilesJSON && v.Changelog == prevChangelog {
+	if jsonEqual(v.ContentJSON, prevContentJSON) && v.Checksum == prevChecksum && jsonEqual(v.FilesJSON, prevFilesJSON) && v.Changelog == prevChangelog {
 		return &v, nil
 	}
 	updates := map[string]any{
@@ -1317,3 +1318,17 @@ func readZipEntriesBounded(zr *zip.Reader, maxTotal int64, cleanPath bool) (map[
 	return raw, nil
 }
 
+
+func jsonEqual(a, b string) bool {
+	if a == b {
+		return true
+	}
+	var va, vb any
+	if err := json.Unmarshal([]byte(a), &va); err != nil {
+		return false
+	}
+	if err := json.Unmarshal([]byte(b), &vb); err != nil {
+		return false
+	}
+	return reflect.DeepEqual(va, vb)
+}

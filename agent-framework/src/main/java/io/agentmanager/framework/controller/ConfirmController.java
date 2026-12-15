@@ -402,6 +402,7 @@ public class ConfirmController {
             // （或最近已消费行）再交给 resume 消费，避免第二层确认丢失能力边界
             var turnSkills = runtimeService.pendingTurnSkills(finalSessionId);
             var turnSystemPrompt = runtimeService.pendingTurnSystemPrompt(finalSessionId);
+            var turnOutputSchema = runtimeService.pendingTurnOutputSchema(finalSessionId);
 
             // 恢复流的**构建**是同步的，且会因用户输入抛异常（未知 tool_call_id →
             // IllegalArgumentException；上下文已被并发消费 → ConfirmContextNotFound）。
@@ -411,7 +412,7 @@ public class ConfirmController {
                 eventBus.beginTurn(finalSessionId);
                 // 冷流：此处只做上下文消费与消息构建，尚未开始执行；透传头随恢复上下文进 RuntimeContext
                 resumeFlux = runtimeService.resumeWithConfirmEvents(
-                    finalSessionId, null, body.results(), forwardHeaders);
+                    finalSessionId, null, body.results(), forwardHeaders, replyId);
             } catch (Exception e) {
                 log.warn("confirm-stream setup failed, rolling back (sid={}): {}",
                     finalSessionId, e.getMessage());
@@ -450,7 +451,7 @@ public class ConfirmController {
                 .subscribe(
                     event -> handleEventAndEmit(event, finalSessionId, replyId, confirmUserId, lease, sink,
                         turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, turnSkills,
-                        turnSystemPrompt, usage, directReturnSignal, directReturnJoiner, stageProgress,
+                        turnSystemPrompt, turnOutputSchema, usage, directReturnSignal, directReturnJoiner, stageProgress,
                         forwardedPrefix, toolNames, toolResultBuffers, emittedFileIds),
                     e -> {
                         log.warn("confirm-stream agent error (sid={}): {}",
@@ -501,6 +502,7 @@ public class ConfirmController {
                                     TurnToolSummaryTracker toolSummary,
                                     java.util.List<String> turnSkills,
                                     String turnSystemPrompt,
+                                    String turnOutputSchema,
                                     io.agentmanager.framework.service.TurnUsageTracker usage,
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
                                     io.agentmanager.framework.service.DirectReturnDeltaJoiner directReturnJoiner,
@@ -585,7 +587,11 @@ public class ConfirmController {
         }
 
         if (event instanceof io.agentscope.core.event.RequireUserConfirmEvent) {
-            runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt);
+            if (turnOutputSchema != null && !turnOutputSchema.isBlank()) {
+                runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt, turnOutputSchema);
+            } else {
+                runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt);
+            }
             if (sandboxLifecycle != null) {
                 sandboxLifecycle.onConfirmHold(sessionId);
             }
@@ -618,6 +624,15 @@ public class ConfirmController {
             ? agentEndPayload(event, sessionId, usage, turnStartedAt.get())
             : payloadForEvent(event, sessionId);
         eventBus.emit(sessionId, event, replyId, payloadOverride);
+        if (turnOutputSchema != null && !turnOutputSchema.isBlank()
+                && event instanceof io.agentscope.core.event.AgentResultEvent resultEvent
+                && !AgentEventSseSerializer.isRemoteForwarded(event)) {
+            var structuredData = StructuredEventBridge.extractStructuredData(resultEvent.getResult());
+            if (structuredData != null) {
+                eventBus.emitSynthetic(sessionId, replyId, "structured_output",
+                    StructuredEventBridge.structuredOutputPayload(sessionId, structuredData));
+            }
+        }
 
         // ★ 工具摘要帧（与 ChatStreamController 同一契约）：HITL 恢复段的工具调用同样要
         // 展示「执行 …」而非「🔧 execute 完成」

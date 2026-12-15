@@ -25,7 +25,7 @@ test("AGUI_CUSTOM_EVENT_NAMES exposes all platform custom events", () => {
   });
 });
 
-test("buildForwardedProps merges options and omits default system model", () => {
+test("buildForwardedProps merges options and preserves explicit default model reset", () => {
   const props = buildForwardedProps(
     {
       model: "gpt-4o",
@@ -50,7 +50,10 @@ test("buildForwardedProps merges options and omits default system model", () => 
     fileIds: [],
     systemPrompt: "   ",
   });
-  assert.deepEqual(withSystem, {});
+  assert.deepEqual(withSystem, { model: "system" });
+
+  const withEmpty = buildForwardedProps({ model: "" });
+  assert.deepEqual(withEmpty, { model: "" });
 });
 
 test("PlatformAguiAgent merges forwardedProps in run() and preserves getOptions in clone()", () => {
@@ -237,4 +240,26 @@ test("uploadAguiFile sends multipart FormData to /files/upload", async () => {
   assert.equal(capturedBody.get("sessionId"), "s-5");
   assert.equal(uploaded.file_id, "f-99");
   assert.equal(uploaded.file_name, "note.txt");
+});
+
+test("replayAguiEvents resets seq per event, joins multiline data, and flushes utf8", async () => {
+  const enc = new TextEncoder();
+  const payload = 'id: 5\ndata: {"type":"TEXT_MESSAGE_CONTENT",\ndata: "delta":"你好世界"}\n\ndata: {"type":"RUN_FINISHED"}\n';
+  const bytes = enc.encode(payload);
+  const splitAt = bytes.length - 20;
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, splitAt));
+      controller.enqueue(bytes.slice(splitAt));
+      controller.close();
+    },
+  });
+  const frames = await replayAguiEvents("https://example.com", "t-1", {
+    fetchImpl: async () => new Response(stream, { status: 200 }),
+  });
+  assert.equal(frames.length, 2);
+  assert.equal(frames[0].seq, 5);
+  assert.equal(frames[0].data.delta, "你好世界");
+  assert.equal(frames[1].seq, undefined);
+  assert.equal(frames[1].data.type, "RUN_FINISHED");
 });

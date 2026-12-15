@@ -3,7 +3,7 @@
 # 场景：
 #   P  构造并发布含 3 个技能的配置包（无任何角色声明文件）
 #   1  只读视图：/skills、/skills?skills=、/skills/available、/skills/parse-refs
-#   2  chat {skills:[support-only]}：模型侧 <available_skills> 仅该技能（llm-calls 证据）
+#   2  chat {skills:[support-only]}：模型侧 <available_skills> 仅该技能（LLM 代理录制证据）
 #   3  下一轮不传 skills：恢复全部技能（仅本轮生效，不落库）
 #   4  chat {skills:[]}：模型无技能；未知名混入：忽略且不报错
 #   5  /Skill：名单外不注入（保留原文），名单内注入
@@ -36,6 +36,13 @@ if [ -z "${LLM_API_KEY:-}" ] || [ -z "${LLM_MODEL:-}" ] || [ -z "${LLM_ENDPOINT:
   source "$(dirname "$0")/../.env.secrets" 2>/dev/null || source /root/agent-manager/.env.secrets
 fi
 export LLM_API_KEY LLM_MODEL LLM_ENDPOINT
+LLM_PROXY_HOST="${LLM_PROXY_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
+LLM_PROXY_HOST="${LLM_PROXY_HOST:-192.168.31.155}"
+LLM_PROXY_PORT="${LLM_PROXY_PORT:-18821}"
+python3 "$(cd "$(dirname "$0")" && pwd)/llm-record-proxy.py" "$LLM_PROXY_PORT" "$LLM_ENDPOINT" >/tmp/e2e-skills-llm-proxy.log 2>&1 &
+LLM_PROXY_PID=$!
+trap 'kill "$LLM_PROXY_PID" 2>/dev/null || true' EXIT
+export LLM_ENDPOINT="http://${LLM_PROXY_HOST}:${LLM_PROXY_PORT}"
 SANDBOX_SERVER_URL="${OPENSANDBOX_SERVER_URL:-192.168.31.155:8090}"
 
 api() { # api <method> <path> [json-body]
@@ -99,7 +106,7 @@ except Exception as e:
 print("".join(out))
 PY
 }
-llm_calls() { curl -s --max-time 30 "$A2A_BASE/$1/threads/$2/llm-calls"; }
+llm_calls() { curl -s --max-time 30 "http://127.0.0.1:${LLM_PROXY_PORT}/_recorded/calls"; }
 calls_count() { llm_calls "$1" "$2" | jq -r '.calls | length' 2>/dev/null || echo 0; }
 # 本轮 <available_skills> 块文本：模型侧技能可见性的唯一干净信号
 # （历史轮次/agent 记忆摘要会引用旧技能名与正文标记，不能对整段 request 断言）
@@ -389,15 +396,16 @@ PY
     }
     SID_MR="e2e-sk-mr-$(date +%s)"
     # 副本 A：skills=[support-only]
+    BEFORE_A=$(calls_count "$SVC_NAME" "$SID_MR")
     chat_sse_pod 18110 "$SID_MR" "副本 A 轮次，简要回答" '["support-only"]'
-    CALLS_A=$(curl -s --max-time 10 "http://127.0.0.1:18110/threads/$SID_MR/llm-calls" | jq -c '.calls')
+    CALLS_A=$(new_calls "$SVC_NAME" "$SID_MR" "$BEFORE_A")
     AVAIL_A=$(echo "$CALLS_A" | turn_avail_text)
     assert_contains "8.2 副本 A available_skills 含 support-only" "$AVAIL_A" "support-only"
     assert_not_contains "8.3 副本 A available_skills 不含 ops-only" "$AVAIL_A" "ops-only"
     # 副本 B：同一会话 skills=[ops-only]（无状态：各轮独立，任意副本一致）
-    BEFORE_B=$(curl -s --max-time 10 "http://127.0.0.1:18111/threads/$SID_MR/llm-calls" | jq -r '.calls | length' 2>/dev/null || echo 0)
+    BEFORE_B=$(calls_count "$SVC_NAME" "$SID_MR")
     chat_sse_pod 18111 "$SID_MR" "副本 B 轮次，简要回答" '["ops-only"]'
-    CALLS_B=$(curl -s --max-time 10 "http://127.0.0.1:18111/threads/$SID_MR/llm-calls" | jq -c --argjson n "$BEFORE_B" '.calls[$n:]')
+    CALLS_B=$(new_calls "$SVC_NAME" "$SID_MR" "$BEFORE_B")
     AVAIL_B=$(echo "$CALLS_B" | turn_avail_text)
     assert_contains "8.4 副本 B available_skills 含 ops-only" "$AVAIL_B" "ops-only"
     assert_not_contains "8.5 副本 B available_skills 不含 support-only" "$AVAIL_B" "support-only"

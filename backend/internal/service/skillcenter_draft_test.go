@@ -100,3 +100,27 @@ func TestUpdateSkillValidatesContentBeforeSavingMetadataAndImmutable409(t *testi
 		t.Fatalf("UploadSkillVersionZip on published version: got %v, want ErrSkillVersionImmutable", err)
 	}
 }
+
+func TestUpdateSkillDraftIdempotentWithMySQLFormattedJSON(t *testing.T) {
+	c, _, cleanup := newTestCore(t)
+	defer cleanup()
+	body := "---\nname: mysql-json-probe\n---\nhello\n"
+	s, err := c.CreateSkillFromMarkdown(7, 1, "mysql-json-probe", "d", "d", nil, body, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v1 store.SkillVersion
+	if err := c.DB.First(&v1, s.LatestVersionID).Error; err != nil {
+		t.Fatal(err)
+	}
+	spacedContent := `{"content": "---\nname: mysql-json-probe\n---\nhello\n"}`
+	if err := c.DB.Model(&store.SkillVersion{}).Where("id = ?", v1.ID).Update("content_json", spacedContent).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := c.UpdateSkillDraft(7, s.ID, body); err != nil {
+		t.Fatalf("UpdateSkillDraft with MySQL-formatted JSON failed: %v", err)
+	}
+	if _, err := c.UpdateSkillVersionContent(7, s.ID, v1.ID, body, nil); err != nil {
+		t.Fatalf("UpdateSkillVersionContent with MySQL-formatted JSON failed: %v", err)
+	}
+}

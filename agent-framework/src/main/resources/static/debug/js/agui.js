@@ -196,14 +196,21 @@ export const agui = {
    * 同 api.sendChat 签名。fileIds 在 AG-UI 模式暂不消费（上传注入是 native 面能力，
    * 见设计 §12.5），仅透传 message 文本。
    */
-  sendChat: (sessionId, message, userId, fileIds, { onEvent, onWaiting, onError, onEnd } = {}) => {
+  sendChat: (sessionId, message, userId, fileIds, { model, onEvent, onWaiting, onError, onEnd } = {}) => {
     interruptIdMap = {};
+    const forwardedProps = {};
+    if (model !== undefined) forwardedProps.model = model;
+    if (Array.isArray(fileIds) && fileIds.length > 0) forwardedProps.fileIds = fileIds;
+    const body = {
+      threadId: sessionId,
+      runId: 'ui-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8),
+      messages: [{ id: 'm-' + Date.now(), role: 'user', content: message }]
+    };
+    if (Object.keys(forwardedProps).length > 0) {
+      body.forwardedProps = forwardedProps;
+    }
     return sseRequest('/agui/runs', {
-      body: {
-        threadId: sessionId,
-        runId: 'ui-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8),
-        messages: [{ id: 'm-' + Date.now(), role: 'user', content: message }]
-      },
+      body,
       headers: userId ? { 'X-User-Id': userId } : {},
       onEvent, onWaiting, onError, onEnd
     });

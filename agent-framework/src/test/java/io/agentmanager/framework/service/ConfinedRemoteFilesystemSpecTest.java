@@ -176,4 +176,45 @@ class ConfinedRemoteFilesystemSpecTest {
         assertEquals("mem-a", tool.readFile(userACtx, "memory/a.md", null, null));
         assertTrue(tool.readFile(userBCtx, "memory/a.md", null, null).startsWith("Error:"));
     }
+
+    @Test
+    void blocksDotEmptyAndReservedNamespaceSegments() {
+        RuntimeContext dotCtx = RuntimeContext.builder().userId(".").build();
+        String lsDot = tool.listFiles(dotCtx, ".");
+        assertFalse(lsDot.contains("user-a"), lsDot);
+        assertFalse(lsDot.contains("user-b"), lsDot);
+        assertTrue(tool.readFile(dotCtx, "user-b/uploads/secret.txt", null, null).startsWith("Error:"));
+        assertTrue(tool.writeFile(dotCtx, "user-b/uploads/pwned.txt", "x").startsWith("Error:"));
+
+        RuntimeContext emptyCtx = RuntimeContext.builder().build();
+        assertTrue(tool.readFile(emptyCtx, "user-b/uploads/secret.txt", null, null).startsWith("Error:"));
+
+        RuntimeContext skillsCtx = RuntimeContext.builder().userId("skills").build();
+        assertTrue(tool.writeFile(skillsCtx, "evil/SKILL.md", "bad").startsWith("Error:"));
+    }
+
+    @Test
+    void blocksExactFileRouteSubpathAndSymlinkEscape() throws Exception {
+        String r1 = tool.readFile(userACtx, "AGENTS.md/user-b/uploads/secret.txt", null, null);
+        assertTrue(r1.startsWith("Error:"), r1);
+        assertFalse(r1.contains("top-secret-user-b"));
+
+        String r2 = tool.readFile(userACtx, "MEMORY.md/user-b/uploads/secret.txt", null, null);
+        assertTrue(r2.startsWith("Error:"), r2);
+        assertFalse(r2.contains("top-secret-user-b"));
+
+        String r3 = tool.readFile(userACtx, "tools.json/user-b/uploads/secret.txt", null, null);
+        assertTrue(r3.startsWith("Error:"), r3);
+        assertFalse(r3.contains("top-secret-user-b"));
+
+        String g1 = tool.grepFiles(userACtx, "top-secret", "AGENTS.md/", null, null);
+        assertFalse(g1.contains("top-secret-user-b"), g1);
+
+        Path linkAgents = workspace.resolve("AGENTS.md");
+        Files.deleteIfExists(linkAgents);
+        Files.createSymbolicLink(linkAgents, externalSecret);
+        String r4 = tool.readFile(userACtx, "AGENTS.md", null, null);
+        assertTrue(r4.startsWith("Error:"), r4);
+        assertFalse(r4.contains("global-storage-secret"));
+    }
 }

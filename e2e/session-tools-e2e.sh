@@ -4,7 +4,7 @@
 #   P   构造并发布含 2 个 MCP server（各 1 工具）的配置包（自定义工具 echo/get_current_time
 #       为平台内置 @Tool bean，随镜像自带，无需打包）
 #   E1  查询接口闭环：/tools 视图 fullName/sessionControllable/sessionTools 汇总
-#   E2  chat {tools:[query]}：模型侧 request.tools 仅 query + 内置（llm-calls 证据）
+#   E2  chat {tools:[query]}：模型侧 request.tools 仅 query + 内置（LLM 代理录制证据）
 #   E3  下一轮不传 tools：恢复全部（仅本轮生效，不落库）
 #   E4  chat {tools:[]}：仅内置（MCP/自定义全剔除）
 #   E5  全名别名 mcp__tools-a__query 生效；内置名入名单可见性不变；未知名忽略
@@ -45,6 +45,10 @@ MCP_HOST="${MCP_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
 MCP_HOST="${MCP_HOST:-192.168.31.155}"
 MCP_A_PORT="${MCP_A_PORT:-8814}"
 MCP_B_PORT="${MCP_B_PORT:-8815}"
+LLM_PROXY_PORT="${LLM_PROXY_PORT:-18822}"
+python3 "$SCRIPT_DIR/llm-record-proxy.py" "$LLM_PROXY_PORT" "$LLM_ENDPOINT" >/tmp/e2e-tools-llm-proxy.log 2>&1 &
+MOCK_PIDS+=($!)
+export LLM_ENDPOINT="http://${MCP_HOST}:${LLM_PROXY_PORT}"
 
 api() {
   local m=$1 p=$2 b=${3:-}
@@ -97,7 +101,7 @@ except Exception as e:
 print("".join(out))
 PY
 }
-llm_calls() { curl -s --max-time 30 "$A2A_BASE/$1/threads/$2/llm-calls"; }
+llm_calls() { curl -s --max-time 30 "http://127.0.0.1:${LLM_PROXY_PORT}/_recorded/calls"; }
 calls_count() { llm_calls "$1" "$2" | jq -r '.calls | length' 2>/dev/null || echo 0; }
 new_calls() { llm_calls "$1" "$2" | jq -c --argjson n "$3" '.calls[$n:]' 2>/dev/null; }
 # 本轮 LLM 请求的 tools 名列表（每次模型调用的 request.tools；取本轮新增 calls）
@@ -213,7 +217,7 @@ assert_contains "1.8 ?tools=query 白名单裁剪生效" "$WL" '"name":"query"'
 WL_SDK=$(echo "$WL" | jq -r '.sdkInternalCount')
 assert_eq "1.9 SDK 内置段不受白名单影响" "$WL_SDK" "$(echo "$TOOLS_VIEW" | jq -r '.sdkInternalCount')"
 
-say "E2：chat {tools:[query]} 模型侧收敛（llm-calls 证据）"
+say "E2：chat {tools:[query]} 模型侧收敛（LLM 代理录制证据）"
 SID="e2e-tw-$(date +%s)"
 BEFORE=$(calls_count "$SVC_NAME" "$SID")
 FRAMES=$(chat_sse "$SVC_NAME" "$SID" "你好，简要介绍一下你自己" '["query"]')
@@ -379,12 +383,14 @@ PY
   }
   if [ "$ready" == "1" ]; then
     SID_MR="e2e-tw-mr-$(date +%s)"
+    BEFORE_A=$(calls_count "$SVC_NAME" "$SID_MR")
     chat_sse_pod 18112 "$SID_MR" "副本 A 轮次，简要回答" '["query"]'
-    TN_A=$(curl -s --max-time 10 "http://127.0.0.1:18112/threads/$SID_MR/llm-calls" | turn_tool_names | tail -1)
+    TN_A=$(new_calls "$SVC_NAME" "$SID_MR" "$BEFORE_A" | last_call_tool_names)
     assert_contains "9.2 副本 A 含 query" "$TN_A" "query"
     assert_not_contains "9.3 副本 A 不含 search" "$TN_A" "search"
+    BEFORE_B=$(calls_count "$SVC_NAME" "$SID_MR")
     chat_sse_pod 18113 "$SID_MR" "副本 B 轮次，简要回答" '["search"]'
-    TN_B=$(curl -s --max-time 10 "http://127.0.0.1:18113/threads/$SID_MR/llm-calls" | turn_tool_names | tail -1)
+    TN_B=$(new_calls "$SVC_NAME" "$SID_MR" "$BEFORE_B" | last_call_tool_names)
     assert_contains "9.4 副本 B 含 search" "$TN_B" "search"
     assert_not_contains "9.5 副本 B 不含 query" "$TN_B" "query"
   else

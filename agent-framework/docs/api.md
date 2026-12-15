@@ -569,26 +569,6 @@ curl -X DELETE "http://localhost:8100/threads/acme-test-agent:thread-1"
 
 ---
 
-### GET /threads/{sessionId}/llm-calls
-
-LLM 调用记录（进程内存，非持久化；重启即丢）。
-
-```bash
-curl http://localhost:8100/threads/acme-test-agent:thread-1/llm-calls
-```
-
-**响应：** `{"session_id": "...", "calls": [{"call_id": "...", "timestamp": "...", "request": {...}, "response": {...}}]}`
-
-**记录键口径**：`sessionId` 取规范会话 id（= `session_user.session_id`，与 `GET /threads` 列表、
-history/PATCH/DELETE 同键），由 `SessionKeyResolver` 从 RuntimeContext 反查解析——`sessionId` 与
-`userId` 两个候选中，谁在 session_user 登记过谁就是规范 sid。注意 Channel 链路
-（`/threads/chat`）下 `RuntimeContext.sessionId` 是网关按 canonicalKey 派生的 `gw-hash`
-（issue #87 起 Channel 切 `ChatUiChannel.perPeer()` 后**每会话独立**，此前 MAIN 形态为全进程
-共享 `gw-3f20f08c5499`，存量行由 Flyway V9 重键），**不是任何会话的规范 key**，前端 sid 落在
-`RuntimeContext.userId`；若直接用 `ctx.getSessionId()` 落记录，会话记录落在 gw-hash 桶、
-按 sid 查询恒为空（issue #44）。
-
----
 
 ### POST /threads/{sessionId}/context
 
@@ -690,7 +670,7 @@ curl -s -N -X POST "http://localhost:8100/threads/chat" \
 > 空 `fileIds` 不算冲突）。`skills`/`tools` 对预置轮没有作用（不触达真实模型）；`model` 传值仍照常
 > 绑定会话。SSE 帧与普通轮次一致；`AGENT_END.usage` 的 token 全为 0、`model_calls` 为 1（对本地预置
 > 模型 `preset-answer` 的一次调用）。历史接口不做任何标记，这组问答就是一条普通用户消息加一条普通
-> 助手消息；`GET /threads/{sessionId}/llm-calls` 里 `request.model = "preset-answer"` 的记录是唯一可按
+> 助手消息；OTel 链路追踪与 `MODEL_CALL_END` 帧记录了对应调用信息，可用于按
 > 会话查询的明细痕迹（链路追踪的模型名标签同值）。`answer` 长度无上限，全文作为单个 `TEXT_BLOCK_DELTA` 下发。
 > 会话处于 `permission_ask` 挂起态时与普通消息一样被拒（`turn_pending_confirm`）。
 
@@ -920,8 +900,7 @@ native/agui。跨协议调用 `POST /threads/chat`（ChatStreamController.java:4
 `GET /threads/{sid}/subscribe`（SessionStreamController.java:91-92）、`POST /confirm`
 （ConfirmController.java:179-181）、`POST /confirm-stream`（ConfirmController.java:280-281）、
 `GET /agui/threads/{id}/events`（AguiRunController.java:860-861）均经
-GlobalExceptionHandler.java:167-180 返回 HTTP 409 `protocol_mismatch`（含 `POST /agui/runs`）
-（AguiRunController.java:237-242，runErrorSSE），不是 HTTP 409。
+GlobalExceptionHandler.java:167-180 返回 HTTP 409 `protocol_mismatch`（含 `POST /agui/runs`）。
 
 ### POST /agui/runs
 

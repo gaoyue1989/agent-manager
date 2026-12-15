@@ -141,8 +141,6 @@ src/main/java/io/agentmanager/framework/
 │   ├── storage/                     # 文件存储后端 (FileStorage 接口)
 │   │   ├── LocalFileStorage.java    # 本地磁盘 (FILE_STORAGE_TYPE=local)
 │   │   └── S3FileStorage.java       # S3 兼容对象存储 (FILE_STORAGE_TYPE=s3, 七牛云等)
-│   ├── LlmLoggingMiddleware.java    # LLM 调用记录中间件 (ModelCallEndEvent → LLMLogger)
-│   ├── LLMLogger.java               # LLM 调用日志 (内存存储, /threads/{id}/llm-calls)
 │   ├── LogCollector.java            # 日志收集 (内存 Appender)
 │   ├── InMemoryLogAppender.java     # 内存日志 Appender
 │   ├── HttpTracingFilter.java       # HTTP 入口 span (自研 fallback)
@@ -165,7 +163,7 @@ src/main/java/io/agentmanager/framework/
     ├── ChatStreamController.java    # POST /threads/chat (SSE 单次流, 唯一对话入口)
     ├── SessionStreamController.java # GET /threads/{sid}/subscribe、/{sid}/status
     ├── ConfirmController.java       # POST /threads/{sid}/confirm, /confirm-stream (HITL 确认)
-    ├── ThreadController.java        # GET /threads、/{sid}/history、/{sid}/llm-calls
+    ├── ThreadController.java        # GET /threads、/{sid}/history
     ├── FileController.java          # POST /files/upload、GET /files/{fileId}
     ├── McpProxyController.java      # MCP Apps: /mcp/{server}/resources/ui、/tools/{tool} 代理
     ├── UiContextController.java     # MCP Apps: POST /mcp/ui-context (4.7)
