@@ -254,3 +254,7 @@ jobs:
             echo "ERROR: traversal hostRoot should fail" >&2
             exit 1
           fi
+          if helm template missing-creds charts/skills-syncd --set s3.endpoint=http://minio:9000 --set s3.bucket=agent-files >/dev/null 2>&1; then
+            echo "ERROR: missing s3 credentials without existingSecret should fail" >&2
+            exit 1
+          fi

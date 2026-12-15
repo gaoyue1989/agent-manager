@@ -57,8 +57,18 @@ const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice
 // sessionId 持久化：localStorage 供页面刷新恢复 + cookie 供同源反代（proxy.ts）读取。
 // 评测采集模式（EVAL_COLLECTOR_MODE=1）下 proxy 据此 cookie 注入 x-eval-session，
 // 使 collector 录制获得与 HTTP 层一致的强会话关联（设计附录 C）
-function persistSessionId(key: string, sid: string, withCookie: boolean): void {
+function persistSessionProtocol(key: string, protocol: ThreadProtocol): void {
+  window.localStorage.setItem(`${key}-proto`, protocol);
+}
+
+function getStoredSessionProtocol(key: string): ThreadProtocol {
+  if (typeof window === "undefined") return "native";
+  return normalizeThreadProtocol(window.localStorage.getItem(`${key}-proto`));
+}
+
+function persistSessionId(key: string, sid: string, withCookie: boolean, protocol?: ThreadProtocol): void {
   window.localStorage.setItem(key, sid);
+  if (protocol) persistSessionProtocol(key, protocol);
   if (withCookie) document.cookie = `oaf-assistant-sid=${sid}; Path=/; SameSite=Lax`;
 }
 
@@ -468,6 +478,16 @@ export default function ChatPane({
         const errBody = await resp.json().catch(() => null);
         const payload = parseQuota409(resp.status, errBody);
         if (payload) throw makeQuotaError(payload, "precheck");
+        if (errBody?.error === "protocol_mismatch") {
+          const proto = normalizeThreadProtocol(errBody.sessionProtocol);
+          setActiveProtocol(proto);
+          persistSessionProtocol(persistKey, proto);
+          throw new Error(
+            proto === "agui"
+              ? "该会话已绑定为 AG-UI 协议，请使用 AG-UI 客户端继续对话，或点击「新会话」开启原生对话。"
+              : (errBody.message || "会话协议不匹配，请开启新会话。")
+          );
+        }
       }
       throw new Error(`HTTP ${resp.status}`);
     }
@@ -483,7 +503,7 @@ export default function ChatPane({
     } finally {
       processor.finish();
     }
-  }, [createStreamProcessor]);
+  }, [createStreamProcessor, persistKey]);
 
   /**
    * 刷新/切换会话恢复：turn 仍在执行时订阅 GET /subscribe 续传（durable SSE）。
@@ -536,7 +556,18 @@ export default function ChatPane({
         const resp = await fetch(
           `${agentBase}/threads/${encodeURIComponent(sid)}/subscribe?afterSeq=${cursor}${reply}`,
           { headers: { Accept: "text/event-stream" }, signal: controller.signal });
-        if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+        if (!resp.ok || !resp.body) {
+          if (resp.status === 409) {
+            const errBody = await resp.json().catch(() => null);
+            if (errBody?.error === "protocol_mismatch") {
+              const proto = normalizeThreadProtocol(errBody.sessionProtocol);
+              setActiveProtocol(proto);
+              persistSessionProtocol(persistKey, proto);
+              break;
+            }
+          }
+          throw new Error(`HTTP ${resp.status}`);
+        }
         // 空闲超时（无任何字节，含心跳）或代理提前 EOF：按已收到的最大 seq 重订阅续传。
         const { lastSeq } = await readSseStream(resp.body, {
           onFrame: handleFrame,
@@ -591,7 +622,7 @@ export default function ChatPane({
       setBusy(false);
       loadThreads();
     }
-  }, [agentBase, createStreamProcessor, updateLastAssistant, loadThreads]);
+  }, [agentBase, createStreamProcessor, updateLastAssistant, loadThreads, persistKey]);
 
   /** 切换到历史会话：更新本地会话 id → 回放历史消息（上下文由后端 checkpoint 自动恢复） */
   const selectSession = useCallback(async (item: ThreadItem) => {
@@ -602,7 +633,7 @@ export default function ChatPane({
     setDrawerOpen(false);
     setActiveArtifactId(null);
     const nextProtocol = normalizeThreadProtocol(item.protocol);
-    persistSessionId(persistKey, item.peer, persistCookie);
+    persistSessionId(persistKey, item.peer, persistCookie, nextProtocol);
     sessionId.current = item.peer;
     setActiveSessionId(item.peer);
     setActiveProtocol(nextProtocol);
@@ -636,12 +667,12 @@ export default function ChatPane({
   }, [agentBase]);
 
   useEffect(() => {
+    const prevStoredSid = typeof window !== "undefined" ? window.localStorage.getItem(persistKey) : null;
     const sid = initialSessionId || getSessionId(persistKey);
-    // 指定初始会话时补写 persistKey（与 selectSession 点击历史会话同一持久化语义，
-    // 调试/回放共用「当前会话」单真相源，幂等）：否则回放 mount 会经 getSessionId
-    // 新建残留 sid，正文与回放目标错配且污染调试 Tab 恢复点
-    if (initialSessionId) persistSessionId(persistKey, sid, persistCookie);
-    const initProto = normalizeThreadProtocol(initialProtocol);
+    const initProto = initialProtocol
+      ? normalizeThreadProtocol(initialProtocol)
+      : (!initialSessionId || initialSessionId === prevStoredSid ? getStoredSessionProtocol(persistKey) : "native");
+    if (initialSessionId) persistSessionId(persistKey, sid, persistCookie, initProto);
     sessionId.current = sid;
     setActiveSessionId(sid);
     setActiveProtocol(initProto);
@@ -812,7 +843,7 @@ export default function ChatPane({
     setDrawerOpen(false);
     setActiveArtifactId(null);
     const sid = `webui-${uid()}`;
-    persistSessionId(persistKey, sid, persistCookie);
+    persistSessionId(persistKey, sid, persistCookie, "native");
     sessionId.current = sid;
     setActiveSessionId(sid);
     setActiveProtocol("native");
@@ -1022,7 +1053,7 @@ export default function ChatPane({
             </p>
             <div className="mt-8 flex max-w-2xl flex-wrap justify-center gap-2">
               {suggestions.map((s: string, i: number) => (
-                <button key={s} onClick={() => send(s)} disabled={sessionLocked || awaitingConfirm}
+                <button key={s} onClick={() => send(s)} disabled={sessionLocked || awaitingConfirm || isAguiSession}
                   style={{ animationDelay: `${180 + i * 70}ms` }}
                   className="animate-fade-in-up rounded-full border border-gray-200 bg-white/80 px-4 py-2 text-xs text-gray-600 shadow-sm backdrop-blur transition hover:-translate-y-0.5 hover:border-blue-300 hover:text-blue-700 hover:shadow-md disabled:opacity-50 disabled:hover:translate-y-0">
                   {s}
