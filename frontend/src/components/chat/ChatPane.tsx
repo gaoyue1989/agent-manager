@@ -735,7 +735,7 @@ export default function ChatPane({
 
   /** 确认/拒绝后恢复执行（新执行段续流） */
   const sendConfirm = useCallback(async (card: ConfirmCard, results: ConfirmResult[]) => {
-    if (sessionLocked || sessionLoading.current || confirmInFlight.current || card.status !== "pending") return;
+    if (sessionLocked || isAguiSession || sessionLoading.current || confirmInFlight.current || card.status !== "pending") return;
     confirmInFlight.current = true;
     setBusy(true);
     const mark = (status: ConfirmCard["status"]) => setMessages((prev) => prev.map((m) =>
@@ -769,7 +769,7 @@ export default function ChatPane({
       confirmInFlight.current = false;
       setBusy(false);
     }
-  }, [agentBase, sessionLocked, consumeStream, updateLastAssistant]);
+  }, [agentBase, sessionLocked, isAguiSession, consumeStream, updateLastAssistant]);
 
   const send = useCallback(async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
@@ -1077,7 +1077,7 @@ export default function ChatPane({
                     <MessageItem msg={m} agentBase={agentBase} tools={tools} onPreviewFile={handlePreviewFile} archiveUrl={sessionArchiveUrl} />
                     {m.confirm && (
                       <div className="pl-10">
-                        <PermissionCard card={m.confirm} disabled={sessionLocked} onSubmit={(results) => sendConfirm(m.confirm!, results)} />
+                        <PermissionCard card={m.confirm} disabled={sessionLocked || isAguiSession} onSubmit={(results) => sendConfirm(m.confirm!, results)} />
                       </div>
                     )}
                     {m.quota && (

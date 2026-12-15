@@ -148,7 +148,7 @@ data: {"type":"session_created","session_id":"auto-uuid-xxx"}          ← 仅�
 data: {"type":"AGENT_START","session_id":"...","created_at":1794389270601,"replyId":"r1","turnId":"r1"}
 data: {"type":"waiting","session_id":"..."}                             ← 排队等待，每 15s 一帧
 id: 10
-data: {"type":"TEXT_BLOCK_DELTA","session_id":"...","delta":"Hello","replyId":"r1","blockId":"b1","turnId":"r1"}
+data: {"type":"TEXT_BLOCK_DELTA","session_id":"...","delta":"Hello","replyId":"r1","blockId":"b1"}
 id: 11
 data: {"type":"AGENT_END","session_id":"...","replyId":"r1","turnId":"r1","usage":{"input_tokens":123,"cached_tokens":98,"output_tokens":45,"total_tokens":168,"model_calls":1},"elapsed_ms":4200}
 ```
@@ -478,18 +478,6 @@ curl http://localhost:8100/threads/acme-test-agent:thread-1/history -H 'X-User-I
 
 **响应：** `{"session_id":"...","deleted":true,"rows_affected":15}`。归属不符返回 404 `thread_not_found`。
 
-### 4.6 GET /threads/{sessionId}/llm-calls
-
-获取 LLM 调用记录。
-
-```json
-{
-  "session_id": "acme-test-agent:thread-1",
-  "calls": [
-    {"call_id": "call-001", "timestamp": "...", "request": "...", "response": "..."}
-  ]
-}
-```
 
 ### 4.7 会话上下文注入（Context）
 
@@ -872,9 +860,9 @@ MCP Apps 4.7 静默更新模型上下文（按会话覆盖写，下次 agent 调
 
 | type | 触发时机 | 关键字段 |
 |------|---------|---------|
-| `TEXT_BLOCK_START` | 文本块开始 | `replyId`, `blockId` |
+| `TEXT_BLOCK_START` | 文本块开始 | `replyId`（`blockId` 仅在 `*_DELTA` 帧携带） |
 | `TEXT_BLOCK_DELTA` | 文本 token 增量 | `delta`, `replyId`, `blockId`；直返收尾文本额外带 `generateReason:"TOOL_RETURN_DIRECT"`（纯图片直返由框架在 `AGENT_END` 前补一帧 `delta:""` 信号帧） |
-| `TEXT_BLOCK_END` | 文本块结束 | `replyId`, `blockId` |
+| `TEXT_BLOCK_END` | 文本块结束 | `replyId`（`blockId` 仅在 `*_DELTA` 帧携带） |
 
 **前端处理：** 按 `blockId` 分组累加 `delta` 拼接完整文本；`generateReason:"TOOL_RETURN_DIRECT"` 用于区分工具直返与模型正文（多块直返块间以 `\n` 分隔，纯图片直返无正文）。
 
@@ -882,9 +870,9 @@ MCP Apps 4.7 静默更新模型上下文（按会话覆盖写，下次 agent 调
 
 | type | 触发时机 | 关键字段 |
 |------|---------|---------|
-| `THINKING_BLOCK_START` | 思维块开始 | `replyId`, `blockId` |
+| `THINKING_BLOCK_START` | 思维块开始 | `replyId`（`blockId` 仅在 `*_DELTA` 帧携带） |
 | `THINKING_BLOCK_DELTA` | 思维内容增量（`LLM_ENABLE_THINKING=true` 时出现） | `delta`, `replyId`, `blockId` |
-| `THINKING_BLOCK_END` | 思维块结束 | `replyId`, `blockId` |
+| `THINKING_BLOCK_END` | 思维块结束 | `replyId`（`blockId` 仅在 `*_DELTA` 帧携带） |
 
 **前端处理：** 可折叠展示，按 `blockId` 累加 `delta`。
 
@@ -892,9 +880,9 @@ MCP Apps 4.7 静默更新模型上下文（按会话覆盖写，下次 agent 调
 
 | type | 触发时机 | 关键字段 |
 |------|---------|---------|
-| `DATA_BLOCK_START` | 数据块开始 | `replyId`, `blockId` |
+| `DATA_BLOCK_START` | 数据块开始 | `replyId`（`blockId` 仅在 `*_DELTA` 帧携带） |
 | `DATA_BLOCK_DELTA` | 数据增量 | `delta`, `replyId`, `blockId` |
-| `DATA_BLOCK_END` | 数据块结束 | `replyId`, `blockId` |
+| `DATA_BLOCK_END` | 数据块结束 | `replyId`（`blockId` 仅在 `*_DELTA` 帧携带） |
 | `TOOL_RESULT_DATA_DELTA` | SDK 原生二进制/图片工具结果（含 MCP ImageContent 转换产物） | `tool_call_id`, `tool_call_name`, `media_type`, `data`, `url`（**snake_case**；字段按媒体类型给出） |
 
 ### 9.6 工具调用事件
@@ -1096,7 +1084,7 @@ OAF 包（`/config`）原位更新后免重启生效。设计见 [oaf-dynamic-re
 - `GET /debug/monitor/guard`（别名 `/debug/api/monitor/guard`）：漏调工具守卫日志、按模型汇总与延迟分布；query `from/to/model/mode/verdict/sessionId/userId/beforeId/limit/includeSummary/includeRequest`。
 - `/debug/monitor/sessions?userId=&keyword=&from=&to=&onlyProblem=&limit=&offset=`、`/debug/monitor/messages?...`、`/debug/monitor/qa-export?...`：监控会话列表/消息检索/QA 导出。
 - `/debug/memory`、`/debug/user-skills`、`/debug/sandbox`、`/debug/sandbox-bindings`、`/debug/workspace`、`/debug/logs?level=&limit=`：内存、用户技能索引、沙箱、工作区与内存日志查看。
-- `POST /debug/sandbox-cleanup`：仅 `AGENT_SANDBOX_LIFECYCLE_E2E_HOOKS=true` 时条件注册（测试钩子，默认 404）。
+- `POST /debug/sandbox-cleanup`：仅 `SANDBOX_LIFECYCLE_E2E_HOOKS=true` 时条件注册（测试钩子，默认 404）。
 - `GET /actuator/health`：Spring Boot 健康检查（如启用 actuator）。
 
 ---
@@ -1780,4 +1768,4 @@ data: {"type":"done"}
 | `FILE_EXTERNAL_URL_PREFIXES` | 空 | `present_url` 外部交付物代理下载的前缀白名单（空=禁用） |
 | `LLM_STRUCTURED_OUTPUT_MODE` | `without_tools` | 系统模型结构化输出模式（`always`/`without_tools`/`off`） |
 | `SANDBOX_LIFECYCLE_ENABLED` / `SANDBOX_USER_QUOTA` | `true` / `5` | 沙箱配额预检（409 `user_quota_exhausted`）与生命周期；`0`=不限 |
-| `AGENT_SANDBOX_LIFECYCLE_E2E_HOOKS` | `false` | `POST /debug/sandbox-cleanup` 测试钩子条件注册 |
+| `SANDBOX_LIFECYCLE_E2E_HOOKS` | `false` | `POST /debug/sandbox-cleanup` 测试钩子条件注册 |

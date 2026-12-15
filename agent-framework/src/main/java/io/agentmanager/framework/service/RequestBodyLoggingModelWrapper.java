@@ -31,10 +31,49 @@ import reactor.core.publisher.Flux;
  */
 public class RequestBodyLoggingModelWrapper implements Model {
 
+    private static final ThreadLocal<Model> ACTIVE_STRUCTURED_MODEL = new ThreadLocal<>();
+
     private final Model delegate;
+    private final java.util.function.Supplier<Model> defaultCapabilityModelSupplier;
 
     public RequestBodyLoggingModelWrapper(Model delegate) {
+        this(delegate, null);
+    }
+
+    public RequestBodyLoggingModelWrapper(
+            Model delegate, java.util.function.Supplier<Model> defaultCapabilityModelSupplier) {
         this.delegate = delegate;
+        this.defaultCapabilityModelSupplier = defaultCapabilityModelSupplier;
+    }
+
+    public static AutoCloseable withStructuredModel(Model model) {
+        Model prev = ACTIVE_STRUCTURED_MODEL.get();
+        if (model == null) {
+            ACTIVE_STRUCTURED_MODEL.remove();
+        } else {
+            ACTIVE_STRUCTURED_MODEL.set(model);
+        }
+        return () -> {
+            if (prev == null) {
+                ACTIVE_STRUCTURED_MODEL.remove();
+            } else {
+                ACTIVE_STRUCTURED_MODEL.set(prev);
+            }
+        };
+    }
+
+    private Model effectiveCapabilityModel() {
+        Model scoped = ACTIVE_STRUCTURED_MODEL.get();
+        if (scoped != null) {
+            return scoped;
+        }
+        if (defaultCapabilityModelSupplier != null) {
+            Model resolved = defaultCapabilityModelSupplier.get();
+            if (resolved != null) {
+                return resolved;
+            }
+        }
+        return delegate;
     }
 
     @Override
@@ -129,12 +168,12 @@ public class RequestBodyLoggingModelWrapper implements Model {
 
     @Override
     public boolean supportsNativeStructuredOutput() {
-        return delegate.supportsNativeStructuredOutput();
+        return effectiveCapabilityModel().supportsNativeStructuredOutput();
     }
 
     @Override
     public boolean supportsNativeStructuredOutputWithTools() {
-        return delegate.supportsNativeStructuredOutputWithTools();
+        return effectiveCapabilityModel().supportsNativeStructuredOutputWithTools();
     }
 
     @Override

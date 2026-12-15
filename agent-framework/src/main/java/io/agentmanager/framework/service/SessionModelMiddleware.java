@@ -135,4 +135,27 @@ public class SessionModelMiddleware implements MiddlewareBase {
         }
         return keys;
     }
+
+    public static Model resolveEffectiveModel(
+            SessionUserStore sessionUserStore, ModelCatalog modelCatalog, RuntimeContext ctx) {
+        if (ctx == null || sessionUserStore == null || modelCatalog == null) {
+            return null;
+        }
+        var sessionId = ctx.getSessionId();
+        var key = SessionKeyNamespace.isGatewaySessionId(sessionId) ? ctx.getUserId() : sessionId;
+        if (key != null && !key.isBlank()) {
+            try {
+                String modelId = sessionUserStore.findModelBySession(key);
+                if (modelId != null && !modelId.isBlank()) {
+                    var resolved = modelCatalog.resolve(modelId);
+                    if (resolved.isPresent()) {
+                        return resolved.get();
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return modelCatalog.resolveDefault().orElse(null);
+    }
+
 }

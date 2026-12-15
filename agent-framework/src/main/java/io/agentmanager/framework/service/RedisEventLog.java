@@ -72,6 +72,7 @@ public class RedisEventLog {
     static final String FIELD_TYPE = "t";
     static final String FIELD_REPLY = "r";
     static final String FIELD_PAYLOAD = "p";
+    static final String FIELD_AGUI = "pa";
 
     /** Redis 对「ID 不大于流顶端」的报错原文（用于把「丢租约」与「容量问题」分开） */
     private static final String ERR_NON_INCREASING_ID =
@@ -85,7 +86,11 @@ public class RedisEventLog {
 
     public record Entry(int seq, String type, String replyId, String payload) {}
 
-    public record Event(int seq, String type, String payload, String replyId) {}
+    public record Event(int seq, String type, String payload, String replyId, String aguiPayload) {
+        public Event(int seq, String type, String payload, String replyId) {
+            this(seq, type, payload, replyId, null);
+        }
+    }
 
     /** 一个 reply 的首个 seq（ZSET 索引项） */
     public record ReplyBoundary(String replyId, int firstSeq) {}
@@ -472,11 +477,13 @@ public class RedisEventLog {
     private static Event toEvent(io.lettuce.core.StreamMessage<String, String> m) {
         var body = m.getBody();
         var reply = body.get(FIELD_REPLY);
+        var agui = body.get(FIELD_AGUI);
         return new Event(
             parseSeq(m.getId()),
             body.get(FIELD_TYPE),
             body.get(FIELD_PAYLOAD),
-            reply == null || reply.isEmpty() ? null : reply);
+            reply == null || reply.isEmpty() ? null : reply,
+            agui == null || agui.isEmpty() ? null : agui);
     }
 
     /** 解析 Stream ID 的 seq 部分（{@code "123-0"} → {@code 123}） */

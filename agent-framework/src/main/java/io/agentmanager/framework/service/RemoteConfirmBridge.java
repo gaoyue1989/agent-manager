@@ -22,6 +22,8 @@ import org.springframework.stereotype.Service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.agentscope.core.agui.encoder.AguiEventEncoder;
+import io.agentscope.core.agui.event.AguiEvent;
 
 import io.agentscope.harness.agent.subagent.protocol.RemoteConfirmDecision;
 import io.agentscope.core.message.ToolUseBlock;
@@ -813,8 +815,15 @@ public class RemoteConfirmBridge {
         var lease = new TurnLeaseGuard(turnLeaseStore, sessionId, token);
         var replyId = java.util.UUID.randomUUID().toString();
         var finalized = new AtomicBoolean(false);
+        boolean isAgui = SessionUserStore.PROTOCOL_AGUI.equals(
+            sessionUserStore.findProtocolBySession(sessionId));
+        var aguiState = isAgui ? new AguiWakeState(sessionId, replyId) : null;
         try {
             eventBus.beginTurn(sessionId);
+            if (aguiState != null) {
+                emitAguiEvents(sessionId, replyId, "RUN_STARTED",
+                    java.util.List.of(new AguiEvent.RunStarted(sessionId, replyId)));
+            }
             var userId = sessionUserStore.findUserIdBySession(sessionId);
             var message = harvestViaToolOutput
                 ? "远程子任务 " + taskId + " 已终态（" + terminalDesc
@@ -825,15 +834,24 @@ public class RemoteConfirmBridge {
             log.info("[RemoteConfirmBridge] waking lead summary turn: sid={}, taskId={}", sessionId, taskId);
             runtimeService.invokeStream(message, sessionId, userId)
                 .subscribe(
-                    frame -> emitFrame(sessionId, replyId, frame),
+                    frame -> emitFrame(sessionId, replyId, frame, aguiState),
                     e -> {
                         log.warn("[RemoteConfirmBridge] wake turn error (sid={}, taskId={}): {}",
                             sessionId, taskId, e.getMessage());
-                        emitSynthetic(sessionId, replyId, "error", Map.of(
-                            "type", "error", "error", String.valueOf(e.getMessage())));
+                        if (aguiState != null) {
+                            emitAguiError(sessionId, replyId, aguiState, String.valueOf(e.getMessage()));
+                        } else {
+                            emitSynthetic(sessionId, replyId, "error", Map.of(
+                                "type", "error", "error", String.valueOf(e.getMessage())));
+                        }
                         finalizeTurn(sessionId, lease, finalized);
                     },
-                    () -> finalizeTurn(sessionId, lease, finalized));
+                    () -> {
+                        if (aguiState != null) {
+                            emitAguiFinished(sessionId, replyId, aguiState);
+                        }
+                        finalizeTurn(sessionId, lease, finalized);
+                    });
         } catch (Exception e) {
             log.error("[RemoteConfirmBridge] wake turn setup failed (sid={}, taskId={}): {}",
                 sessionId, taskId, e.getMessage(), e);
@@ -841,10 +859,102 @@ public class RemoteConfirmBridge {
         }
     }
 
-    /** invokeStream 词表帧 → EventBus 合成发射（payload 内嵌 type，与 AgentEventSseSerializer 同构） */
-    private void emitFrame(String sessionId, String replyId, Map<String, Object> frame) {
+    private static final AguiEventEncoder AGUI_ENCODER = new AguiEventEncoder();
+
+    private static final class AguiWakeState {
+        final String threadId;
+        final String runId;
+        boolean textStarted;
+        boolean terminalEmitted;
+
+        AguiWakeState(String threadId, String runId) {
+            this.threadId = threadId;
+            this.runId = runId;
+        }
+    }
+
+    private void emitFrame(String sessionId, String replyId, Map<String, Object> frame, AguiWakeState aguiState) {
         var type = frame.get("type") instanceof String s && !s.isBlank() ? s : "unknown";
-        emitSynthetic(sessionId, replyId, type, frame);
+        if (aguiState == null) {
+            emitSynthetic(sessionId, replyId, type, frame);
+            return;
+        }
+        if ("token".equals(type) || "text_delta".equals(type)) {
+            Object raw = frame.containsKey("token") ? frame.get("token") : frame.get("delta");
+            String delta = raw instanceof String s ? s : "";
+            if (!delta.isEmpty()) {
+                var batch = new java.util.ArrayList<AguiEvent>(2);
+                if (!aguiState.textStarted) {
+                    aguiState.textStarted = true;
+                    batch.add(new AguiEvent.TextMessageStart(sessionId, replyId, replyId, "assistant"));
+                }
+                batch.add(new AguiEvent.TextMessageContent(sessionId, replyId, replyId, delta));
+                emitAguiEvents(sessionId, replyId, "TEXT_MESSAGE_CONTENT", batch);
+            }
+            return;
+        }
+        if ("done".equals(type)) {
+            emitAguiFinished(sessionId, replyId, aguiState);
+            return;
+        }
+        if ("error".equals(type)) {
+            String err = frame.get("error") instanceof String s ? s : "wake turn error";
+            emitAguiError(sessionId, replyId, aguiState, err);
+            return;
+        }
+        if ("task_update".equals(type) || "agent_start".equals(type)
+                || "text_block_start".equals(type) || "text_block_end".equals(type)) {
+            return;
+        }
+        emitAguiEvents(sessionId, replyId, "CUSTOM",
+            java.util.List.of(new AguiEvent.Custom(sessionId, replyId, "platform.native_event", frame)));
+    }
+
+    private void emitAguiFinished(String sessionId, String replyId, AguiWakeState state) {
+        if (state.terminalEmitted) {
+            return;
+        }
+        state.terminalEmitted = true;
+        var batch = new java.util.ArrayList<AguiEvent>(2);
+        if (state.textStarted) {
+            state.textStarted = false;
+            batch.add(new AguiEvent.TextMessageEnd(sessionId, replyId, replyId));
+        }
+        batch.add(new AguiEvent.RunFinished(sessionId, replyId));
+        emitAguiEvents(sessionId, replyId, "RUN_FINISHED", batch);
+    }
+
+    private void emitAguiError(String sessionId, String replyId, AguiWakeState state, String message) {
+        if (state.terminalEmitted) {
+            return;
+        }
+        state.terminalEmitted = true;
+        var batch = new java.util.ArrayList<AguiEvent>(2);
+        if (state.textStarted) {
+            state.textStarted = false;
+            batch.add(new AguiEvent.TextMessageEnd(sessionId, replyId, replyId));
+        }
+        batch.add(new AguiEvent.RunError(sessionId, replyId, message, "PLATFORM_TURN_ERROR"));
+        emitAguiEvents(sessionId, replyId, "RUN_ERROR", batch);
+    }
+
+    private void emitAguiEvents(String sessionId, String replyId, String type, java.util.List<AguiEvent> events) {
+        if (events.isEmpty()) {
+            return;
+        }
+        try {
+            var sb = new StringBuilder("[");
+            for (int i = 0; i < events.size(); i++) {
+                if (i > 0) {
+                    sb.append(',');
+                }
+                sb.append(AGUI_ENCODER.encodeToJson(events.get(i)));
+            }
+            sb.append(']');
+            eventBus.emitSynthetic(sessionId, replyId, type, sb.toString());
+        } catch (Exception e) {
+            log.debug("[RemoteConfirmBridge] agui emit failed (sid={}, type={}): {}", sessionId, type, e.getMessage());
+        }
     }
 
     private void emitSynthetic(String sessionId, String replyId, String type, Map<String, Object> payload) {

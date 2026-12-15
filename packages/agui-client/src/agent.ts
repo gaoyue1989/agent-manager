@@ -18,7 +18,7 @@ export function buildForwardedProps(
       ? ({ ...(baseProps as Record<string, unknown>) })
       : {};
   if (!options) return base;
-  if (options.model && options.model !== "system") {
+  if (options.model !== undefined) {
     base.model = options.model;
   }
   if (options.fileIds && options.fileIds.length > 0) {

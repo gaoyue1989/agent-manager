@@ -141,4 +141,30 @@ class StructuredEventBridgeTest {
         assertTrue(events.stream().noneMatch(e -> e instanceof TextBlockDeltaEvent));
         assertEquals(AgentEventType.AGENT_END, events.get(events.size() - 1).getType());
     }
+
+    @Test
+    void bridgesChatUsageIntoModelCallEndEvent() {
+        var usage = io.agentscope.core.model.ChatUsage.builder()
+            .inputTokens(100)
+            .outputTokens(20)
+            .build();
+        var msg = io.agentscope.core.message.Msg.builder()
+            .role(io.agentscope.core.message.MsgRole.ASSISTANT)
+            .textContent("ok")
+            .usage(usage)
+            .build();
+        var reasoning = new io.agentscope.core.agent.Event(
+            io.agentscope.core.agent.EventType.REASONING, msg, true);
+        var events = StructuredEventBridge.adapt(reactor.core.publisher.Flux.just(reasoning), "s1", "r1")
+            .collectList()
+            .block();
+        assertNotNull(events);
+        var modelEnds = events.stream()
+            .filter(e -> e instanceof io.agentscope.core.event.ModelCallEndEvent)
+            .map(e -> (io.agentscope.core.event.ModelCallEndEvent) e)
+            .toList();
+        assertEquals(1, modelEnds.size());
+        assertEquals(100, modelEnds.get(0).getUsage().getInputTokens());
+        assertEquals(20, modelEnds.get(0).getUsage().getOutputTokens());
+    }
 }

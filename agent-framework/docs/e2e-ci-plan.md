@@ -358,7 +358,7 @@ agent-config/
 | S4 | 内置工具 | `[E2E:tool:echo]` / `[E2E:tool:time]` | `TOOL_CALL_START{toolName=echo, toolCallId}` → `TOOL_RESULT_START → TEXT_DELTA* → END{state:SUCCESS}` → 收尾文本 → `done`；history 中 tool_calls[].state == `success`（小写） |
 | S5 | MCP 只读工具 | `[E2E:tool:mcp_echo](hello)` | 同 S4 帧序且 toolName=`bench_echo`；bench MCP `/stats` 调用数 +1 且收到 text=hello |
 | S6 | 参数校验 | POST body 空 message 且无 fileIds；GET 不存在 sid 的 /history、/status | SSE `error` 帧（`message or fileIds is required`）；不存在会话按当前实现返回 404/空态（实施时按代码固化，行为记录型断言） |
-| S7 | 线程生命周期 | GET `/threads` → GET `/threads/{sid}` → PATCH 改名 → GET `/threads/{sid}/llm-calls` → DELETE | 列表含新会话；PATCH 后 title/remark 生效；llm-calls 记录数 ≥ 本会话 LLM 请求数（mock /stats 交叉核对）；DELETE 后 /status 404、`/threads` 不含、MySQL session 级联表行消失、Redis `sess:{sid}:*` 键消失（经 /status 404 间接验证，不直连 Redis） |
+| S7 | 线程生命周期 | GET `/threads` → GET `/threads/{sid}` → PATCH 改名 → DELETE | 列表含新会话；PATCH 后 title/remark 生效；mock LLM `/stats` 记录与本会话请求一致；DELETE 后 /status 404、`/threads` 不含、MySQL session 级联表行消失、Redis `sess:{sid}:*` 键消失（经 /status 404 间接验证，不直连 Redis） |
 | S8 | history 回放 | S4 完成后 GET `/threads/{sid}/history` | messages[].tool_calls[] 配对完整：`id/name/input/state=success/output`；无 pendingConfirm（null） |
 
 ### 5.2 F 组 — 文件上传下载全链路（e2e-core；X5 为沙箱变体）

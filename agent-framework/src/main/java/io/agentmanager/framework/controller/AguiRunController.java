@@ -210,7 +210,7 @@ public class AguiRunController {
         return runs(body, headerUserId, null, requestHeaders);
     }
 
-    @PostMapping(value = "/runs", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PostMapping("/runs")
     public Flux<ServerSentEvent<String>> runs(@RequestBody AguiRunRequest body,
                                               @RequestHeader(value = "X-User-Id", required = false) String headerUserId,
                                               @RequestHeader(value = "X-Forwarded-Prefix", required = false) String forwardedPrefixHeader,

@@ -161,6 +161,7 @@ export default {
 
     uidInput.value = uid();
     protoSelect.value = ctx.state.getState('ui.protocol') || 'native';
+    syncOutputSchemaAvailability();
 
     sidebar = createChatSidebar({
       ctx,
@@ -246,6 +247,7 @@ function bindHeaderEvents() {
 
   protoSelect.addEventListener('change', () => {
     ctx.state.setState('ui.protocol', protoSelect.value);
+    syncOutputSchemaAvailability();
     ctx.utils.toast('对话协议已切换为 ' + protoSelect.value + '（下一轮生效）', 'info');
   });
 
@@ -1009,6 +1011,11 @@ async function sendChannelSingleStream(text, sid, fileIds, model) {
   const schemaEl = document.getElementById('outputSchemaInput');
   const schemaRaw = schemaEl ? schemaEl.value.trim() : '';
   if (schemaRaw) {
+    if (ctx.state.getState('ui.protocol') === 'agui') {
+      ctx.utils.toast('AG-UI 协议暂不支持 Output Schema，请切换到 native 协议', 'error');
+      finishStream();
+      return;
+    }
     try {
       const parsed = JSON.parse(schemaRaw);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -1238,5 +1245,22 @@ async function showAgentCard() {
     ctx.utils.showJsonModal('Agent 卡片', data);
   } catch (e) {
     ctx.utils.toast('加载 Agent 卡片失败: ' + e.message, 'error');
+  }
+}
+
+function syncOutputSchemaAvailability() {
+  const box = document.getElementById('outputSchemaBox');
+  const input = document.getElementById('outputSchemaInput');
+  if (!box || !input) return;
+  const isAgui = ctx && ctx.state.getState('ui.protocol') === 'agui';
+  input.disabled = !!isAgui;
+  const summary = box.querySelector('summary');
+  if (summary) {
+    summary.textContent = isAgui
+      ? 'Output Schema (仅 native 协议支持)'
+      : 'Output Schema (JSON, 可选)';
+  }
+  if (isAgui) {
+    box.open = false;
   }
 }

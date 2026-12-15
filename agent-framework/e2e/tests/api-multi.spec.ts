@@ -267,15 +267,17 @@ test('AG-SP1 per-turn systemPrompt：forwardedProps 转发注入本轮模型调�
     timeoutMs: 120_000,
   });
   await waitAguiTerminal(run);
-  const call = (await llmStats()).calls.filter(c => c.scenario === 'plain').pop();
+  const firstCalls = (await llmStats()).calls.filter(c => c.scenario === 'plain');
+  const call = firstCalls[firstCalls.length - 1];
   expect(call, 'A 副本未产生模型调用').toBeTruthy();
   expect(String(call!.systemContent), '本轮 systemPrompt 必须注入模型调用的 system 消息').toContain(mark);
 
   const next = aguiRun({ threadId: sid, message: '[E2E:plain]', userId: U(), base: REPLICA_A, timeoutMs: 120_000 });
   await waitAguiTerminal(next);
-  const nextCall = (await llmStats()).calls.filter(c => c.scenario === 'plain').pop();
+  const secondCalls = (await llmStats()).calls.filter(c => c.scenario === 'plain');
+  expect(secondCalls.length, '第二轮应产生新的模型调用').toBeGreaterThan(firstCalls.length);
+  const nextCall = secondCalls[secondCalls.length - 1];
   expect(nextCall).toBeTruthy();
-  expect(nextCall).not.toBe(call);
   expect(String(nextCall!.systemContent), 'systemPrompt 只作用于发起它的那一轮').not.toContain(mark);
 });
 

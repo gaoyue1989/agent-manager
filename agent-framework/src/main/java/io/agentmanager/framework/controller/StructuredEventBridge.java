@@ -20,6 +20,10 @@ import io.agentscope.core.event.AgentEvent;
 import io.agentscope.core.event.AgentResultEvent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentStartEvent;
+import io.agentscope.core.event.ModelCallEndEvent;
+import io.agentscope.core.model.ChatUsage;
+import io.agentscope.core.model.Model;
+import io.agentmanager.framework.service.RequestBodyLoggingModelWrapper;
 import io.agentscope.core.event.RequireUserConfirmEvent;
 import io.agentscope.core.event.TextBlockDeltaEvent;
 import io.agentscope.core.event.ThinkingBlockDeltaEvent;
@@ -41,7 +45,7 @@ import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
 import reactor.core.publisher.Flux;
 
-final class StructuredEventBridge {
+public final class StructuredEventBridge {
 
     static final int MAX_OUTPUT_SCHEMA_BYTES = 32 * 1024;
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -74,12 +78,29 @@ final class StructuredEventBridge {
 
     // SDK 2.0.4 中这是唯一带 schema 的流式入口，且已标记 forRemoval；后续升级 SDK 时需同步替换
     @SuppressWarnings("deprecation")
-    static Flux<Event> streamStructured(HarnessAgent agent, List<Msg> messages,
-                                        JsonNode outputSchema, RuntimeContext ctx) {
-        return agent.stream(messages, streamOptions(), outputSchema, ctx);
+    public static Flux<Event> streamStructured(HarnessAgent agent, List<Msg> messages,
+                                               JsonNode outputSchema, RuntimeContext ctx) {
+        return streamStructured(agent, messages, outputSchema, ctx, null);
     }
 
-    static Object extractStructuredData(Msg msg) {
+    public static Flux<Event> streamStructured(HarnessAgent agent, List<Msg> messages,
+                                               JsonNode outputSchema, RuntimeContext ctx,
+                                               Model activeModel) {
+        if (activeModel == null) {
+            return agent.stream(messages, streamOptions(), outputSchema, ctx);
+        }
+        return Flux.create(sink -> {
+            try (var ignored = RequestBodyLoggingModelWrapper.withStructuredModel(activeModel)) {
+                var sub = agent.stream(messages, streamOptions(), outputSchema, ctx)
+                    .subscribe(sink::next, sink::error, sink::complete);
+                sink.onDispose(sub);
+            } catch (Exception e) {
+                sink.error(e);
+            }
+        });
+    }
+
+    public static Object extractStructuredData(Msg msg) {
         if (msg == null || !msg.hasStructuredData()) {
             return null;
         }
@@ -87,7 +108,7 @@ final class StructuredEventBridge {
         return meta != null ? meta.get("_structured_output") : null;
     }
 
-    static String structuredOutputPayload(String sessionId, Object data) {
+    public static String structuredOutputPayload(String sessionId, Object data) {
         var payload = new LinkedHashMap<String, Object>();
         payload.put("type", "structured_output");
         if (sessionId != null && !sessionId.isBlank()) {
@@ -97,15 +118,16 @@ final class StructuredEventBridge {
         return AgentEventSseSerializer.payload(payload);
     }
 
-    static Flux<AgentEvent> adapt(Flux<Event> source, String sessionId, String replyId) {
+    public static Flux<AgentEvent> adapt(Flux<Event> source, String sessionId, String replyId) {
         return Flux.defer(() -> {
             var emittedText = new AtomicBoolean(false);
+            var emittedUsage = new AtomicBoolean(false);
             var pendingToolCalls = new LinkedHashMap<String, ToolUseBlock>();
             var textBlockId = "blk-txt-" + UUID.randomUUID().toString().substring(0, 8);
             var thinkingBlockId = "blk-thk-" + UUID.randomUUID().toString().substring(0, 8);
             var start = Flux.<AgentEvent>just(new AgentStartEvent(sessionId, replyId, "assistant"));
             var mapped = source.concatMapIterable(
-                ev -> mapEvent(ev, replyId, textBlockId, thinkingBlockId, emittedText, pendingToolCalls));
+                ev -> mapEvent(ev, replyId, textBlockId, thinkingBlockId, emittedText, emittedUsage, pendingToolCalls));
             var end = Flux.<AgentEvent>defer(() -> Flux.just(new AgentEndEvent(replyId)));
             return start.concatWith(mapped).concatWith(end);
         });
@@ -113,6 +135,7 @@ final class StructuredEventBridge {
 
     private static List<AgentEvent> mapEvent(Event event, String replyId, String textBlockId,
                                              String thinkingBlockId, AtomicBoolean emittedText,
+                                             AtomicBoolean emittedUsage,
                                              Map<String, ToolUseBlock> pendingToolCalls) {
         if (event == null || event.getMessage() == null) {
             return List.of();
@@ -121,17 +144,26 @@ final class StructuredEventBridge {
         var out = new ArrayList<AgentEvent>();
         switch (event.getType()) {
             case REASONING -> mapReasoning(event, msg, replyId, textBlockId, thinkingBlockId,
-                emittedText, pendingToolCalls, out);
+                emittedText, emittedUsage, pendingToolCalls, out);
             case TOOL_RESULT -> mapToolResult(msg, replyId, pendingToolCalls, out);
-            case AGENT_RESULT -> mapAgentResult(msg, replyId, textBlockId, emittedText, pendingToolCalls, out);
+            case AGENT_RESULT -> mapAgentResult(msg, replyId, textBlockId, emittedText, emittedUsage, pendingToolCalls, out);
             default -> {
             }
         }
         return out;
     }
 
+    private static ChatUsage extractUsage(Msg msg) {
+        if (msg == null) {
+            return null;
+        }
+        ChatUsage u = msg.getChatUsage();
+        return u != null ? u : msg.getUsage();
+    }
+
     private static void mapReasoning(Event event, Msg msg, String replyId, String textBlockId,
                                      String thinkingBlockId, AtomicBoolean emittedText,
+                                     AtomicBoolean emittedUsage,
                                      Map<String, ToolUseBlock> pendingToolCalls, List<AgentEvent> out) {
         List<ContentBlock> blocks = msg.getContent();
         if (blocks == null || blocks.isEmpty()) {
@@ -176,6 +208,11 @@ final class StructuredEventBridge {
                 }
             }
         }
+        ChatUsage chatUsage = extractUsage(msg);
+        if (chatUsage != null) {
+            emittedUsage.set(true);
+            out.add(new ModelCallEndEvent(replyId, chatUsage));
+        }
     }
 
     private static void mapToolResult(Msg msg, String replyId,
@@ -205,8 +242,15 @@ final class StructuredEventBridge {
     }
 
     private static void mapAgentResult(Msg msg, String replyId, String textBlockId,
-                                       AtomicBoolean emittedText,
+                                       AtomicBoolean emittedText, AtomicBoolean emittedUsage,
                                        Map<String, ToolUseBlock> pendingToolCalls, List<AgentEvent> out) {
+        if (!emittedUsage.get()) {
+            ChatUsage chatUsage = extractUsage(msg);
+            if (chatUsage != null) {
+                emittedUsage.set(true);
+                out.add(new ModelCallEndEvent(replyId, chatUsage));
+            }
+        }
         if (msg.getGenerateReason() == GenerateReason.PERMISSION_ASKING) {
             var askingTools = extractAskingToolCalls(msg, pendingToolCalls);
             if (!askingTools.isEmpty()) {

@@ -171,7 +171,8 @@ if [ -n "$REMOTE_ID" ] && [ "$REMOTE_ID" != "None" ]; then
     -H 'Content-Type: application/json' -H 'Accept: text/event-stream' \
     -d "{\"message\":\"hi again\",\"userId\":\"u-$E2EUID\",\"sessionId\":\"m5-switch-$TS\",\"model\":\"\"}" >/dev/null 2>&1
   GOT2=$(curl -s -m 10 "$FE/agent/$SHORT/threads?userId=u-$E2EUID" -H "Authorization: Bearer $TOKEN" 2>/dev/null)
-  assert_contains "切回系统默认（model 置空回默认）" "$GOT2" '"model":""'
+  SWITCH_MODEL=$(echo "$GOT2" | python3 -c "import sys,json; items=json.load(sys.stdin).get('threads',[]); m=[t.get('model','__MISSING__') for t in items if t.get('session_id')=='m5-switch-$TS']; print(m[0] if m else '__NOT_FOUND__')" 2>/dev/null)
+  assert_eq "切回系统默认（m5-switch-$TS model 置空回默认）" "$SWITCH_MODEL" ""
 else
   skip "Agent /models 未枚举到下发连接（deliver 未 synced？），跳过会话切换"
 fi

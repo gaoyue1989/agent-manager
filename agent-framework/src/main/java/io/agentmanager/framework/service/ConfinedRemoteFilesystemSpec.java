@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -16,6 +17,8 @@ import io.agentscope.harness.agent.filesystem.AbstractFilesystem;
 import io.agentscope.harness.agent.filesystem.CompositeFilesystem;
 import io.agentscope.harness.agent.filesystem.local.LocalFilesystem;
 import io.agentscope.harness.agent.filesystem.model.EditResult;
+import io.agentscope.harness.agent.filesystem.model.FileDownloadResponse;
+import io.agentscope.harness.agent.filesystem.model.FileUploadResponse;
 import io.agentscope.harness.agent.filesystem.model.GlobResult;
 import io.agentscope.harness.agent.filesystem.model.GrepResult;
 import io.agentscope.harness.agent.filesystem.model.LsResult;
@@ -29,6 +32,25 @@ import io.agentscope.harness.agent.workspace.LocalFsMode;
 public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
 
     private static final int DEFAULT_MAX_FILE_SIZE_MB = 10;
+
+    private static final Set<String> EXACT_FILE_ROUTES = Set.of(
+            "AGENTS.md",
+            "MEMORY.md",
+            "tools.json"
+    );
+
+    private static final Set<String> BASE_RESERVED_SEGMENTS = Set.of(
+            "skills",
+            "memory",
+            "subagents",
+            "knowledge",
+            "plans",
+            "agents",
+            "agents.md",
+            "memory.md",
+            "tools.json",
+            "tmp"
+    );
 
     private final Set<String> trackedExtraPrefixes = new LinkedHashSet<>();
 
@@ -76,20 +98,234 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
                 "agents/" + effectiveAgentId + "/tasks/"
         ));
         routeKeys.addAll(trackedExtraPrefixes);
+        Set<String> reservedSegments = new LinkedHashSet<>(BASE_RESERVED_SEGMENTS);
+        for (String extra : trackedExtraPrefixes) {
+            int slash = extra.indexOf('/');
+            String firstSeg = (slash >= 0 ? extra.substring(0, slash) : extra).trim().toLowerCase(Locale.ROOT);
+            if (!firstSeg.isEmpty()) {
+                reservedSegments.add(firstSeg);
+            }
+        }
         Map<String, AbstractFilesystem> routes = new LinkedHashMap<>();
         for (String key : routeKeys) {
-            routes.put(key, base.filesystemFor(key));
+            AbstractFilesystem backend = base.filesystemFor(key);
+            if (EXACT_FILE_ROUTES.contains(key)) {
+                backend = new ExactFileGuardFilesystem(backend, key, workspace);
+            }
+            routes.put(key, backend);
         }
         AbstractFilesystem confinedLocal =
-                new ConfinedLocalFilesystem(workspace, DEFAULT_MAX_FILE_SIZE_MB, localNamespaceFactory);
+                new ConfinedLocalFilesystem(
+                        workspace, DEFAULT_MAX_FILE_SIZE_MB, localNamespaceFactory, reservedSegments);
         return new CompositeFilesystem(confinedLocal, routes);
+    }
+
+    static final class ExactFileGuardFilesystem implements AbstractFilesystem {
+
+        private final AbstractFilesystem delegate;
+        private final String exactFilename;
+        private final Path workspace;
+
+        ExactFileGuardFilesystem(AbstractFilesystem delegate, String exactFilename, Path workspace) {
+            this.delegate = delegate;
+            this.exactFilename = exactFilename;
+            this.workspace = workspace;
+        }
+
+        private boolean isExactPath(String path) {
+            if (path == null || path.isBlank()) {
+                return false;
+            }
+            String stripped = path.startsWith("/") ? path.substring(1) : path;
+            return exactFilename.equals(stripped);
+        }
+
+        private void verifyWorkspaceFileSymlinkSafety() {
+            if (workspace == null) {
+                return;
+            }
+            Path candidate = workspace.resolve(exactFilename);
+            if (!Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)) {
+                return;
+            }
+            try {
+                Path workspaceReal = workspace.toRealPath();
+                Path candidateReal = candidate.toRealPath();
+                if (!candidateReal.startsWith(workspaceReal)) {
+                    throw new SecurityException(
+                            "Access denied: symbolic link escapes workspace: " + exactFilename);
+                }
+            } catch (IOException e) {
+                throw new SecurityException(
+                        "Access denied: cannot verify file containment: " + exactFilename, e);
+            }
+        }
+
+        @Override
+        public LsResult ls(RuntimeContext runtimeContext, String path) {
+            if (!isExactPath(path)) {
+                return LsResult.fail("Access denied: path outside exact file route: " + exactFilename);
+            }
+            try {
+                verifyWorkspaceFileSymlinkSafety();
+                return delegate.ls(runtimeContext, path);
+            } catch (SecurityException e) {
+                return LsResult.fail(e.getMessage());
+            }
+        }
+
+        @Override
+        public ReadResult read(RuntimeContext runtimeContext, String filePath, int offset, int limit) {
+            if (!isExactPath(filePath)) {
+                return ReadResult.fail("Access denied: path outside exact file route: " + exactFilename);
+            }
+            try {
+                verifyWorkspaceFileSymlinkSafety();
+                return delegate.read(runtimeContext, filePath, offset, limit);
+            } catch (SecurityException e) {
+                return ReadResult.fail(e.getMessage());
+            }
+        }
+
+        @Override
+        public WriteResult write(RuntimeContext runtimeContext, String filePath, String content) {
+            if (!isExactPath(filePath)) {
+                return WriteResult.fail("Access denied: path outside exact file route: " + exactFilename);
+            }
+            return delegate.write(runtimeContext, filePath, content);
+        }
+
+        @Override
+        public EditResult edit(
+                RuntimeContext runtimeContext,
+                String filePath,
+                String oldString,
+                String newString,
+                boolean replaceAll) {
+            if (!isExactPath(filePath)) {
+                return EditResult.fail("Access denied: path outside exact file route: " + exactFilename);
+            }
+            try {
+                verifyWorkspaceFileSymlinkSafety();
+                return delegate.edit(runtimeContext, filePath, oldString, newString, replaceAll);
+            } catch (SecurityException e) {
+                return EditResult.fail(e.getMessage());
+            }
+        }
+
+        @Override
+        public GrepResult grep(
+                RuntimeContext runtimeContext, String pattern, String path, String glob) {
+            if (!isExactPath(path)) {
+                return GrepResult.fail("Access denied: path outside exact file route: " + exactFilename);
+            }
+            try {
+                verifyWorkspaceFileSymlinkSafety();
+                return delegate.grep(runtimeContext, pattern, path, glob);
+            } catch (SecurityException e) {
+                return GrepResult.fail(e.getMessage());
+            }
+        }
+
+        @Override
+        public GlobResult glob(RuntimeContext runtimeContext, String pattern, String path) {
+            if (!isExactPath(path)) {
+                return GlobResult.fail("Access denied: path outside exact file route: " + exactFilename);
+            }
+            try {
+                verifyWorkspaceFileSymlinkSafety();
+                return delegate.glob(runtimeContext, pattern, path);
+            } catch (SecurityException e) {
+                return GlobResult.fail(e.getMessage());
+            }
+        }
+
+        @Override
+        public List<FileUploadResponse> uploadFiles(
+                RuntimeContext runtimeContext, List<Map.Entry<String, byte[]>> files) {
+            List<FileUploadResponse> responses = new ArrayList<>();
+            List<Map.Entry<String, byte[]>> allowed = new ArrayList<>();
+            for (Map.Entry<String, byte[]> entry : files) {
+                if (!isExactPath(entry.getKey())) {
+                    responses.add(FileUploadResponse.fail(
+                            entry.getKey(),
+                            "Access denied: path outside exact file route: " + exactFilename));
+                } else {
+                    allowed.add(entry);
+                }
+            }
+            if (!allowed.isEmpty()) {
+                responses.addAll(delegate.uploadFiles(runtimeContext, allowed));
+            }
+            return responses;
+        }
+
+        @Override
+        public List<FileDownloadResponse> downloadFiles(
+                RuntimeContext runtimeContext, List<String> paths) {
+            List<FileDownloadResponse> responses = new ArrayList<>();
+            List<String> allowed = new ArrayList<>();
+            for (String p : paths) {
+                if (!isExactPath(p)) {
+                    responses.add(FileDownloadResponse.fail(
+                            p,
+                            "Access denied: path outside exact file route: " + exactFilename));
+                } else {
+                    try {
+                        verifyWorkspaceFileSymlinkSafety();
+                        allowed.add(p);
+                    } catch (SecurityException e) {
+                        responses.add(FileDownloadResponse.fail(p, e.getMessage()));
+                    }
+                }
+            }
+            if (!allowed.isEmpty()) {
+                responses.addAll(delegate.downloadFiles(runtimeContext, allowed));
+            }
+            return responses;
+        }
+
+        @Override
+        public WriteResult delete(RuntimeContext runtimeContext, String path) {
+            if (!isExactPath(path)) {
+                return WriteResult.fail("Access denied: path outside exact file route: " + exactFilename);
+            }
+            return delegate.delete(runtimeContext, path);
+        }
+
+        @Override
+        public WriteResult move(RuntimeContext runtimeContext, String fromPath, String toPath) {
+            if (!isExactPath(fromPath) || !isExactPath(toPath)) {
+                return WriteResult.fail("Access denied: path outside exact file route: " + exactFilename);
+            }
+            return delegate.move(runtimeContext, fromPath, toPath);
+        }
+
+        @Override
+        public boolean exists(RuntimeContext runtimeContext, String path) {
+            if (!isExactPath(path)) {
+                return false;
+            }
+            try {
+                verifyWorkspaceFileSymlinkSafety();
+                return delegate.exists(runtimeContext, path);
+            } catch (SecurityException e) {
+                return false;
+            }
+        }
     }
 
     static final class ConfinedLocalFilesystem extends LocalFilesystem {
 
+        private final Set<String> reservedSegments;
+
         ConfinedLocalFilesystem(
-                Path rootDir, int maxFileSizeMb, NamespaceFactory namespaceFactory) {
+                Path rootDir,
+                int maxFileSizeMb,
+                NamespaceFactory namespaceFactory,
+                Set<String> reservedSegments) {
             super(rootDir, LocalFsMode.UNRESTRICTED, null, maxFileSizeMb, namespaceFactory);
+            this.reservedSegments = reservedSegments;
         }
 
         @Override
@@ -125,22 +361,28 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
             }
             List<String> ns = nf.getNamespace(rc);
             if (ns == null || ns.isEmpty()) {
-                return cwd;
+                throw new SecurityException("Workspace namespace is required");
             }
             Path anchored = cwd;
+            boolean first = true;
             for (String seg : ns) {
                 if (seg == null
                         || seg.isBlank()
+                        || ".".equals(seg.trim())
                         || seg.contains("..")
                         || seg.contains("/")
                         || seg.contains("\\")
                         || seg.indexOf('\0') >= 0) {
                     throw new SecurityException("Invalid workspace namespace segment");
                 }
+                if (first && reservedSegments.contains(seg.trim().toLowerCase(Locale.ROOT))) {
+                    throw new SecurityException("Reserved workspace namespace segment");
+                }
+                first = false;
                 anchored = anchored.resolve(seg);
             }
             anchored = anchored.normalize();
-            if (!anchored.startsWith(cwd)) {
+            if (!anchored.startsWith(cwd) || anchored.equals(cwd)) {
                 throw new SecurityException("Workspace namespace escapes root");
             }
             return anchored;

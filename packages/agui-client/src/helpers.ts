@@ -83,24 +83,40 @@ export async function replayAguiEvents(
   const frames: AguiReplayFrame[] = [];
   let buffer = "";
   let currentSeq: number | undefined;
+  let dataLines: string[] = [];
+  const flushEvent = () => {
+    if (dataLines.length === 0) {
+      currentSeq = undefined;
+      return;
+    }
+    const payload = dataLines.join("\n").trim();
+    const seq = currentSeq;
+    dataLines = [];
+    currentSeq = undefined;
+    if (!payload) return;
+    try {
+      const data = JSON.parse(payload) as Record<string, unknown>;
+      const frame: AguiReplayFrame = { seq, data };
+      frames.push(frame);
+      if (options.onFrame) options.onFrame(frame);
+    } catch {
+    }
+  };
   const consumeLine = (rawLine: string) => {
     const line = rawLine.replace(/\r$/, "");
-    if (!line || line.startsWith(":")) return;
+    if (!line) {
+      flushEvent();
+      return;
+    }
+    if (line.startsWith(":")) return;
     if (line.startsWith("id:")) {
       const parsed = Number.parseInt(line.slice(3).trim(), 10);
       if (!Number.isNaN(parsed)) currentSeq = parsed;
       return;
     }
     if (line.startsWith("data:")) {
-      const payload = line.slice(5).trim();
-      if (!payload) return;
-      try {
-        const data = JSON.parse(payload) as Record<string, unknown>;
-        const frame: AguiReplayFrame = { seq: currentSeq, data };
-        frames.push(frame);
-        if (options.onFrame) options.onFrame(frame);
-      } catch {
-      }
+      const chunk = line.slice(5);
+      dataLines.push(chunk.startsWith(" ") ? chunk.slice(1) : chunk);
     }
   };
   while (true) {
@@ -113,9 +129,13 @@ export async function replayAguiEvents(
       consumeLine(line);
     }
   }
-  if (buffer.trim()) {
-    consumeLine(buffer);
+  buffer += decoder.decode();
+  if (buffer.length > 0) {
+    for (const line of buffer.split("\n")) {
+      consumeLine(line);
+    }
   }
+  flushEvent();
   return frames;
 }
 

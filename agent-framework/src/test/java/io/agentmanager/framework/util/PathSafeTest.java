@@ -99,4 +99,12 @@ class PathSafeTest {
         assertEquals("unknown", invoke("%"));
         assertEquals("w_", invoke("w%"));
     }
+
+    @Test
+    void dotSegmentsReturnFallback() {
+        assertEquals("unknown", invoke("."));
+        assertEquals("unknown", invoke(".."));
+        assertEquals("unknown", invoke("..."));
+        assertEquals("unknown", invoke(" . "));
+    }
 }

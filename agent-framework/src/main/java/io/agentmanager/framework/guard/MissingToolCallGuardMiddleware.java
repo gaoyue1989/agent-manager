@@ -468,7 +468,7 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
                 result.errorFailOpen(),
                 (int) Math.min(Integer.MAX_VALUE, Math.max(0L, result.latencyMs())),
                 toJsonQuietly(result.probs()),
-                toJsonQuietly(req),
+                toJsonQuietly(sanitizeRequestForLog(req)),
                 result.reason() != null ? result.reason() : "",
                 Instant.now()
             ));
@@ -530,4 +530,18 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
             return count.incrementAndGet();
         }
     }
+
+    private static MissingToolJudgeClient.JudgeRequest sanitizeRequestForLog(
+            MissingToolJudgeClient.JudgeRequest req) {
+        if (req == null) {
+            return null;
+        }
+        return new MissingToolJudgeClient.JudgeRequest(
+            io.agentmanager.framework.service.StateDataParser.maskSensitiveTextBounded(req.userGoal(), 2000),
+            req.availableTools(),
+            req.executedToolsThisTurn(),
+            io.agentmanager.framework.service.StateDataParser.maskSensitiveTextBounded(req.assistantReply(), 2000)
+        );
+    }
+
 }

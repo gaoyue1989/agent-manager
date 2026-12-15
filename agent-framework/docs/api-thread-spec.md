@@ -28,7 +28,6 @@
 | GET | `/threads/{sessionId}/status` | 查询 turn 状态 | `application/json` |
 | GET | `/threads/{sessionId}` | 会话详情（元信息+消息历史） | `application/json` |
 | GET | `/threads/{sessionId}/history` | 历史消息 | `application/json` |
-| GET | `/threads/{sessionId}/llm-calls` | LLM 调用记录 | `application/json` |
 | GET | `/threads` | 会话列表 | `application/json` |
 | DELETE | `/threads/{sessionId}` | 删除会话（级联清理所有关联数据） | `application/json` |
 | PATCH | `/threads/{sessionId}` | 更新会话（重命名 + 会话模型切换，见 §3.8） | `application/json` |
@@ -50,7 +49,7 @@ X-User-Id: user-123
 
 ### 2.1.1 会话归属校验（2026-10-18 起，issue #158）
 
-所有按 `sessionId` 操作的端点（history / 详情 / 删除 / PATCH / llm-calls / subscribe /
+所有按 `sessionId` 操作的端点（history / 详情 / 删除 / PATCH / subscribe /
 status / confirm / confirm-stream / chat 续聊）先查 `session_user` 归属：
 
 - 请求者身份解析与 §2.1 同口径（`X-User-Id` 头 > body `userId` > `debug-user`）；

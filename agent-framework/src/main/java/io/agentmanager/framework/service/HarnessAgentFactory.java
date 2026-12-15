@@ -195,7 +195,7 @@ public class HarnessAgentFactory {
             var model = buildChatModel(llm, harness);
 
             // P0: 包装主 model，400 错误时打印请求体 JSON 诊断（排查 Higress 网关注入问题）
-            var loggingModel = new io.agentmanager.framework.service.RequestBodyLoggingModelWrapper(model);
+            var loggingModel = new io.agentmanager.framework.service.RequestBodyLoggingModelWrapper(model, modelCatalog != null ? () -> modelCatalog.resolveDefault().orElse(model) : null);
 
             // 备用模型：统一由 SessionModelMiddleware 在每次模型调用时动态解析并包裹
             // （ModelCatalog.resolveFallback：DB 配置 > LLM_FALLBACK_MODEL_ID），

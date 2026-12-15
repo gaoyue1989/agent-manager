@@ -67,7 +67,7 @@ public class SessionUserStore {
                 INSERT INTO __TBL_session_user__ (session_id, user_id, protocol, created_at, updated_at)
                 VALUES (?, ?, ?, NOW(3), NOW(3))
                 ON DUPLICATE KEY UPDATE
-                  protocol = IF(user_id = ?, VALUES(protocol), protocol),
+                  protocol = IF(user_id = ? OR protocol IS NULL OR protocol = '', VALUES(protocol), protocol),
                   user_id = VALUES(user_id),
                   updated_at = NOW(3)
                 """.replace("__TBL_session_user__", tableNames.sessionUser()))) {
@@ -177,7 +177,7 @@ public class SessionUserStore {
                         return null;
                     }
                     var p = rs.getString("protocol");
-                    return (p == null || p.isBlank()) ? PROTOCOL_NATIVE : p;
+                    return (p == null || p.isBlank()) ? null : p;
                 }
             }
         }

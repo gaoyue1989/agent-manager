@@ -859,8 +859,10 @@ public class ChatStreamController {
                         .sessionId(gwSessionId)
                         .userId(finalSessionId)
                         .build();
+                    var activeModel = io.agentmanager.framework.service.SessionModelMiddleware
+                        .resolveEffectiveModel(sessionUserStore, modelCatalog, structuredCtx);
                     eventFlux = StructuredEventBridge.adapt(
-                        StructuredEventBridge.streamStructured(agent, messages, outputSchema, structuredCtx),
+                        StructuredEventBridge.streamStructured(agent, messages, outputSchema, structuredCtx, activeModel),
                         finalSessionId, replyId);
                 } else {
                     eventFlux = currentChatChannel.dispatchStream(inbound);
@@ -871,7 +873,7 @@ public class ChatStreamController {
                             finalUserId, sink, turnEnded, turnStartedAt, sandboxRebuildNotified,
                             turnBucketKeys, emittedFileIds, toolSummary, forwardedPrefix, body.skills(),
                             effectiveSystemPrompt, usage, directReturnSignal, directReturnJoiner, stageProgress,
-                            outputSchema != null),
+                            outputSchema != null ? outputSchema.toString() : null),
                         e -> {
                             log.warn("session chat stream error (sid={}): {}", finalSessionId, e.getMessage());
                             cancelHeartbeat(heartbeat);
@@ -996,7 +998,8 @@ public class ChatStreamController {
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
                                     io.agentmanager.framework.service.DirectReturnDeltaJoiner directReturnJoiner,
                                     io.agentmanager.framework.service.StageProgressTracker stageProgress,
-                                    boolean structuredOutputRequested) {
+                                    String outputSchemaJson) {
+        boolean structuredOutputRequested = outputSchemaJson != null && !outputSchemaJson.isBlank();
         // 为何丢租约必须立刻停写、终态帧为何不落库：见 TurnFinalizer#stopIfLeaseLost
         if (TurnFinalizer.stopIfLeaseLost(eventBus, lease, sessionId, sink, "[chat]")) {
             if (turnStopWatcher != null) {
@@ -1107,7 +1110,9 @@ public class ChatStreamController {
             log.info("[chat] HITL permission_ask: sessionId={}, tools={}", sessionId,
                 ((RequireUserConfirmEvent) event).getToolCalls().stream()
                     .map(tc -> tc.getName()).toList());
-            if (turnSystemPrompt != null && !turnSystemPrompt.isBlank()) {
+            if (outputSchemaJson != null && !outputSchemaJson.isBlank()) {
+                runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt, outputSchemaJson);
+            } else if (turnSystemPrompt != null && !turnSystemPrompt.isBlank()) {
                 runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt);
             } else {
                 runtimeService.storeConfirmContext(sessionId, event, turnSkills);
