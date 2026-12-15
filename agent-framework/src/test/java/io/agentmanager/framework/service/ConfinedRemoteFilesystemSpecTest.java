@@ -1,0 +1,179 @@
+package io.agentmanager.framework.service;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.harness.agent.IsolationScope;
+import io.agentscope.harness.agent.filesystem.AbstractFilesystem;
+import io.agentscope.harness.agent.filesystem.CompositeFilesystem;
+import io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore;
+import io.agentscope.harness.agent.tool.FilesystemTool;
+import io.agentscope.harness.agent.workspace.WorkspacePathNormalizer;
+
+class ConfinedRemoteFilesystemSpecTest {
+
+    @TempDir
+    Path tempDir;
+
+    private Path workspace;
+    private Path externalSecret;
+    private AbstractFilesystem fs;
+    private FilesystemTool tool;
+    private RuntimeContext userACtx;
+    private RuntimeContext userBCtx;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        workspace = tempDir.resolve("workspace");
+        Files.createDirectories(workspace.resolve("user-a/uploads"));
+        Files.createDirectories(workspace.resolve("user-b/uploads"));
+        Files.writeString(workspace.resolve("user-a/uploads/own.txt"), "hello-from-user-a");
+        Files.writeString(workspace.resolve("user-b/uploads/secret.txt"), "top-secret-user-b");
+
+        externalSecret = tempDir.resolve("external-data/uploaded/secret.txt");
+        Files.createDirectories(externalSecret.getParent());
+        Files.writeString(externalSecret, "global-storage-secret");
+
+        var spec = new ConfinedRemoteFilesystemSpec(new InMemoryStore())
+                .isolationScope(IsolationScope.USER);
+        fs = spec.toFilesystem(workspace, "test-agent", IsolationScope.USER.toNamespaceFactory());
+        var normalizer = WorkspacePathNormalizer.of(workspace.toAbsolutePath().toString());
+        tool = new FilesystemTool(fs, normalizer);
+
+        userACtx = RuntimeContext.builder().userId("user-a").sessionId("sess-a").build();
+        userBCtx = RuntimeContext.builder().userId("user-b").sessionId("sess-b").build();
+    }
+
+    @Test
+    void returnsCompositeFilesystemForRemoteModeCompatibility() {
+        assertInstanceOf(CompositeFilesystem.class, fs);
+    }
+
+    @Test
+    void blocksRelativeTraversalToSiblingUserAcrossAllTools() {
+        String readRes = tool.readFile(userACtx, "../user-b/uploads/secret.txt", null, null);
+        assertTrue(readRes.startsWith("Error:"), readRes);
+        assertFalse(readRes.contains("top-secret-user-b"));
+
+        String deepRead = tool.readFile(userACtx, "uploads/../../user-b/uploads/secret.txt", null, null);
+        assertTrue(deepRead.startsWith("Error:"), deepRead);
+
+        String lsRes = tool.listFiles(userACtx, "..");
+        assertTrue(lsRes.startsWith("Error:"), lsRes);
+        assertFalse(lsRes.contains("user-b"));
+
+        String globRes = tool.globFiles(userACtx, "**/*", "..", null);
+        assertTrue(globRes.startsWith("Error:"), globRes);
+        assertFalse(globRes.contains("secret.txt"));
+
+        String grepRes = tool.grepFiles(userACtx, "top-secret", "..", null, null);
+        assertTrue(grepRes.startsWith("Error:"), grepRes);
+        assertFalse(grepRes.contains("top-secret-user-b"));
+
+        String writeRes = tool.writeFile(userACtx, "../user-b/uploads/pwned.txt", "tampered");
+        assertTrue(writeRes.startsWith("Error:"), writeRes);
+        assertFalse(Files.exists(workspace.resolve("user-b/uploads/pwned.txt")));
+
+        String editRes = tool.editFile(userACtx, "../user-b/uploads/secret.txt", "top-secret", "pwned", false);
+        assertTrue(editRes.startsWith("Error:"), editRes);
+    }
+
+    @Test
+    void blocksArbitraryAbsolutePathsIncludingExternalStorageAndSiblingWorkspace() {
+        String externalRead = tool.readFile(userACtx, externalSecret.toAbsolutePath().toString(), null, null);
+        assertTrue(externalRead.startsWith("Error:"), externalRead);
+        assertFalse(externalRead.contains("global-storage-secret"));
+
+        String externalLs = tool.listFiles(userACtx, externalSecret.getParent().toAbsolutePath().toString());
+        assertTrue(externalLs.startsWith("Error:"), externalLs);
+
+        String etcRead = tool.readFile(userACtx, "/etc/hostname", null, null);
+        assertTrue(etcRead.startsWith("Error:"), etcRead);
+
+        String doubleSlashSibling =
+                "/" + workspace.toAbsolutePath() + "/user-b/uploads/secret.txt";
+        String siblingAbsRead = tool.readFile(userACtx, doubleSlashSibling, null, null);
+        assertTrue(siblingAbsRead.startsWith("Error:"), siblingAbsRead);
+        assertFalse(siblingAbsRead.contains("top-secret-user-b"));
+
+        String externalWrite = tool.writeFile(
+                userACtx, tempDir.resolve("escaped.txt").toAbsolutePath().toString(), "x");
+        assertTrue(externalWrite.startsWith("Error:"), externalWrite);
+        assertFalse(Files.exists(tempDir.resolve("escaped.txt")));
+    }
+
+    @Test
+    void anchorsRootListingGlobAndGrepToCallerNamespace() {
+        String lsDot = tool.listFiles(userACtx, ".");
+        assertTrue(lsDot.contains("uploads/"), lsDot);
+        assertFalse(lsDot.contains("user-b"), lsDot);
+        assertFalse(lsDot.contains("etc/"), lsDot);
+
+        String lsSlash = tool.listFiles(userACtx, "/");
+        assertTrue(lsSlash.contains("uploads/"), lsSlash);
+        assertFalse(lsSlash.contains("user-b"), lsSlash);
+        assertFalse(lsSlash.contains("etc/"), lsSlash);
+
+        String grepDot = tool.grepFiles(userACtx, "top-secret", ".", null, null);
+        assertFalse(grepDot.contains("top-secret-user-b"), grepDot);
+
+        String grepSlash = tool.grepFiles(userACtx, "top-secret", "/", null, null);
+        assertFalse(grepSlash.contains("top-secret-user-b"), grepSlash);
+
+        String grepNull = tool.grepFiles(userACtx, "top-secret", null, null, null);
+        assertFalse(grepNull.contains("top-secret-user-b"), grepNull);
+
+        String grepOwn = tool.grepFiles(userACtx, "hello-from-user-a", ".", null, null);
+        assertTrue(grepOwn.contains("hello-from-user-a"), grepOwn);
+
+        String globRoot = tool.globFiles(userACtx, "**/*", ".", null);
+        assertTrue(globRoot.contains("own.txt"), globRoot);
+        assertFalse(globRoot.contains("secret.txt"), globRoot);
+    }
+
+    @Test
+    void blocksSymlinkEscapeToSiblingUserOrExternalFile() throws Exception {
+        Path linkToSibling = workspace.resolve("user-a/uploads/link-sibling.txt");
+        Files.createSymbolicLink(linkToSibling, workspace.resolve("user-b/uploads/secret.txt"));
+
+        String readSiblingLink = tool.readFile(userACtx, "uploads/link-sibling.txt", null, null);
+        assertTrue(readSiblingLink.startsWith("Error:"), readSiblingLink);
+        assertFalse(readSiblingLink.contains("top-secret-user-b"));
+
+        Path linkToExternal = workspace.resolve("user-a/uploads/link-ext.txt");
+        Files.createSymbolicLink(linkToExternal, externalSecret);
+
+        String readExternalLink = tool.readFile(userACtx, "uploads/link-ext.txt", null, null);
+        assertTrue(readExternalLink.startsWith("Error:"), readExternalLink);
+        assertFalse(readExternalLink.contains("global-storage-secret"));
+    }
+
+    @Test
+    void allowsLegitimateOwnWorkspaceAndRemoteKvOperations() {
+        assertEquals("hello-from-user-a", tool.readFile(userACtx, "uploads/own.txt", null, null));
+        assertEquals("hello-from-user-a", tool.readFile(userACtx, "./uploads/own.txt", null, null));
+        assertEquals("hello-from-user-a", tool.readFile(userACtx, "uploads/../uploads/own.txt", null, null));
+
+        String written = tool.writeFile(userACtx, "outputs/report.md", "draft-v1");
+        assertFalse(written.startsWith("Error:"), written);
+        assertEquals("draft-v1", tool.readFile(userACtx, "outputs/report.md", null, null));
+
+        String edited = tool.editFile(userACtx, "outputs/report.md", "draft-v1", "final-v2", false);
+        assertFalse(edited.startsWith("Error:"), edited);
+        assertEquals("final-v2", tool.readFile(userACtx, "outputs/report.md", null, null));
+
+        assertFalse(tool.writeFile(userACtx, "memory/a.md", "mem-a").startsWith("Error:"));
+        assertEquals("mem-a", tool.readFile(userACtx, "memory/a.md", null, null));
+        assertTrue(tool.readFile(userBCtx, "memory/a.md", null, null).startsWith("Error:"));
+    }
+}
