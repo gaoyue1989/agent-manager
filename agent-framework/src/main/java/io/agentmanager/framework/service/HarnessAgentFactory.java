@@ -23,7 +23,6 @@ import io.agentscope.harness.agent.HarnessAgent;
 import io.agentscope.harness.agent.IsolationScope;
 import io.agentscope.harness.agent.memory.compaction.CompactionConfig;
 import io.agentscope.harness.agent.memory.compaction.ToolResultEvictionConfig;
-import io.agentscope.harness.agent.filesystem.spec.RemoteFilesystemSpec;
 import io.agentscope.harness.agent.memory.MemoryConfig;
 import io.agentscope.harness.agent.subagent.RemoteAskPolicy;
 import io.agentscope.harness.agent.subagent.SubagentDeclaration;
@@ -472,7 +471,7 @@ public class HarnessAgentFactory {
                     builder.middleware(sandboxSpec.getUserKeyMiddleware());
                 }
             } else {
-                builder.filesystem(new RemoteFilesystemSpec()
+                builder.filesystem(new ConfinedRemoteFilesystemSpec()
                     .isolationScope(IsolationScope.USER));
             }
 
