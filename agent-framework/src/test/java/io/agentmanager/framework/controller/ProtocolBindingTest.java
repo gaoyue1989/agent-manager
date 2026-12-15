@@ -65,7 +65,7 @@ class ProtocolBindingTest {
         var sqlCap = ArgumentCaptor.forClass(String.class);
         verify(conn).prepareStatement(sqlCap.capture());
         var sql = sqlCap.getValue();
-        assertTrue(sql.contains("protocol = IF(user_id = ? OR protocol IS NULL OR protocol = '', VALUES(protocol), protocol)"));
+        assertTrue(sql.contains("protocol = IF(user_id = ?, VALUES(protocol), protocol)"));
         verify(ps).setString(1, "s-agui");
         verify(ps).setString(2, "alice");
         verify(ps).setString(3, SessionUserStore.PROTOCOL_AGUI);

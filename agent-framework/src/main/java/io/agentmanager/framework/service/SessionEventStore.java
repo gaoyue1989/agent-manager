@@ -556,7 +556,7 @@ public class SessionEventStore {
     }
 
     private static EnvelopedEvent toEnveloped(RedisEventLog.Event e) {
-        return new EnvelopedEvent(e.seq(), e.type(), e.payload(), e.replyId(), e.aguiPayload());
+        return new EnvelopedEvent(e.seq(), e.type(), e.payload(), e.replyId());
     }
 
     /**
@@ -664,9 +664,5 @@ public class SessionEventStore {
      * @param aguiPayload AG-UI 帧数组 JSON（仅 AG-UI 轮；native 轮为 null，读侧降级见
      *                    agui-native-parity-design §6.3）
      */
-    public record EnvelopedEvent(int seq, String type, String payload, String replyId, String aguiPayload) {
-        public EnvelopedEvent(int seq, String type, String payload, String replyId) {
-            this(seq, type, payload, replyId, null);
-        }
-    }
+    public record EnvelopedEvent(int seq, String type, String payload, String replyId) {}
 }

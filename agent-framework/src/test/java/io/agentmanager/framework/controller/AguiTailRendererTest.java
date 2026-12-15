@@ -115,17 +115,4 @@ class AguiTailRendererTest {
                         Map.of("type", "text", "text", "二问"))));
         assertEquals("第二问", AguiRunController.extractLatestUserText(msgs));
     }
-
-    @Test
-    void prefersLegacyPaFieldOverNativePayloadDuringRollingUpgrade() {
-        var renderer = new AguiTailRenderer("t-1", "r-1");
-        var env = new io.agentmanager.framework.service.SessionEventStore.EnvelopedEvent(
-            7, "TEXT_BLOCK_DELTA",
-            "{\"type\":\"TEXT_BLOCK_DELTA\",\"delta\":\"hi\"}",
-            "r-1",
-            "[{\"type\":\"TEXT_MESSAGE_CONTENT\",\"delta\":\"hi\"}]");
-        var frames = renderer.render(env, "t-1");
-        assertEquals(1, frames.size());
-        assertTrue(frames.get(0).data().contains("TEXT_MESSAGE_CONTENT"));
-    }
 }

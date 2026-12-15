@@ -57,13 +57,11 @@ public final class AguiTailRenderer implements TailFrameRenderer {
     /** 原渲染入口（接口增传 sessionId 前的签名；AG-UI 语义不消费会话归属） */
     private List<ServerSentEvent<String>> renderEnveloped(SessionEventStore.EnvelopedEvent e) {
         var frames = new ArrayList<ServerSentEvent<String>>();
-        String raw = (e.aguiPayload() != null && !e.aguiPayload().isEmpty())
-            ? e.aguiPayload() : e.payload();
-        if (raw == null || raw.isEmpty()) {
+        if (e.payload() == null || e.payload().isEmpty()) {
             return frames;
         }
         String id = String.valueOf(e.seq());
-        for (String json : splitJsonArray(raw)) {
+        for (String json : splitJsonArray(e.payload())) {
             frames.add(ServerSentEvent.<String>builder().data(json).id(id).build());
         }
         return frames;
