@@ -346,7 +346,11 @@ public class HarnessAgentFactory {
                 effectiveDeniedTools.add("web_search");
             }
             if (!effectiveDeniedTools.isEmpty()) {
-                builder.middleware(new DeniedToolsMiddleware(effectiveDeniedTools));
+                var deniedToolsMiddleware = new DeniedToolsMiddleware(effectiveDeniedTools);
+                builder.middleware(deniedToolsMiddleware);
+                if (deniedToolsMiddleware.requiresPromptSanitization()) {
+                    builder.middleware(deniedToolsMiddleware.promptSanitizer());
+                }
             }
             builder
                 .middleware(adaptiveCompaction)
