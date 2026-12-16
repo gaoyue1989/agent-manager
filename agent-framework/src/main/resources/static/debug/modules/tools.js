@@ -67,11 +67,13 @@ function renderBadges(t) {
 }
 
 function renderToolCard(t) {
+  const showFullName = t.fullName && t.fullName !== t.name;
   return '<div class="tool-item-card">' +
     '<div class="tool-item-head">' +
       '<span class="tool-item-name" title="' + ctx.utils.esc(t.fullName || t.name) + '">' + ctx.utils.esc(t.name) + '</span>' +
       renderBadges(t) +
     '</div>' +
+    (showFullName ? '<div class="tool-item-fullname" title="完整工具名（可用于 deniedTools）">' + ctx.utils.esc(t.fullName) + '</div>' : '') +
     (t.description ? '<div class="tool-item-desc">' + ctx.utils.esc(t.description) + '</div>' : '') +
   '</div>';
 }

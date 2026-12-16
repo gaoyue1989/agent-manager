@@ -721,6 +721,7 @@ select.input { cursor: pointer; }
 .tool-item-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
 .tool-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .tool-item-name { font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--text-h); }
+.tool-item-fullname { font-family: var(--mono); font-size: 11px; color: var(--text-dim); user-select: all; word-break: break-all; }
 .tool-item-desc { font-size: 12px; color: var(--text-dim); line-height: 1.45; }
 
 .reload-result-banner {

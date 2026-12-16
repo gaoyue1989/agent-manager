@@ -334,6 +334,20 @@ public class HarnessAgentFactory {
                 compactionModel, sessionUserStore, modelCatalog, softCapTokens,
                 effectiveFlushBeforeCompact, harness.compactionOffloadBeforeCompact(),
                 effectiveSummaryPrompt);
+            var effectiveDeniedTools = new java.util.LinkedHashSet<String>();
+            if (oafConfig.deniedTools() != null) {
+                for (var tool : oafConfig.deniedTools()) {
+                    if (tool != null && !tool.isBlank()) {
+                        effectiveDeniedTools.add(tool.trim());
+                    }
+                }
+            }
+            if (!harness.webSearchEnabled()) {
+                effectiveDeniedTools.add("web_search");
+            }
+            if (!effectiveDeniedTools.isEmpty()) {
+                builder.middleware(new DeniedToolsMiddleware(effectiveDeniedTools));
+            }
             builder
                 .middleware(adaptiveCompaction)
                 .middleware(new StageProgressMiddleware(stageProgressConfig == null || stageProgressConfig.enabled()))
@@ -444,13 +458,22 @@ public class HarnessAgentFactory {
             // HarnessSkillMiddleware 每轮推理重扫目录（mtime+size 短路），PVC 上
             // /config/skills 原位变化无需重启即可在下轮生效（动态加载）。
             // writeable=false 只读分发：skill_manage/skill 目录写回被仓库层拒绝（PVC 只读）。
-            var oafSkillsDir = Path.of(props.configDir()).resolve("skills");
-            if (java.nio.file.Files.isDirectory(oafSkillsDir)) {
-                builder.skillRepository(new io.agentscope.core.skill.repository.FileSystemSkillRepository(
-                    oafSkillsDir, false, "oaf-package"));
-                log.info("OAF skill repository registered (dynamic L2): {}", oafSkillsDir);
+            boolean loadSkillDenied = effectiveDeniedTools.contains(
+                io.agentscope.harness.agent.skill.runtime.SkillLoadTool.TOOL_NAME);
+            if (loadSkillDenied) {
+                builder.disableDefaultWorkspaceSkills();
+                builder.skillFilter(io.agentscope.core.skill.SkillFilter.none());
+                log.info("Skill loading disabled because '{}' is in deniedTools",
+                    io.agentscope.harness.agent.skill.runtime.SkillLoadTool.TOOL_NAME);
             } else {
-                log.info("OAF skills dir not found, dynamic skill repository skipped: {}", oafSkillsDir);
+                var oafSkillsDir = Path.of(props.configDir()).resolve("skills");
+                if (java.nio.file.Files.isDirectory(oafSkillsDir)) {
+                    builder.skillRepository(new io.agentscope.core.skill.repository.FileSystemSkillRepository(
+                        oafSkillsDir, false, "oaf-package"));
+                    log.info("OAF skill repository registered (dynamic L2): {}", oafSkillsDir);
+                } else {
+                    log.info("OAF skills dir not found, dynamic skill repository skipped: {}", oafSkillsDir);
+                }
             }
 
             // 沙箱模式：OpenSandboxFilesystemSpec（SANDBOX_ENABLED=true 时注入）
@@ -528,21 +551,10 @@ public class HarnessAgentFactory {
                     .build());
             }
 
-            if (harness.skillManageEnabled()) {
+            if (harness.skillManageEnabled() && !loadSkillDenied) {
                 builder.enableSkillManageTool(true);
             }
 
-            var effectiveDeniedTools = new java.util.LinkedHashSet<String>();
-            if (oafConfig.deniedTools() != null) {
-                for (var tool : oafConfig.deniedTools()) {
-                    if (tool != null && !tool.isBlank()) {
-                        effectiveDeniedTools.add(tool.trim());
-                    }
-                }
-            }
-            if (!harness.webSearchEnabled()) {
-                effectiveDeniedTools.add("web_search");
-            }
             if (!effectiveDeniedTools.isEmpty()) {
                 var toolsConfig = new io.agentscope.harness.agent.tools.ToolsConfig();
                 toolsConfig.setDeny(List.copyOf(effectiveDeniedTools));
