@@ -147,10 +147,11 @@ class MissingToolCallGuardMiddlewareTest {
     }
 
     @Test
-    void skipsWhenToolCallLoopGuardIsHardStopped() {
+    void skipsWhenToolCallLoopGuardDisablesAllTools() {
         MissingToolJudgeClient judgeClient = mock(MissingToolJudgeClient.class);
         RuntimeContext ctx = RuntimeContext.builder().sessionId("sid-hardstop").build();
         ToolCallLoopGuardMiddleware.TurnToolLoopState loopState = new ToolCallLoopGuardMiddleware.TurnToolLoopState();
+        loopState.recordHardStop("web_search");
         loopState.recordHardStop("web_search");
         ctx.put(ToolCallLoopGuardMiddleware.TurnToolLoopState.class, loopState);
 
@@ -163,5 +164,32 @@ class MissingToolCallGuardMiddlewareTest {
         assertNotNull(events);
         assertEquals(1, events.size());
         org.mockito.Mockito.verifyNoInteractions(judgeClient);
+    }
+
+    @Test
+    void doesNotSkipWhenOnlySingleToolIsHardStopped() {
+        MissingToolJudgeClient judgeClient = mock(MissingToolJudgeClient.class);
+        when(judgeClient.evaluate(any())).thenReturn(Mono.just(
+            new MissingToolJudgeClient.JudgeResult(
+                "MISSING_TOOL_CALL", 0.95, "query_logs", "pseudo_tool_tag", 40L, "Kev-4b", false,
+                Map.of("missing_tool_call", 0.95))
+        ));
+        RuntimeContext ctx = RuntimeContext.builder().sessionId("sid-single-hardstop").build();
+        ToolCallLoopGuardMiddleware.TurnToolLoopState loopState = new ToolCallLoopGuardMiddleware.TurnToolLoopState();
+        loopState.recordHardStop("web_search");
+        ctx.put(ToolCallLoopGuardMiddleware.TurnToolLoopState.class, loopState);
+
+        MissingToolCallGuardMiddleware mw = new MissingToolCallGuardMiddleware(
+            config("enforce"), judgeClient, new SimpleMeterRegistry());
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger(0);
+        mw.onReasoning(null, ctx, sampleInput(), in -> {
+            if (calls.incrementAndGet() == 1) {
+                return Flux.just(new TextBlockDeltaEvent("r1", "b1", "<tool_call><function=glob></tool_call>"));
+            }
+            return Flux.just(new TextBlockDeltaEvent("r2", "b2", "已改用其他方式回答。"));
+        }).collectList().block();
+
+        assertTrue(calls.get() >= 2);
+        org.mockito.Mockito.verify(judgeClient, org.mockito.Mockito.atLeastOnce()).evaluate(any());
     }
 }

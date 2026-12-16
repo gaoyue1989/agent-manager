@@ -101,7 +101,7 @@ public class MissingToolCallGuardMiddleware implements MiddlewareBase {
             || input.tools() == null
             || input.tools().isEmpty()
             || (ctx != null && ctx.get(PresetAnswerMiddleware.PresetAnswer.class) != null)
-            || ToolCallLoopGuardMiddleware.isHardStopped(ctx)) {
+            || ToolCallLoopGuardMiddleware.isAllToolsDisabled(ctx)) {
             return next.apply(input);
         }
 

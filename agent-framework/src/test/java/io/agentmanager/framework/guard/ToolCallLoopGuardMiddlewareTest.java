@@ -24,6 +24,8 @@ import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.middleware.ActingInput;
 import io.agentscope.core.middleware.ReasoningInput;
+import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.model.ToolChoice;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.state.AgentState;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -239,7 +241,10 @@ class ToolCallLoopGuardMiddlewareTest {
         }).collectList().block();
 
         assertNotNull(capturedLayer2.get());
-        assertTrue(capturedLayer2.get().tools().isEmpty());
+        assertEquals(2, capturedLayer2.get().tools().size());
+        assertNotNull(capturedLayer2.get().options());
+        assertTrue(capturedLayer2.get().options().getToolChoice() instanceof ToolChoice.None);
+        assertTrue(ToolCallLoopGuardMiddleware.isAllToolsDisabled(ctx));
     }
 
     @Test
@@ -278,7 +283,9 @@ class ToolCallLoopGuardMiddlewareTest {
         }).collectList().block();
 
         assertNotNull(captured.get());
-        assertTrue(captured.get().tools().isEmpty());
+        assertEquals(3, captured.get().tools().size());
+        assertNotNull(captured.get().options());
+        assertTrue(captured.get().options().getToolChoice() instanceof ToolChoice.None);
     }
 
     @Test
@@ -310,5 +317,86 @@ class ToolCallLoopGuardMiddlewareTest {
 
         assertNotNull(captured.get());
         assertEquals(1, captured.get().tools().size());
+    }
+
+    @Test
+    void usesToolChoiceNoneWhenLayer1WouldEmptyTools() {
+        GuardConfig.LoopGuardConfig cfg = new GuardConfig.LoopGuardConfig(
+            true, "enforce", 2048, 24, 128, 16, 128, 3, 5, 1, 2, 4, 2, 0, "");
+        ToolCallLoopGuardMiddleware mw = new ToolCallLoopGuardMiddleware(cfg, new SimpleMeterRegistry());
+        Agent agent = mock(Agent.class);
+        when(agent.getName()).thenReturn("test-agent");
+
+        AgentState state = AgentState.builder().sessionId("s-single").build();
+        RuntimeContext ctx = RuntimeContext.builder().sessionId("s-single").agentState(state).build();
+
+        ToolUseBlock call = ToolUseBlock.builder().id("c1").name("only_tool").input(Map.of("q", "1")).build();
+        for (int i = 0; i < 2; i++) {
+            mw.onActing(agent, ctx, new ActingInput(List.of(call)),
+                in -> Flux.just(new ToolResultEndEvent("r", "c1", "only_tool", ToolResultState.ERROR)))
+                .collectList().block();
+        }
+
+        ToolSchema onlySchema = ToolSchema.builder().name("only_tool").description("only").build();
+        GenerateOptions baseOpts = GenerateOptions.builder().temperature(0.3).build();
+        AtomicReference<ReasoningInput> captured = new AtomicReference<>();
+        mw.onReasoning(agent, ctx, new ReasoningInput(List.of(), List.of(onlySchema), baseOpts), in -> {
+            captured.set(in);
+            return Flux.empty();
+        }).collectList().block();
+
+        assertNotNull(captured.get());
+        assertEquals(1, captured.get().tools().size());
+        assertNotNull(captured.get().options());
+        assertTrue(captured.get().options().getToolChoice() instanceof ToolChoice.None);
+        assertEquals(0.3, captured.get().options().getTemperature());
+    }
+
+    @Test
+    void parallelBatchDoesNotSelfEscalateToStripAllToolsInSingleActing() {
+        ToolCallLoopGuardMiddleware mw = new ToolCallLoopGuardMiddleware(
+            GuardConfig.LoopGuardConfig.defaults(), new SimpleMeterRegistry());
+        Agent agent = mock(Agent.class);
+        when(agent.getName()).thenReturn("test-agent");
+
+        AgentState state = AgentState.builder().sessionId("s-batch").build();
+        RuntimeContext ctx = RuntimeContext.builder().sessionId("s-batch").agentState(state).build();
+
+        List<ToolUseBlock> batch = List.of(
+            ToolUseBlock.builder().id("b1").name("search_api").input(Map.of("q", "x")).build(),
+            ToolUseBlock.builder().id("b2").name("search_api").input(Map.of("q", "x")).build(),
+            ToolUseBlock.builder().id("b3").name("search_api").input(Map.of("q", "x")).build(),
+            ToolUseBlock.builder().id("b4").name("search_api").input(Map.of("q", "x")).build(),
+            ToolUseBlock.builder().id("b5").name("search_api").input(Map.of("q", "x")).build(),
+            ToolUseBlock.builder().id("b6").name("search_api").input(Map.of("q", "x")).build()
+        );
+
+        mw.onActing(agent, ctx, new ActingInput(batch), in -> Flux.empty()).collectList().block();
+
+        assertFalse(ToolCallLoopGuardMiddleware.isHardStopped(ctx));
+        assertFalse(ToolCallLoopGuardMiddleware.isAllToolsDisabled(ctx));
+    }
+
+    @Test
+    void interventionCountIsIsolatedPerTool() {
+        ToolCallLoopGuardMiddleware mw = new ToolCallLoopGuardMiddleware(
+            GuardConfig.LoopGuardConfig.defaults(), new SimpleMeterRegistry());
+        Agent agent = mock(Agent.class);
+        when(agent.getName()).thenReturn("test-agent");
+
+        AgentState state = AgentState.builder().sessionId("s-iso").build();
+        RuntimeContext ctx = RuntimeContext.builder().sessionId("s-iso").agentState(state).build();
+
+        ToolUseBlock callA = ToolUseBlock.builder().id("a").name("tool_a").input(Map.of("q", "1")).build();
+        for (int i = 0; i < 4; i++) {
+            mw.onActing(agent, ctx, new ActingInput(List.of(callA)), in -> Flux.empty()).collectList().block();
+        }
+        assertFalse(ToolCallLoopGuardMiddleware.isHardStopped(ctx));
+
+        ToolUseBlock callB = ToolUseBlock.builder().id("b").name("tool_b").input(Map.of("q", "1")).build();
+        for (int i = 0; i < 3; i++) {
+            mw.onActing(agent, ctx, new ActingInput(List.of(callB)), in -> Flux.empty()).collectList().block();
+        }
+        assertFalse(ToolCallLoopGuardMiddleware.isHardStopped(ctx));
     }
 }
