@@ -791,4 +791,92 @@ class HarnessAgentFactoryMiddlewareAssemblyTest {
                 mock(ModelCatalog.class), null);
         assertFalse(explicitDenyAgent.getToolkit().getToolNames().contains("web_search"));
     }
+
+    @Test
+    void buildShouldRegisterDeniedToolsMiddlewareAndSuppressSkillsWhenLoadSkillDenied() throws Exception {
+        var oaf = mock(OafConfig.class);
+        when(oaf.name()).thenReturn("test-agent");
+        when(oaf.systemPrompt()).thenReturn("prompt");
+        when(oaf.runtimeConfig()).thenReturn(new OafConfig.RuntimeConfig(
+            0.7, 4096, false, "default", java.util.Map.of()));
+        when(oaf.deniedTools()).thenReturn(List.of("load_skill_through_path"));
+
+        var store = mock(DistributedStore.class);
+        when(store.baseStore())
+            .thenReturn(new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
+        when(store.agentStateStore())
+            .thenReturn(mock(io.agentscope.core.state.AgentStateStore.class));
+
+        var configDir = java.nio.file.Files.createTempDirectory("denied-skill-config");
+        var skillsDir = configDir.resolve("skills").resolve("demo");
+        java.nio.file.Files.createDirectories(skillsDir);
+        java.nio.file.Files.writeString(skillsDir.resolve("SKILL.md"), "---\nname: demo\ndescription: d\n---\nbody");
+
+        var ws = mock(WorkspaceInitializer.class);
+        when(ws.initialize(any(java.nio.file.Path.class), any(OafConfig.class)))
+            .thenReturn(java.nio.file.Files.createTempDirectory("denied-skill-ws"));
+        var mcp = mock(McpToolRegistrar.class);
+        when(mcp.collectPermissionRules(oaf))
+            .thenReturn(new PermissionRuleResult(
+                io.agentscope.core.permission.PermissionMode.DEFAULT,
+                java.util.Map.of(), java.util.Set.of()));
+
+        var props = new AgentManagerProperties(
+            new AgentManagerProperties.LLMConfig(
+                "k", "m", "http://localhost", "openai", 0.7, 4096, 120, true, 0, "", null),
+            new AgentManagerProperties.ServerConfig("0.0.0.0", 8100),
+            new AgentManagerProperties.CheckpointConfig(
+                "jdbc:mysql://127.0.0.1:3307/agent_manager_test", "u", "p", "agent_manager_test"),
+            configDir.toString(),
+            "", new AgentManagerProperties.CleanupConfig(30, 60, 20, 30, 7),
+            new AgentManagerProperties.FileConfig(true, 20, 20,
+                "image/*,text/plain,text/markdown,text/csv,application/pdf",
+                5, 15, 50, true, 7, "local", "/data/files", "", "", "", "agent-files", ""),
+            new AgentManagerProperties.SseConfig(20, 5, 256, 300),
+            AgentManagerProperties.HarnessConfig.defaults(),
+            AgentManagerProperties.AgentProtocolSettings.defaults());
+
+        var factory = new HarnessAgentFactory(props, ws, mcp, List.of(), mock(RemoteConfirmBridge.class),
+            null, null, mock(SessionToolScopeService.class));
+        var agent = factory.build(oaf, store, null, null, mock(ModelCatalog.class), null);
+
+        var middlewares = middlewaresOf(agent);
+        int deniedIdx = -1;
+        int obsIdx = -1;
+        for (int i = 0; i < middlewares.size(); i++) {
+            if (middlewares.get(i) instanceof DeniedToolsMiddleware) deniedIdx = i;
+            if (middlewares.get(i) instanceof ToolCallObservabilityMiddleware) obsIdx = i;
+        }
+        assertTrue(deniedIdx >= 0);
+        assertTrue(obsIdx >= 0 && deniedIdx < obsIdx);
+        assertTrue(middlewares.stream()
+            .noneMatch(io.agentscope.harness.agent.middleware.HarnessSkillMiddleware.class::isInstance));
+        assertFalse(agent.getToolkit().getToolNames().contains("load_skill_through_path"));
+    }
+
+    @Test
+    void buildShouldSkipDeniedToolsMiddlewareWhenEffectiveDeniedToolsEmpty() throws Exception {
+        var oaf = mock(OafConfig.class);
+        when(oaf.name()).thenReturn("test-agent");
+        when(oaf.systemPrompt()).thenReturn("prompt");
+        when(oaf.runtimeConfig()).thenReturn(new OafConfig.RuntimeConfig(
+            0.7, 4096, false, "default", java.util.Map.of()));
+        when(oaf.deniedTools()).thenReturn(List.of());
+
+        var store = mock(DistributedStore.class);
+        when(store.baseStore())
+            .thenReturn(new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore());
+        when(store.agentStateStore())
+            .thenReturn(mock(io.agentscope.core.state.AgentStateStore.class));
+
+        var enabledWebSearch = new AgentManagerProperties.HarnessConfig(
+            20, 30, 180, 30, true, 10, 8000, 60,
+            30, 80000, 20000, 10, true, true, "240000", "", "",
+            true, 80000, 2000, true, true, true, 10, 2, 30000L, 600000L, 1800000L);
+
+        var agent = assemblyFactory(null, enabledWebSearch)
+            .build(oaf, store, null, null, mock(ModelCatalog.class), null);
+
+        assertTrue(middlewaresOf(agent).stream().noneMatch(DeniedToolsMiddleware.class::isInstance));
+    }
 }

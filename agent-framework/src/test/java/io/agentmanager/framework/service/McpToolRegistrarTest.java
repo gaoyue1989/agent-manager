@@ -1115,4 +1115,92 @@ class McpToolRegistrarTest {
                 registrar.registerFilteredForTest(new Toolkit(), wrapper, "hang-list-srv",
                     null, McpToolRegistrar.UiMapping.empty(), false, java.util.Set.of())));
     }
+
+    @Test
+    void registerFilteredShouldExcludeMcpToolByExactFullNameOnly() {
+        var oaf = new OafConfig(
+            "test-agent", "acme", "test-agent", "1.0.0", "acme/test-agent",
+            "Test agent", "@acme", "MIT",
+            List.of(), "helper",
+            List.of(), List.of(), List.of(), List.of(),
+            List.of("mcp__weather__delete_city", "get_weather"),
+            null,
+            new OafConfig.RuntimeConfig(0.7, 4096, false, "default"),
+            null,
+            Map.of()
+        );
+        var holder = new io.agentmanager.framework.config.OafConfigHolder(oaf);
+        var props = new AgentManagerProperties(
+            new AgentManagerProperties.LLMConfig("sk-test", "gpt-4", "https://api.openai.com/v1", "openai", 0.7, 4096, 120, true, 0, "", null),
+            new AgentManagerProperties.ServerConfig("0.0.0.0", 8100),
+            new AgentManagerProperties.CheckpointConfig("jdbc:mysql://localhost:3306/test", "user", "pass", "test"),
+            tempDir.toString(),
+            "",
+            new AgentManagerProperties.CleanupConfig(30, 60, 20, 30, 7),
+            new AgentManagerProperties.FileConfig(true, 20, 20, "image/*,text/plain,text/markdown,text/csv,application/pdf", 5, 15, 50, true, 7, "local", "/data/files", "", "", "", "agent-files", ""),
+            new AgentManagerProperties.SseConfig(20, 5, 256, 300),
+            AgentManagerProperties.HarnessConfig.defaults()
+        );
+        var deniedRegistrar = new McpToolRegistrar(props, holder);
+
+        var wrapper = mock(McpClientWrapper.class);
+        when(wrapper.initialize()).thenReturn(Mono.empty());
+        var getWeather = new McpSchema.Tool("get_weather", "", "Get weather", null, null, null, null);
+        var deleteCity = new McpSchema.Tool("delete_city", "", "Delete city", null, null, null, null);
+        when(wrapper.listTools()).thenReturn(Mono.just(List.of(getWeather, deleteCity)));
+
+        var toolkit = new Toolkit();
+        deniedRegistrar.registerFilteredForTest(toolkit, wrapper, "weather",
+            null, McpToolRegistrar.UiMapping.empty(), false, Set.of());
+
+        assertTrue(toolkit.getToolNames().contains("mcp__weather__get_weather"));
+        assertFalse(toolkit.getToolNames().contains("mcp__weather__delete_city"));
+        assertTrue(deniedRegistrar.getAllRegisteredTools().stream()
+            .anyMatch(t -> "mcp__weather__get_weather".equals(t.displayName())));
+        assertFalse(deniedRegistrar.getAllRegisteredTools().stream()
+            .anyMatch(t -> "mcp__weather__delete_city".equals(t.displayName())));
+    }
+
+    @Test
+    void registerSyntheticClientShouldRespectDeniedToolsAndReloadUpdates() {
+        var oaf = new OafConfig(
+            "test-agent", "acme", "test-agent", "1.0.0", "acme/test-agent",
+            "Test agent", "@acme", "MIT",
+            List.of(), "helper",
+            List.of(), List.of(), List.of(), List.of(),
+            List.of("mcp__openviking__delete_memory"),
+            null,
+            new OafConfig.RuntimeConfig(0.7, 4096, false, "default"),
+            null,
+            Map.of()
+        );
+        var holder = new io.agentmanager.framework.config.OafConfigHolder(oaf);
+        var props = new AgentManagerProperties(
+            new AgentManagerProperties.LLMConfig("sk-test", "gpt-4", "https://api.openai.com/v1", "openai", 0.7, 4096, 120, true, 0, "", null),
+            new AgentManagerProperties.ServerConfig("0.0.0.0", 8100),
+            new AgentManagerProperties.CheckpointConfig("jdbc:mysql://localhost:3306/test", "user", "pass", "test"),
+            tempDir.toString(),
+            "",
+            new AgentManagerProperties.CleanupConfig(30, 60, 20, 30, 7),
+            new AgentManagerProperties.FileConfig(true, 20, 20, "image/*,text/plain,text/markdown,text/csv,application/pdf", 5, 15, 50, true, 7, "local", "/data/files", "", "", "", "agent-files", ""),
+            new AgentManagerProperties.SseConfig(20, 5, 256, 300),
+            AgentManagerProperties.HarnessConfig.defaults()
+        );
+        var deniedRegistrar = new McpToolRegistrar(props, holder);
+
+        var wrapper = mock(McpClientWrapper.class);
+        when(wrapper.getName()).thenReturn("openviking");
+        when(wrapper.initialize()).thenReturn(Mono.empty());
+        var searchMem = new McpSchema.Tool("search_memory", "", "Search", null, null, null, null);
+        var deleteMem = new McpSchema.Tool("delete_memory", "", "Delete", null, null, null, null);
+        when(wrapper.listTools()).thenReturn(Mono.just(List.of(searchMem, deleteMem)));
+
+        var toolkit = new Toolkit();
+        deniedRegistrar.registerSyntheticClient(toolkit, mcp("openviking", "openviking"), () -> wrapper);
+
+        assertTrue(toolkit.getToolNames().contains("mcp__openviking__search_memory"));
+        assertFalse(toolkit.getToolNames().contains("mcp__openviking__delete_memory"));
+        assertFalse(deniedRegistrar.getAllRegisteredTools().stream()
+            .anyMatch(t -> "mcp__openviking__delete_memory".equals(t.displayName())));
+    }
 }

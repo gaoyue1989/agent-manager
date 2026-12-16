@@ -134,8 +134,34 @@ public class McpToolRegistrar {
 
     private final Map<String, SyntheticServer> syntheticRegistry = new ConcurrentHashMap<>();
 
-    public McpToolRegistrar(io.agentmanager.framework.config.AgentManagerProperties props) {
+    private final io.agentmanager.framework.config.OafConfigHolder oafConfigHolder;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public McpToolRegistrar(io.agentmanager.framework.config.AgentManagerProperties props,
+                            io.agentmanager.framework.config.OafConfigHolder oafConfigHolder) {
         this.configDir = Path.of(props.resolvedConfigDir());
+        this.oafConfigHolder = oafConfigHolder;
+    }
+
+    public McpToolRegistrar(io.agentmanager.framework.config.AgentManagerProperties props) {
+        this(props, null);
+    }
+
+    private Set<String> currentDeniedTools() {
+        if (oafConfigHolder == null) {
+            return Set.of();
+        }
+        var oaf = oafConfigHolder.get();
+        if (oaf == null || oaf.deniedTools() == null || oaf.deniedTools().isEmpty()) {
+            return Set.of();
+        }
+        var denied = new LinkedHashSet<String>();
+        for (var tool : oaf.deniedTools()) {
+            if (tool != null && !tool.isBlank()) {
+                denied.add(tool.trim());
+            }
+        }
+        return Set.copyOf(denied);
     }
 
     /**
@@ -314,8 +340,13 @@ public class McpToolRegistrar {
         // 毒化比对基准快照（issue #493）：注册期间看门狗换芯后，旧连接的迟到失败不得毒化新 delegate
         var poisonTarget = wrapper instanceof ReconnectableMcpClientWrapper r ? r.delegate() : null;
         try {
-            registerStandard(toolkit, wrapper, mcp.server());
-            recordRegisteredTools(wrapper, mcp.server());
+            var deniedTools = currentDeniedTools();
+            if (!deniedTools.isEmpty()) {
+                registerFiltered(toolkit, wrapper, mcp.server(), null, UiMapping.empty(), false, Set.of(), deniedTools);
+            } else {
+                registerStandard(toolkit, wrapper, mcp.server());
+                recordRegisteredTools(wrapper, mcp.server());
+            }
             registeredWrappers.put(mcp.server(), wrapper);
             if (wrapper instanceof ReconnectableMcpClientWrapper reconnectable) {
                 reconnectable.clearPoisonIfSame(poisonTarget);
@@ -439,11 +470,12 @@ public class McpToolRegistrar {
             boolean forceReadOnly = Boolean.TRUE.equals(readOnlyServers.get(mcp.server()));
             boolean hasAppOnly = !uiMapping.appOnly().isEmpty();
             var directReturn = loadDirectReturnTools(mcp);
-            if (forceReadOnly || activeMcpConfig != null || hasAppOnly || !directReturn.isEmpty()) {
+            var deniedTools = currentDeniedTools();
+            if (forceReadOnly || activeMcpConfig != null || hasAppOnly || !directReturn.isEmpty() || !deniedTools.isEmpty()) {
                 // 手动注册路径（支持 app_only/子集过滤/direct_return）。readOnlyHint 只跟随
                 // permissions.read_only，否则会短路 ask 权限（D6）。
                 registerFiltered(toolkit, wrapper, mcp.server(), activeMcpConfig, uiMapping,
-                    forceReadOnly, directReturn);
+                    forceReadOnly, directReturn, deniedTools);
             } else {
                 registerStandard(toolkit, wrapper, mcp.server());
                 // 标准注册：记录已注册工具信息
@@ -1240,7 +1272,7 @@ public class McpToolRegistrar {
      */
     private void registerReadOnly(Toolkit toolkit, McpClientWrapper wrapper, String serverName,
                                   Map<String, Boolean> activeMcpConfig, UiMapping uiMapping) {
-        registerFiltered(toolkit, wrapper, serverName, activeMcpConfig, uiMapping, true, Set.of());
+        registerFiltered(toolkit, wrapper, serverName, activeMcpConfig, uiMapping, true, Set.of(), currentDeniedTools());
     }
 
     /** MCP 工具模型侧可见名前缀（{@code mcp__{server}__}，wire 名保持远端裸名） */
@@ -1267,7 +1299,7 @@ public class McpToolRegistrar {
      */
     private void registerFiltered(Toolkit toolkit, McpClientWrapper wrapper, String serverName,
                                   Map<String, Boolean> activeMcpConfig, UiMapping uiMapping,
-                                  boolean readOnlyHint, Set<String> directReturn) {
+                                  boolean readOnlyHint, Set<String> directReturn, Set<String> deniedTools) {
         wrapper.initialize().block(java.time.Duration.ofSeconds(RELOAD_BLOCK_TIMEOUT_SECONDS));
         var tools = wrapper.listTools().block(java.time.Duration.ofSeconds(RELOAD_BLOCK_TIMEOUT_SECONDS));
         if (tools == null) {
@@ -1288,10 +1320,15 @@ public class McpToolRegistrar {
                     continue;
                 }
             }
+            var fullName = mcpNamePrefix(serverName) + tool.name();
+            if (deniedTools != null && deniedTools.contains(fullName)) {
+                log.info("MCP tool '{}' skipped (excluded by deniedTools)", fullName);
+                continue;
+            }
             // 双名注册：模型侧可见名 = mcp__{server}__{tool}（跨 server 同名可区分），
             // callAsync 经 remoteToolName 用远端裸名执行（上游 #3080 双名构造器）
             var mcpTool = new io.agentscope.core.tool.mcp.McpTool(
-                mcpNamePrefix(serverName) + tool.name(),
+                fullName,
                 tool.name(),
                 tool.description() != null ? tool.description() : "",
                 io.agentscope.core.tool.mcp.McpTool.convertMcpSchemaToParameters(
@@ -1333,7 +1370,7 @@ public class McpToolRegistrar {
     void registerFilteredForTest(Toolkit toolkit, McpClientWrapper wrapper, String serverName,
                                  Map<String, Boolean> activeMcpConfig, UiMapping uiMapping,
                                  boolean readOnlyHint, Set<String> directReturn) {
-        registerFiltered(toolkit, wrapper, serverName, activeMcpConfig, uiMapping, readOnlyHint, directReturn);
+        registerFiltered(toolkit, wrapper, serverName, activeMcpConfig, uiMapping, readOnlyHint, directReturn, currentDeniedTools());
     }
 
     /** 测试桥接：以桩 wrapper 直接置注册跟踪（模拟 registerOne 成功后的缓存状态）。 */
