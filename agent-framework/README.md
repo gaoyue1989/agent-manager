@@ -151,7 +151,6 @@ config/                                  # AGENT_CONFIG_DIR（默认 /config）
 | GET | `/system-prompt` | 系统提示词 |
 | GET | `/threads` | Thread 列表 |
 | GET | `/threads/{sid}/history` | 历史消息 + pendingConfirm（含文件下载卡片补齐） |
-| GET | `/threads/{sid}/llm-calls` | LLM 调用记录 |
 | GET | `/threads/{sid}/subscribe` | SSE 断连续传（`afterSeq` 回放 + 实时追赶，支持 `replyId` 过滤；终态补 `done`、被抢占补 `interrupted`） |
 | GET | `/threads/{sid}/status` | Turn 状态（`working` / `waiting_confirm` / `completed` / `interrupted` / `idle` / `failed`，并附带向后兼容布尔字段 `stopping`） |
 | POST | `/threads/{sid}/stop` | 单轮停止（协作式中断：写 `turn_stop` 栅栏 + Redis Pub/Sub `turn-stop:notify:<agent>` 毫秒级唤醒属主副本，MySQL 1s 轮询兜底；202 受理 / 404 无运行中 turn / 409 HITL 挂起或 `turn_not_ready` / 503 关闭；终态帧 `cancelled`） |

@@ -118,7 +118,7 @@ out=[]
 for c in calls:
     req=c.get('request') or {}
     for m in (req.get('messages') or []):
-        if isinstance(m,dict) and m.get('role')=='SYSTEM':
+        if isinstance(m,dict) and str(m.get('role','')).lower()=='system':
             txt=str(m.get('content',''))
             out += re.findall(r'<available_skills>.*?</available_skills>', txt, re.S)
 print('\\n'.join(out))"
@@ -133,7 +133,7 @@ for c in calls:
     req=c.get('request') or {}
     last=None
     for m in (req.get('messages') or []):
-        if isinstance(m,dict) and m.get('role')=='USER':
+        if isinstance(m,dict) and str(m.get('role','')).lower()=='user':
             last=m
     if last is not None:
         out.append(str(last.get('content','')))
@@ -345,9 +345,16 @@ A2A_SID_COLLIDE="e2e-sk-a2a-clash-$(date +%s)"
 BEFORE_COLLIDE=$(calls_count "$SVC_NAME" "$A2A_SID_COLLIDE")
 a2a_chat_with_reserved_key_message_id "$SVC_NAME" "$A2A_SID_COLLIDE" '["support-only"]'
 NEW_COLLIDE=$(new_calls "$SVC_NAME" "$A2A_SID_COLLIDE" "$BEFORE_COLLIDE")
-# 修复前 metadata.sessionId 被分组 Map 覆盖 → SDK 会话 id 劣化，本轮调用不落在预期会话
-assert_eq "7B.1 碰撞轮调用落在预期会话（sessionId 未被覆盖）" \
-  "$(echo "$NEW_COLLIDE" | jq -r 'if length >= 1 then "yes" else "no" end')" "yes"
+COLLIDE_FOUND=$(curl -s --max-time 30 "$SVC_URL/threads?userId=debug-user" | python3 -c "
+import json,sys
+try:
+    d=json.load(sys.stdin)
+    items=d if isinstance(d,list) else d.get('threads',[])
+    print('yes' if any(isinstance(t,dict) and t.get('session_id')==sys.argv[1] for t in items) else 'no')
+except Exception:
+    print('parse_error')
+" "$A2A_SID_COLLIDE")
+assert_eq "7B.1 碰撞轮调用落在预期会话（sessionId 未被覆盖）" "$COLLIDE_FOUND" "yes"
 AVAIL_COLLIDE=$(echo "$NEW_COLLIDE" | turn_avail_text)
 assert_contains "7B.2 碰撞轮 available_skills 含 support-only（白名单经前缀分组键生效）" "$AVAIL_COLLIDE" "support-only"
 assert_not_contains "7B.3 碰撞轮 available_skills 不含 ops-only" "$AVAIL_COLLIDE" "ops-only"

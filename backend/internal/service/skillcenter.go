@@ -1016,19 +1016,38 @@ func (c *Core) UploadSkillVersionZip(workspaceID, skillID, versionID uint, filen
 		return nil, nil, err
 	}
 	sum := sha256.Sum256(normalized)
-	v.StorageDir = targetDir
-	v.ContentJSON = "{}"
-	v.Checksum = hex.EncodeToString(sum[:])
+	nextStorageDir := targetDir
+	nextContentJSON := "{}"
+	nextChecksum := hex.EncodeToString(sum[:])
+	nextFilesJSON := "[]"
 	if filesInfo, ferr := c.skillVersionFiles(skillID, v.Version); ferr == nil {
-		v.FilesJSON = mustJSON(filesInfo)
-	} else {
-		v.FilesJSON = "[]"
+		nextFilesJSON = mustJSON(filesInfo)
 	}
+	nextChangelog := v.Changelog
 	if strings.TrimSpace(changelog) != "" {
-		v.Changelog = strings.TrimSpace(changelog)
+		nextChangelog = strings.TrimSpace(changelog)
 	} else if filename != "" {
-		v.Changelog = "zip 技能包上传（" + filename + "）"
+		nextChangelog = "zip 技能包上传（" + filename + "）"
 	}
+	if v.StorageDir == nextStorageDir &&
+		jsonEqual(v.ContentJSON, nextContentJSON) &&
+		v.Checksum == nextChecksum &&
+		jsonEqual(v.FilesJSON, nextFilesJSON) &&
+		v.Changelog == nextChangelog {
+		var cur store.SkillVersion
+		if err := c.DB.Select("status").Where("id = ? AND skill_id = ?", v.ID, skillID).First(&cur).Error; err != nil {
+			return nil, nil, err
+		}
+		if cur.Status != SkillVerDraft {
+			return nil, nil, fmt.Errorf("%w: only draft versions can be modified", ErrSkillVersionImmutable)
+		}
+		return &v, warnings, nil
+	}
+	v.StorageDir = nextStorageDir
+	v.ContentJSON = nextContentJSON
+	v.Checksum = nextChecksum
+	v.FilesJSON = nextFilesJSON
+	v.Changelog = nextChangelog
 	updates := map[string]any{
 		"storage_dir":  v.StorageDir,
 		"content_json": v.ContentJSON,
@@ -1043,6 +1062,10 @@ func (c *Core) UploadSkillVersionZip(workspaceID, skillID, versionID uint, filen
 		return nil, nil, res.Error
 	}
 	if res.RowsAffected == 0 {
+		var cur store.SkillVersion
+		if err := c.DB.Select("status").Where("id = ? AND skill_id = ?", v.ID, skillID).First(&cur).Error; err == nil && cur.Status == SkillVerDraft {
+			return &v, warnings, nil
+		}
 		return nil, nil, fmt.Errorf("%w: only draft versions can be modified", ErrSkillVersionImmutable)
 	}
 	return &v, warnings, nil

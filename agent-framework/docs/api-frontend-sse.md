@@ -73,7 +73,7 @@
 
 ```
 id: 42
-data: {"type":"TEXT_BLOCK_DELTA","session_id":"acme-test-agent:thread-1","delta":"Hello","replyId":"r1","blockId":"b1","id":"evt-001","turnId":"turn-uuid"}
+data: {"type":"TEXT_BLOCK_DELTA","session_id":"acme-test-agent:thread-1","delta":"Hello","replyId":"r1","blockId":"b1","id":"evt-001"}
 ```
 
 - 所有事件均为 JSON，`type` 字段标识事件类型。

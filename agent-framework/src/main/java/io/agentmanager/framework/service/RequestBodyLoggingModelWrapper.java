@@ -33,6 +33,30 @@ public class RequestBodyLoggingModelWrapper implements Model {
 
     private static final ThreadLocal<Model> ACTIVE_STRUCTURED_MODEL = new ThreadLocal<>();
 
+    static {
+        reactor.core.scheduler.Schedulers.onScheduleHook(
+                "request-body-logging-structured-model",
+                task -> {
+                    Model captured = ACTIVE_STRUCTURED_MODEL.get();
+                    if (captured == null) {
+                        return task;
+                    }
+                    return () -> {
+                        Model prev = ACTIVE_STRUCTURED_MODEL.get();
+                        ACTIVE_STRUCTURED_MODEL.set(captured);
+                        try {
+                            task.run();
+                        } finally {
+                            if (prev == null) {
+                                ACTIVE_STRUCTURED_MODEL.remove();
+                            } else {
+                                ACTIVE_STRUCTURED_MODEL.set(prev);
+                            }
+                        }
+                    };
+                });
+    }
+
     private final Model delegate;
     private final java.util.function.Supplier<Model> defaultCapabilityModelSupplier;
 

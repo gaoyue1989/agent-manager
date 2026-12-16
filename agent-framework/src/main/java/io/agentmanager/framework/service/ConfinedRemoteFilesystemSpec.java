@@ -1,16 +1,22 @@
 package io.agentmanager.framework.service;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.PathMatcher;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.harness.agent.filesystem.AbstractFilesystem;
@@ -20,6 +26,7 @@ import io.agentscope.harness.agent.filesystem.model.EditResult;
 import io.agentscope.harness.agent.filesystem.model.FileDownloadResponse;
 import io.agentscope.harness.agent.filesystem.model.FileUploadResponse;
 import io.agentscope.harness.agent.filesystem.model.GlobResult;
+import io.agentscope.harness.agent.filesystem.model.GrepMatch;
 import io.agentscope.harness.agent.filesystem.model.GrepResult;
 import io.agentscope.harness.agent.filesystem.model.LsResult;
 import io.agentscope.harness.agent.filesystem.model.ReadResult;
@@ -39,7 +46,7 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
             "tools.json"
     );
 
-    private static final Set<String> BASE_RESERVED_SEGMENTS = Set.of(
+    public static final Set<String> BASE_RESERVED_SEGMENTS = Set.of(
             "skills",
             "memory",
             "subagents",
@@ -49,8 +56,25 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
             "agents.md",
             "memory.md",
             "tools.json",
-            "tmp"
+            "tmp",
+            "rules",
+            "large_tool_results",
+            ".index",
+            ".skills-cache",
+            ".agents.sha256",
+            ".agentscope"
     );
+
+    public static boolean isReservedTopLevelSegment(String segment) {
+        if (segment == null || segment.isBlank()) {
+            return true;
+        }
+        String trimmed = segment.trim();
+        if (trimmed.startsWith(".")) {
+            return true;
+        }
+        return BASE_RESERVED_SEGMENTS.contains(trimmed.toLowerCase(Locale.ROOT));
+    }
 
     private final Set<String> trackedExtraPrefixes = new LinkedHashSet<>();
 
@@ -118,6 +142,35 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
                 new ConfinedLocalFilesystem(
                         workspace, DEFAULT_MAX_FILE_SIZE_MB, localNamespaceFactory, reservedSegments);
         return new CompositeFilesystem(confinedLocal, routes);
+    }
+
+    private static GrepResult grepSingleContent(
+            String displayPath, String content, String pattern, String glob) {
+        if (glob != null && !glob.isBlank()) {
+            PathMatcher matcher = FileSystems.getDefault().getPathMatcher("glob:" + glob);
+            Path p = Path.of(displayPath);
+            Path fileName = p.getFileName();
+            if (!matcher.matches(p) && (fileName == null || !matcher.matches(fileName))) {
+                return GrepResult.success(List.of());
+            }
+        }
+        Pattern compiled;
+        try {
+            compiled = Pattern.compile(pattern);
+        } catch (PatternSyntaxException e) {
+            return GrepResult.fail("Invalid regex pattern: " + e.getMessage());
+        }
+        if (content == null || content.isEmpty()) {
+            return GrepResult.success(List.of());
+        }
+        String[] lines = content.split("\r?\n", -1);
+        List<GrepMatch> matches = new ArrayList<>();
+        for (int i = 0; i < lines.length; i++) {
+            if (compiled.matcher(lines[i]).find()) {
+                matches.add(new GrepMatch(displayPath, i + 1, lines[i]));
+            }
+        }
+        return GrepResult.success(matches);
     }
 
     static final class ExactFileGuardFilesystem implements AbstractFilesystem {
@@ -221,7 +274,11 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
             }
             try {
                 verifyWorkspaceFileSymlinkSafety();
-                return delegate.grep(runtimeContext, pattern, path, glob);
+                ReadResult read = delegate.read(runtimeContext, path, 0, Integer.MAX_VALUE);
+                if (!read.isSuccess() || read.fileData() == null) {
+                    return GrepResult.success(List.of());
+                }
+                return grepSingleContent(exactFilename, read.fileData().content(), pattern, glob);
             } catch (SecurityException e) {
                 return GrepResult.fail(e.getMessage());
             }
@@ -243,46 +300,58 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
         @Override
         public List<FileUploadResponse> uploadFiles(
                 RuntimeContext runtimeContext, List<Map.Entry<String, byte[]>> files) {
-            List<FileUploadResponse> responses = new ArrayList<>();
+            FileUploadResponse[] out = new FileUploadResponse[files.size()];
             List<Map.Entry<String, byte[]>> allowed = new ArrayList<>();
-            for (Map.Entry<String, byte[]> entry : files) {
+            List<Integer> allowedIdx = new ArrayList<>();
+            for (int i = 0; i < files.size(); i++) {
+                Map.Entry<String, byte[]> entry = files.get(i);
                 if (!isExactPath(entry.getKey())) {
-                    responses.add(FileUploadResponse.fail(
+                    out[i] = FileUploadResponse.fail(
                             entry.getKey(),
-                            "Access denied: path outside exact file route: " + exactFilename));
+                            "Access denied: path outside exact file route: " + exactFilename);
                 } else {
                     allowed.add(entry);
+                    allowedIdx.add(i);
                 }
             }
             if (!allowed.isEmpty()) {
-                responses.addAll(delegate.uploadFiles(runtimeContext, allowed));
+                List<FileUploadResponse> delegated = delegate.uploadFiles(runtimeContext, allowed);
+                for (int i = 0; i < allowedIdx.size() && i < delegated.size(); i++) {
+                    out[allowedIdx.get(i)] = delegated.get(i);
+                }
             }
-            return responses;
+            return Arrays.asList(out);
         }
 
         @Override
         public List<FileDownloadResponse> downloadFiles(
                 RuntimeContext runtimeContext, List<String> paths) {
-            List<FileDownloadResponse> responses = new ArrayList<>();
+            FileDownloadResponse[] out = new FileDownloadResponse[paths.size()];
             List<String> allowed = new ArrayList<>();
-            for (String p : paths) {
+            List<Integer> allowedIdx = new ArrayList<>();
+            for (int i = 0; i < paths.size(); i++) {
+                String p = paths.get(i);
                 if (!isExactPath(p)) {
-                    responses.add(FileDownloadResponse.fail(
+                    out[i] = FileDownloadResponse.fail(
                             p,
-                            "Access denied: path outside exact file route: " + exactFilename));
+                            "Access denied: path outside exact file route: " + exactFilename);
                 } else {
                     try {
                         verifyWorkspaceFileSymlinkSafety();
                         allowed.add(p);
+                        allowedIdx.add(i);
                     } catch (SecurityException e) {
-                        responses.add(FileDownloadResponse.fail(p, e.getMessage()));
+                        out[i] = FileDownloadResponse.fail(p, e.getMessage());
                     }
                 }
             }
             if (!allowed.isEmpty()) {
-                responses.addAll(delegate.downloadFiles(runtimeContext, allowed));
+                List<FileDownloadResponse> delegated = delegate.downloadFiles(runtimeContext, allowed);
+                for (int i = 0; i < allowedIdx.size() && i < delegated.size(); i++) {
+                    out[allowedIdx.get(i)] = delegated.get(i);
+                }
             }
-            return responses;
+            return Arrays.asList(out);
         }
 
         @Override
@@ -366,16 +435,18 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
             Path anchored = cwd;
             boolean first = true;
             for (String seg : ns) {
-                if (seg == null
-                        || seg.isBlank()
-                        || ".".equals(seg.trim())
+                if (seg == null || seg.isBlank()) {
+                    throw new SecurityException("Invalid workspace namespace segment");
+                }
+                String trimmed = seg.trim();
+                if (trimmed.startsWith(".")
                         || seg.contains("..")
                         || seg.contains("/")
                         || seg.contains("\\")
                         || seg.indexOf('\0') >= 0) {
                     throw new SecurityException("Invalid workspace namespace segment");
                 }
-                if (first && reservedSegments.contains(seg.trim().toLowerCase(Locale.ROOT))) {
+                if (first && reservedSegments.contains(trimmed.toLowerCase(Locale.ROOT))) {
                     throw new SecurityException("Reserved workspace namespace segment");
                 }
                 first = false;
@@ -384,6 +455,10 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
             anchored = anchored.normalize();
             if (!anchored.startsWith(cwd) || anchored.equals(cwd)) {
                 throw new SecurityException("Workspace namespace escapes root");
+            }
+            if (Files.exists(anchored, LinkOption.NOFOLLOW_LINKS)
+                    && (Files.isSymbolicLink(anchored) || !Files.isDirectory(anchored))) {
+                throw new SecurityException("Workspace namespace anchor must be a directory");
             }
             return anchored;
         }
@@ -497,9 +572,20 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
         public GrepResult grep(
                 RuntimeContext runtimeContext, String pattern, String path, String glob) {
             try {
-                resolvePath(runtimeContext, path != null ? path : ".");
+                Path anchor = anchorFor(runtimeContext);
+                Path target = resolvePath(runtimeContext, path != null ? path : ".");
+                if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    return GrepResult.success(List.of());
+                }
+                if (Files.isRegularFile(target)) {
+                    String content = Files.readString(target, StandardCharsets.UTF_8);
+                    String rel = anchor.relativize(target).toString().replace('\\', '/');
+                    return grepSingleContent(rel, content, pattern, glob);
+                }
                 return super.grep(runtimeContext, pattern, path, glob);
             } catch (SecurityException e) {
+                return GrepResult.fail(e.getMessage());
+            } catch (IOException e) {
                 return GrepResult.fail(e.getMessage());
             }
         }

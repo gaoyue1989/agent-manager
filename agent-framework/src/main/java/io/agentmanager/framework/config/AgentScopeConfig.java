@@ -847,6 +847,7 @@ public class AgentScopeConfig {
             : new AgentRuntimeService(oafConfig, harnessAgent, mcpConfigs, confirmContextStore);
         // HITL 恢复优先走 AgentState（无 TTL）：官方 SDK 把 ASKING 工具连同 replyId 持久化在 state 里
         service.setAgentStateReader(agentStateReader);
+        service.setSessionModelResolver(sessionUserStore, modelCatalog);
         if (isolation) {
             // 会话级工厂与 OafReloadService 的 B 路径同参（build 入参完全一致）；
             // reload 时 OafReloadService 会更新此工厂并清缓存（世代失效）

@@ -328,4 +328,20 @@ class UploadWorkspaceInjectorTest {
             java.nio.file.Files.readString(localInjector.workspaceRoot("s1").resolve("uploads/note.txt")),
             "agent 手写文件不被覆盖");
     }
+
+    @Test
+    void injectToWorkspaceRejectsTraversalAbsoluteAndReservedKeys(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
+        var base = io.agentmanager.framework.controller.FileControllerTest.testProps();
+        var props = new AgentManagerProperties(base.llm(), base.server(), base.checkpoint(),
+            "/config", tmp.toString(), base.cleanup(), base.file(), base.sse(), base.harness());
+        var localInjector = new UploadWorkspaceInjector(fileStorage, fileAssetStore, props);
+        var escapedDir = tmp.resolve("arbitrary-escaped-dir");
+
+        for (var badKey : List.of("user-b/.", escapedDir.toString(), "skills", ".agents.sha256", ".skills-cache")) {
+            org.junit.jupiter.api.Assertions.assertNull(localInjector.injectToWorkspace("f1", badKey), "must reject workspaceKey=" + badKey);
+        }
+        org.junit.jupiter.api.Assertions.assertFalse(java.nio.file.Files.exists(escapedDir));
+        org.junit.jupiter.api.Assertions.assertFalse(java.nio.file.Files.exists(tmp.resolve(".agentscope/workspace/skills")));
+    }
 }

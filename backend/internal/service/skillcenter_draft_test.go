@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -122,5 +123,27 @@ func TestUpdateSkillDraftIdempotentWithMySQLFormattedJSON(t *testing.T) {
 	}
 	if _, err := c.UpdateSkillVersionContent(7, s.ID, v1.ID, body, nil); err != nil {
 		t.Fatalf("UpdateSkillVersionContent with MySQL-formatted JSON failed: %v", err)
+	}
+}
+
+func TestUploadSkillVersionZipIdempotentReupload(t *testing.T) {
+	c, _, cleanup := newTestCore(t)
+	defer cleanup()
+	s, err := c.CreateSkillFromMarkdown(7, 1, "zip-idem-probe", "d", "d", nil, "---\nname: zip-idem-probe\n---\nhello\n", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v1 store.SkillVersion
+	if err := c.DB.First(&v1, s.LatestVersionID).Error; err != nil {
+		t.Fatal(err)
+	}
+	zipBytes := buildTestZip(map[string]string{
+		"SKILL.md": "---\nname: zip-idem-probe\n---\nhello zip\n",
+	})
+	if _, _, err := c.UploadSkillVersionZip(7, s.ID, v1.ID, "pack.zip", bytes.NewReader(zipBytes), "init"); err != nil {
+		t.Fatalf("first UploadSkillVersionZip failed: %v", err)
+	}
+	if _, _, err := c.UploadSkillVersionZip(7, s.ID, v1.ID, "pack.zip", bytes.NewReader(zipBytes), "init"); err != nil {
+		t.Fatalf("second identical UploadSkillVersionZip failed: %v", err)
 	}
 }
