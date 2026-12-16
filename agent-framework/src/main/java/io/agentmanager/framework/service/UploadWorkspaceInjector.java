@@ -54,6 +54,13 @@ public class UploadWorkspaceInjector {
      * @return 实际工作区路径（含唯一化后缀）；文件不存在/读取失败返回 null（调用方降级）
      */
     public String injectToWorkspace(String fileId, String workspaceKey) {
+        final Path root;
+        try {
+            root = workspaceRoot(workspaceKey);
+        } catch (SecurityException e) {
+            log.warn("inject: rejected workspaceKey '{}': {}", workspaceKey, e.getMessage());
+            return null;
+        }
         var meta = fileAssetStore.get(fileId);
         if (meta.isEmpty()) {
             log.warn("inject: file_asset {} not found", fileId);
@@ -61,13 +68,11 @@ public class UploadWorkspaceInjector {
         }
         var asset = meta.get();
         if ("injected".equals(asset.status()) && asset.workspacePath() != null) {
-            // 幂等跳过的前提是工作区文件仍在磁盘（issue #354）：oaf-agent 工作区卷为
-            // emptyDir，Pod 重建清空后 file_asset 行（injected）在 MySQL 存活——只看 DB
-            // 会早退、提示路径永久指向已消失文件。磁盘缺失 → 落回写盘路径重物化（S3 后端
-            // 字节仍在，下次引用即自愈；local 后端 storage read 失败走既有降级）。
-            // workspace_path 为 NULL 的存量行（#346 之前的 injected 行）视为未落盘，
-            // 直接走重物化分支（issue #431：resolve(null) 会 NPE）
-            var existing = workspaceRoot(workspaceKey).resolve(asset.workspacePath());
+            var existing = root.resolve(asset.workspacePath()).toAbsolutePath().normalize();
+            if (!existing.startsWith(root)) {
+                log.warn("inject: workspacePath escapes root for {}", fileId);
+                return null;
+            }
             if (Files.exists(existing)) {
                 return asset.workspacePath();
             }
@@ -81,11 +86,14 @@ public class UploadWorkspaceInjector {
             log.warn("inject: storage read failed for {}: {}", fileId, e.getMessage());
             return null;
         }
-        var root = workspaceRoot(workspaceKey);
         var wsPath = asset.workspacePath() != null ? asset.workspacePath()
             : allocateWorkspacePath(new java.util.HashSet<>(fileAssetStore.listWorkspacePaths(workspaceKey)),
                 asset.fileName());
-        var target = root.resolve(wsPath);
+        var target = root.resolve(wsPath).toAbsolutePath().normalize();
+        if (!target.startsWith(root)) {
+            log.warn("inject: target path escapes root for {}", fileId);
+            return null;
+        }
         if (Files.exists(target)) {
             var taken = new java.util.HashSet<>(fileAssetStore.listWorkspacePaths(workspaceKey));
             try (var stream = Files.list(root.resolve("uploads"))) {
@@ -113,8 +121,28 @@ public class UploadWorkspaceInjector {
 
     /** SDK 会话文件系统根：{workspace}/.agentscope/workspace/{sessionId} */
     java.nio.file.Path workspaceRoot(String workspaceKey) {
-        var base = Path.of(props.resolvedWorkspaceBaseDir(), ".agentscope", "workspace");
-        return base.resolve(io.agentmanager.framework.util.PathSafe.sanitize(workspaceKey)).toAbsolutePath().normalize();
+        if (workspaceKey == null || workspaceKey.isBlank()
+                || workspaceKey.contains("/")
+                || workspaceKey.contains("\\")
+                || workspaceKey.contains("..")
+                || workspaceKey.indexOf('\0') >= 0) {
+            throw new SecurityException("Invalid workspace key");
+        }
+        var sanitized = io.agentmanager.framework.util.PathSafe.sanitize(workspaceKey);
+        if (ConfinedRemoteFilesystemSpec.isReservedTopLevelSegment(sanitized)) {
+            throw new SecurityException("Reserved workspace key");
+        }
+        var base = Path.of(props.resolvedWorkspaceBaseDir(), ".agentscope", "workspace")
+            .toAbsolutePath().normalize();
+        var resolved = base.resolve(sanitized).toAbsolutePath().normalize();
+        if (resolved.getParent() == null || !resolved.getParent().equals(base)) {
+            throw new SecurityException("Workspace key escapes workspace root");
+        }
+        if (Files.exists(resolved, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                && (Files.isSymbolicLink(resolved) || !Files.isDirectory(resolved))) {
+            throw new SecurityException("Workspace root must be a directory");
+        }
+        return resolved;
     }
 
 

@@ -107,4 +107,10 @@ class PathSafeTest {
         assertEquals("unknown", invoke("..."));
         assertEquals("unknown", invoke(" . "));
     }
+
+    @Test
+    void forwardSlashReplaced() {
+        assertEquals("user-b_.", invoke("user-b/."));
+        assertEquals("_tmp_evil", invoke("/tmp/evil"));
+    }
 }

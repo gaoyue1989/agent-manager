@@ -108,11 +108,13 @@ new_calls() { llm_calls "$1" "$2" | jq -c --argjson n "$3" '.calls[$n:]' 2>/dev/
 turn_tool_names() {
   python3 -c "
 import json,sys
-calls=json.load(sys.stdin)
+data=json.load(sys.stdin)
+calls=data.get('calls',[]) if isinstance(data,dict) else data
 out=[]
 for c in calls:
+    if not isinstance(c,dict): continue
     tools=(c.get('request') or {}).get('tools') or []
-    out.append(sorted(str(t.get('name') or t.get('function',{}).get('name') or '') for t in tools))
+    out.append(sorted(str(t.get('name') or (t.get('function') or {}).get('name') or '') for t in tools if isinstance(t,dict)))
 print('\n'.join(json.dumps(x) for x in out))"
 }
 # 本轮（新增 calls 中最后一次调用）的 tools 名并集
@@ -296,7 +298,7 @@ calls=json.load(sys.stdin)
 out=[]
 for c in calls:
     for m in ((c.get('request') or {}).get('messages') or []):
-        if isinstance(m,dict) and m.get('role')=='SYSTEM':
+        if isinstance(m,dict) and str(m.get('role','')).lower()=='system':
             out += re.findall(r'<available_skills>.*?</available_skills>', str(m.get('content','')), re.S)
 print('\\n'.join(out))"
 }
@@ -312,6 +314,7 @@ assert_eq "7B.4 组合轮 available_skills 仅 1 个技能（白名单收敛）"
 
 say "E8：A2A message.metadata.tools 生效"
 A2A_SID="e2e-tw-a2a-$(date +%s)"
+BEFORE_E8=$(calls_count "$SVC_NAME" "$A2A_SID")
 curl -s --max-time 600 -X POST "$SVC_URL/" -H 'Content-Type: application/json' -d "$(python3 -c "
 import json,sys,time
 print(json.dumps({'jsonrpc':'2.0','id':1,'method':'message/send','params':{
@@ -319,7 +322,8 @@ print(json.dumps({'jsonrpc':'2.0','id':1,'method':'message/send','params':{
  'messageId':'e2e-tw-'+str(int(time.time())),
  'metadata':{'userId':'debug-user','sessionId':sys.argv[1],'tools':['query']}},
  'configuration':{'blocking':True}}}))" "$A2A_SID")" >/dev/null
-TN=$(llm_calls "$SVC_NAME" "$A2A_SID" | turn_tool_names | tail -1)
+NEW_E8=$(new_calls "$SVC_NAME" "$A2A_SID" "$BEFORE_E8")
+TN=$(echo "$NEW_E8" | last_call_tool_names)
 assert_contains "8.1 A2A 轮次模型侧含 query" "$TN" "query"
 assert_not_contains "8.2 A2A 轮次模型侧不含 search" "$TN" "search"
 
@@ -327,6 +331,7 @@ say "E8B：A2A messageId 撞保留键 sessionId（issue #294）"
 # 病态用例：messageId 恰为字面量 "sessionId"。修复前 nested Map 覆盖 metadata.sessionId
 # → SDK 会话 id 劣化为 Map 字符串，本轮调用不落在预期会话；修复后分组键前缀化
 A2A_SID_CLASH="e2e-tw-a2a-clash-$(date +%s)"
+BEFORE_E8B=$(calls_count "$SVC_NAME" "$A2A_SID_CLASH")
 curl -s --max-time 600 -X POST "$SVC_URL/" -H 'Content-Type: application/json' -d "$(python3 -c "
 import json,sys
 print(json.dumps({'jsonrpc':'2.0','id':1,'method':'message/send','params':{
@@ -334,9 +339,18 @@ print(json.dumps({'jsonrpc':'2.0','id':1,'method':'message/send','params':{
  'messageId':'sessionId',
  'metadata':{'userId':'debug-user','sessionId':sys.argv[1],'tools':['query']}},
  'configuration':{'blocking':True}}}))" "$A2A_SID_CLASH")" >/dev/null
-assert_eq "8B.1 碰撞轮调用落在预期会话（sessionId 未被覆盖）" \
-  "$(llm_calls "$SVC_NAME" "$A2A_SID_CLASH" | jq -r 'if (.calls|length) >= 1 then "yes" else "no" end')" "yes"
-TN=$(llm_calls "$SVC_NAME" "$A2A_SID_CLASH" | turn_tool_names | tail -1)
+CLASH_FOUND=$(curl -s --max-time 30 "$SVC_URL/threads?userId=debug-user" | python3 -c "
+import json,sys
+try:
+    d=json.load(sys.stdin)
+    items=d if isinstance(d,list) else d.get('threads',[])
+    print('yes' if any(isinstance(t,dict) and t.get('session_id')==sys.argv[1] for t in items) else 'no')
+except Exception:
+    print('parse_error')
+" "$A2A_SID_CLASH")
+assert_eq "8B.1 碰撞轮调用落在预期会话（sessionId 未被覆盖）" "$CLASH_FOUND" "yes"
+NEW_E8B=$(new_calls "$SVC_NAME" "$A2A_SID_CLASH" "$BEFORE_E8B")
+TN=$(echo "$NEW_E8B" | last_call_tool_names)
 assert_contains "8B.2 碰撞轮模型侧含 query（白名单经前缀分组键生效）" "$TN" "query"
 assert_not_contains "8B.3 碰撞轮模型侧不含 search" "$TN" "search"
 

@@ -80,9 +80,21 @@ public class AgentRuntimeService {
             : null;
     }
 
+    private volatile SessionUserStore sessionUserStore;
+    private volatile ModelCatalog modelCatalog;
+
     /** 注入 AgentState 读取器（Bean 装配时调用；测试可不注入，回落 confirm_context） */
     public void setAgentStateReader(AgentStateReader agentStateReader) {
         this.agentStateReader = agentStateReader;
+    }
+
+    public void setSessionModelResolver(SessionUserStore sessionUserStore, ModelCatalog modelCatalog) {
+        this.sessionUserStore = sessionUserStore;
+        this.modelCatalog = modelCatalog;
+    }
+
+    private io.agentscope.core.model.Model resolveActiveModel(RuntimeContext ctx) {
+        return SessionModelMiddleware.resolveEffectiveModel(sessionUserStore, modelCatalog, ctx);
     }
 
     /** per-session 隔离是否生效（观测/日志判断用） */
@@ -548,6 +560,18 @@ public class AgentRuntimeService {
             sink.next(m);
         }
 
+        else if (type == AgentEventType.AGENT_RESULT) {
+            var e = (io.agentscope.core.event.AgentResultEvent) event;
+            var structuredData = io.agentmanager.framework.controller.StructuredEventBridge.extractStructuredData(e.getResult());
+            if (structuredData != null) {
+                var m = new LinkedHashMap<String, Object>();
+                m.put("type", "structured_output");
+                m.put("task_id", tid);
+                m.put("data", structuredData);
+                sink.next(m);
+            }
+        }
+
         // ===== 结束事件 =====
         else if (type == AgentEventType.AGENT_END) {
             // 仅 lead 自身的 AGENT_END 终结流：远程子 agent 转发的 AGENT_END（source 非空）
@@ -594,10 +618,39 @@ public class AgentRuntimeService {
         var ctx = buildResumeContext(confirmCtx, fullThreadId, userId, forwardHeaders);
         var resumeMsg = buildResumeMsg(confirmCtx, results);
 
-        var result = getAgent(fullThreadId).call(List.of(resumeMsg), ctx).block();
+        io.agentscope.core.message.Msg result = null;
+        if (confirmCtx.outputSchemaJson() != null && !confirmCtx.outputSchemaJson().isBlank()) {
+            try {
+                var schemaNode = new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readTree(confirmCtx.outputSchemaJson());
+                result = io.agentmanager.framework.controller.StructuredEventBridge
+                    .streamStructured(
+                        getAgent(fullThreadId), List.of(resumeMsg), schemaNode, ctx, resolveActiveModel(ctx))
+                    .filter(ev -> ev != null
+                        && ev.getType() == io.agentscope.core.agent.EventType.AGENT_RESULT
+                        && ev.getMessage() != null)
+                    .map(io.agentscope.core.agent.Event::getMessage)
+                    .last()
+                    .block();
+            } catch (Exception e) {
+                log.warn("[resume-confirm] failed to parse persisted outputSchema for {}: {}",
+                    fullThreadId, e.getMessage());
+                result = getAgent(fullThreadId).call(List.of(resumeMsg), ctx).block();
+            }
+        } else {
+            result = getAgent(fullThreadId).call(List.of(resumeMsg), ctx).block();
+        }
         var responseText = result != null ? StageProgressParser.parse(result.getTextContent()).cleanText() : "";
-        log.info("[resume-confirm] done: threadId={}, responseLen={}", fullThreadId, responseText.length());
-        return Map.of("response", responseText, "thread_id", tid);
+        var structuredData = io.agentmanager.framework.controller.StructuredEventBridge.extractStructuredData(result);
+        log.info("[resume-confirm] done: threadId={}, responseLen={}, hasStructured={}",
+            fullThreadId, responseText.length(), structuredData != null);
+        var out = new LinkedHashMap<String, Object>();
+        out.put("response", responseText);
+        out.put("thread_id", tid);
+        if (structuredData != null) {
+            out.put("structured_output", structuredData);
+        }
+        return out;
     }
 
     /**
@@ -619,7 +672,26 @@ public class AgentRuntimeService {
                 var confirmCtx = resolveConfirmContext(fullThreadId);   // 优先 state（无 TTL），回落 confirm_context
                 var ctx = buildResumeContext(confirmCtx, fullThreadId, userId, null);
                 var resumeMsg = buildResumeMsg(confirmCtx, results);
-                var upstream = getAgent(fullThreadId).streamEvents(List.of(resumeMsg), ctx)
+                Flux<AgentEvent> eventFlux;
+                if (confirmCtx.outputSchemaJson() != null && !confirmCtx.outputSchemaJson().isBlank()) {
+                    try {
+                        var schemaNode = new com.fasterxml.jackson.databind.ObjectMapper()
+                            .readTree(confirmCtx.outputSchemaJson());
+                        var effectiveReplyId = (confirmCtx.replyId() != null && !confirmCtx.replyId().isBlank())
+                            ? confirmCtx.replyId() : UUID.randomUUID().toString();
+                        eventFlux = io.agentmanager.framework.controller.StructuredEventBridge.adapt(
+                            io.agentmanager.framework.controller.StructuredEventBridge.streamStructured(
+                                getAgent(fullThreadId), List.of(resumeMsg), schemaNode, ctx, resolveActiveModel(ctx)),
+                            tid, effectiveReplyId);
+                    } catch (Exception e) {
+                        log.warn("[resume-confirm-stream] failed to parse persisted outputSchema for {}: {}",
+                            fullThreadId, e.getMessage());
+                        eventFlux = getAgent(fullThreadId).streamEvents(List.of(resumeMsg), ctx);
+                    }
+                } else {
+                    eventFlux = getAgent(fullThreadId).streamEvents(List.of(resumeMsg), ctx);
+                }
+                var upstream = eventFlux
                     .doOnNext(event -> forwardEvent(sink, event, tid, fullThreadId, confirmCtx.skills(), confirmCtx.systemPrompt()))
                     .doOnError(e -> {
                         log.error("[resume-confirm-stream] error: threadId={}, error={}", fullThreadId, e.getMessage(), e);
@@ -695,7 +767,7 @@ public class AgentRuntimeService {
                         ? confirmCtx.replyId() : UUID.randomUUID().toString());
                 return io.agentmanager.framework.controller.StructuredEventBridge.adapt(
                     io.agentmanager.framework.controller.StructuredEventBridge.streamStructured(
-                        getAgent(fullThreadId), List.of(resumeMsg), schemaNode, ctx),
+                        getAgent(fullThreadId), List.of(resumeMsg), schemaNode, ctx, resolveActiveModel(ctx)),
                     tid, effectiveReplyId);
             } catch (Exception e) {
                 log.warn("[resume-confirm-events] failed to parse persisted outputSchema for {}: {}",
@@ -1091,7 +1163,8 @@ public class AgentRuntimeService {
             toolCalls.put(tc.getId(), tc);
         }
         return new ConfirmContext(toolCalls, row.replyId(), Instant.now(),
-            new AtomicBoolean(true), row.runtimeSessionId(), row.runtimeUserId(), row.skills(), row.systemPrompt());
+            new AtomicBoolean(true), row.runtimeSessionId(), row.runtimeUserId(), row.skills(), row.systemPrompt(),
+            row.outputSchemaJson());
     }
 
     /**

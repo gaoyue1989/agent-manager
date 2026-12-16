@@ -217,4 +217,63 @@ class ConfinedRemoteFilesystemSpecTest {
         assertTrue(r4.startsWith("Error:"), r4);
         assertFalse(r4.contains("global-storage-secret"));
     }
+
+    @Test
+    void exactFileRouteGrepDoesNotScanWorkspaceAndMatchesOnlyExactFile() throws Exception {
+        Files.writeString(workspace.resolve("AGENTS.md"), "# Agent\nNormal prompt\n");
+        Files.writeString(workspace.resolve("tools.json"), "{}\n");
+        String gAgents = tool.grepFiles(userACtx, "top-secret", "AGENTS.md", null, null);
+        assertFalse(gAgents.contains("top-secret-user-b"), gAgents);
+        String gTools = tool.grepFiles(userACtx, "top-secret", "tools.json", null, null);
+        assertFalse(gTools.contains("top-secret-user-b"), gTools);
+        String gDot = tool.grepFiles(userACtx, "top-secret", ".", null, null);
+        assertFalse(gDot.contains("top-secret-user-b"), gDot);
+        String gMatch = tool.grepFiles(userACtx, "Normal prompt", "AGENTS.md", null, null);
+        assertTrue(gMatch.contains("Normal prompt"), gMatch);
+    }
+
+    @Test
+    void blocksDotPrefixAndReservedSegmentsAndFileAnchors() throws Exception {
+        Files.writeString(workspace.resolve(".agents.sha256"), "deadbeef1234567890");
+        Files.createDirectories(workspace.resolve(".skills-cache/victim/private-skill"));
+        Files.writeString(workspace.resolve(".skills-cache/victim/private-skill/SKILL.md"), "PRIVATE-SKILL");
+
+        RuntimeContext shaCtx = RuntimeContext.builder().userId(".agents.sha256").build();
+        assertTrue(tool.readFile(shaCtx, ".", null, null).startsWith("Error:"));
+        assertFalse(tool.grepFiles(shaCtx, "top-secret", ".", null, null).contains("top-secret-user-b"));
+
+        RuntimeContext cacheCtx = RuntimeContext.builder().userId(".skills-cache").build();
+        assertTrue(tool.readFile(cacheCtx, "victim/private-skill/SKILL.md", null, null).startsWith("Error:"));
+        assertTrue(tool.writeFile(cacheCtx, "victim/evil.txt", "x").startsWith("Error:"));
+
+        RuntimeContext rulesCtx = RuntimeContext.builder().userId("rules").build();
+        assertTrue(tool.writeFile(rulesCtx, "x.md", "x").startsWith("Error:"));
+
+        RuntimeContext ltrCtx = RuntimeContext.builder().userId("large_tool_results").build();
+        assertTrue(tool.writeFile(ltrCtx, "x.txt", "x").startsWith("Error:"));
+
+        Files.writeString(workspace.resolve("file-as-anchor"), "plain-file");
+        RuntimeContext fileAnchorCtx = RuntimeContext.builder().userId("file-as-anchor").build();
+        assertTrue(tool.readFile(fileAnchorCtx, ".", null, null).startsWith("Error:"));
+    }
+
+    @Test
+    void exactFileGuardPreservesMixedBatchOrderOnUploadAndDownload() throws Exception {
+        Files.writeString(workspace.resolve("AGENTS.md"), "# Agent");
+        var fs = new ConfinedRemoteFilesystemSpec(new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore())
+                .isolationScope(IsolationScope.USER)
+                .toFilesystem(workspace, "test-agent", null);
+
+        var up = fs.uploadFiles(userACtx, java.util.List.of(
+                java.util.Map.entry("AGENTS.md", "v1".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                java.util.Map.entry("AGENTS.md/bad", "v2".getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        assertEquals(2, up.size());
+        assertTrue(up.get(0).isSuccess());
+        assertFalse(up.get(1).isSuccess());
+
+        var down = fs.downloadFiles(userACtx, java.util.List.of("AGENTS.md", "AGENTS.md/bad"));
+        assertEquals(2, down.size());
+        assertTrue(down.get(0).isSuccess());
+        assertFalse(down.get(1).isSuccess());
+    }
 }

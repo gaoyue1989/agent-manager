@@ -818,11 +818,13 @@ public class RemoteConfirmBridge {
         boolean isAgui = SessionUserStore.PROTOCOL_AGUI.equals(
             sessionUserStore.findProtocolBySession(sessionId));
         var aguiState = isAgui ? new AguiWakeState(sessionId, replyId) : null;
+        boolean aguiRunStarted = false;
         try {
             eventBus.beginTurn(sessionId);
             if (aguiState != null) {
                 emitAguiEvents(sessionId, replyId, "RUN_STARTED",
                     java.util.List.of(new AguiEvent.RunStarted(sessionId, replyId)));
+                aguiRunStarted = true;
             }
             var userId = sessionUserStore.findUserIdBySession(sessionId);
             var message = harvestViaToolOutput
@@ -855,6 +857,14 @@ public class RemoteConfirmBridge {
         } catch (Exception e) {
             log.error("[RemoteConfirmBridge] wake turn setup failed (sid={}, taskId={}): {}",
                 sessionId, taskId, e.getMessage(), e);
+            if (aguiState != null && aguiRunStarted) {
+                try {
+                    emitAguiError(sessionId, replyId, aguiState, String.valueOf(e.getMessage()));
+                } catch (Exception emitEx) {
+                    log.warn("[RemoteConfirmBridge] failed to emit AG-UI RUN_ERROR on setup failure (sid={}, taskId={}): {}",
+                        sessionId, taskId, emitEx.getMessage());
+                }
+            }
             finalizeTurn(sessionId, lease, finalized);
         }
     }

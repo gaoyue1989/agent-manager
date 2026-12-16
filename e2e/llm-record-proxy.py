@@ -85,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header(k, v)
             self.end_headers()
             while True:
-                chunk = resp.read(4096)
+                chunk = resp.read1(4096) if hasattr(resp, 'read1') else resp.read(4096)
                 if not chunk:
                     break
                 self.wfile.write(chunk)

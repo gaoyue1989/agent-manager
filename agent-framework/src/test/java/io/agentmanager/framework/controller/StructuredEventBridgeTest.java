@@ -167,4 +167,27 @@ class StructuredEventBridgeTest {
         assertEquals(100, modelEnds.get(0).getUsage().getInputTokens());
         assertEquals(20, modelEnds.get(0).getUsage().getOutputTokens());
     }
+
+    @Test
+    void structuredModelScopePropagatesAcrossBoundedElasticThreadHop() throws Exception {
+        var defaultModel = org.mockito.Mockito.mock(io.agentscope.core.model.Model.class);
+        org.mockito.Mockito.when(defaultModel.supportsNativeStructuredOutput()).thenReturn(true);
+        org.mockito.Mockito.when(defaultModel.supportsNativeStructuredOutputWithTools()).thenReturn(true);
+
+        var sessionModel = org.mockito.Mockito.mock(io.agentscope.core.model.Model.class);
+        org.mockito.Mockito.when(sessionModel.supportsNativeStructuredOutput()).thenReturn(false);
+        org.mockito.Mockito.when(sessionModel.supportsNativeStructuredOutputWithTools()).thenReturn(false);
+
+        var wrapper = new io.agentmanager.framework.service.RequestBodyLoggingModelWrapper(
+                defaultModel, () -> defaultModel);
+
+        Boolean nativeOnElastic;
+        try (var ignored = io.agentmanager.framework.service.RequestBodyLoggingModelWrapper.withStructuredModel(sessionModel)) {
+            nativeOnElastic = reactor.core.publisher.Mono.fromCallable(wrapper::supportsNativeStructuredOutput)
+                    .subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic())
+                    .block();
+        }
+        assertEquals(Boolean.FALSE, nativeOnElastic);
+        assertEquals(true, wrapper.supportsNativeStructuredOutput());
+    }
 }

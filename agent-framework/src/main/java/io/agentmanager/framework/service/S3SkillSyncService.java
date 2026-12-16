@@ -69,6 +69,7 @@ public class S3SkillSyncService {
     private final AtomicLong appliedRevision = new AtomicLong(-1L);
     private final AtomicLong publishedManifestRevision = new AtomicLong(-1L);
     private final AtomicBoolean manifestDirty = new AtomicBoolean(false);
+    private final AtomicLong dirtyGeneration = new AtomicLong(0L);
     private final AtomicBoolean bootstrapped = new AtomicBoolean(false);
     private final ReentrantLock localSyncLock = new ReentrantLock();
     private volatile ScheduledExecutorService pollExecutor;
@@ -130,6 +131,7 @@ public class S3SkillSyncService {
     }
 
     public void markManifestDirty() {
+        dirtyGeneration.incrementAndGet();
         manifestDirty.set(true);
     }
 
@@ -283,14 +285,15 @@ public class S3SkillSyncService {
         if (syncPostCommitFailSoft(newRev)) {
             publishManifestFailSoft(newRev);
         } else {
-            manifestDirty.set(true);
+            markManifestDirty();
         }
     }
 
     private record PreparedManifest(
             List<Map<String, Object>> skills,
             String fingerprint,
-            long capturedAppliedRevision) {
+            long capturedAppliedRevision,
+            long capturedDirtyGeneration) {
     }
 
     private void reconcileDirtyManifest(long currentRev) throws IOException {
@@ -303,24 +306,32 @@ public class S3SkillSyncService {
                 long applied = appliedRevision.get();
                 if ((prepared.capturedAppliedRevision() >= 0 && prepared.capturedAppliedRevision() < state.skillRevision)
                         || (applied >= 0 && applied < state.skillRevision)
-                        || applied != prepared.capturedAppliedRevision()) {
+                        || applied != prepared.capturedAppliedRevision()
+                        || dirtyGeneration.get() != prepared.capturedDirtyGeneration()) {
                     manifestDirty.set(true);
                     return state.skillRevision;
                 }
-                if (publishedManifestRevision.get() >= state.skillRevision) {
-                    state.skillRevision += 1;
-                    appliedRevision.accumulateAndGet(state.skillRevision, Math::max);
-                }
+                state.skillRevision += 1;
+                appliedRevision.accumulateAndGet(state.skillRevision, Math::max);
                 writeManifestJson(state.skillRevision, prepared);
                 publishedManifestRevision.accumulateAndGet(state.skillRevision, Math::max);
-                manifestDirty.set(false);
+                if (dirtyGeneration.get() == prepared.capturedDirtyGeneration()) {
+                    manifestDirty.set(false);
+                }
                 return state.skillRevision;
             });
             return;
         }
-        writeManifestJson(currentRev, prepared);
-        publishedManifestRevision.accumulateAndGet(currentRev, Math::max);
-        manifestDirty.set(false);
+        if (dirtyGeneration.get() != prepared.capturedDirtyGeneration()) {
+            manifestDirty.set(true);
+            return;
+        }
+        long nextVer = Math.max(currentRev, publishedManifestRevision.get()) + 1;
+        writeManifestJson(nextVer, prepared);
+        publishedManifestRevision.accumulateAndGet(nextVer, Math::max);
+        if (dirtyGeneration.get() == prepared.capturedDirtyGeneration()) {
+            manifestDirty.set(false);
+        }
     }
 
     public void publishManifest(long revision) throws IOException {
@@ -338,25 +349,31 @@ public class S3SkillSyncService {
                 long applied = appliedRevision.get();
                 if ((prepared.capturedAppliedRevision() >= 0 && prepared.capturedAppliedRevision() < state.skillRevision)
                         || (applied >= 0 && applied < state.skillRevision)
-                        || applied != prepared.capturedAppliedRevision()) {
+                        || applied != prepared.capturedAppliedRevision()
+                        || dirtyGeneration.get() != prepared.capturedDirtyGeneration()) {
                     manifestDirty.set(true);
                     return state.skillRevision;
                 }
                 writeManifestJson(state.skillRevision, prepared);
                 publishedManifestRevision.accumulateAndGet(state.skillRevision, Math::max);
-                manifestDirty.set(false);
+                if (dirtyGeneration.get() == prepared.capturedDirtyGeneration()) {
+                    manifestDirty.set(false);
+                }
                 return state.skillRevision;
             });
             return;
         }
         writeManifestJson(revision, prepared);
         publishedManifestRevision.accumulateAndGet(revision, Math::max);
-        manifestDirty.set(false);
+        if (dirtyGeneration.get() == prepared.capturedDirtyGeneration()) {
+            manifestDirty.set(false);
+        }
     }
 
     private PreparedManifest prepareManifestOutsideLock() throws IOException {
         localSyncLock.lock();
         try {
+            long capturedDirtyGen = dirtyGeneration.get();
             long capturedApplied = appliedRevision.get();
             if (!Files.isDirectory(skillsDir)) {
                 return null;
@@ -406,7 +423,7 @@ public class S3SkillSyncService {
             }
             var overlay = disabled.stream().sorted().map(n -> "disabled|" + n).toList();
             String fingerprint = PackageSourceFingerprint.digest(skillsDir, overlay);
-            return new PreparedManifest(manifestSkills, fingerprint, capturedApplied);
+            return new PreparedManifest(manifestSkills, fingerprint, capturedApplied, capturedDirtyGen);
         } finally {
             localSyncLock.unlock();
         }
@@ -431,7 +448,7 @@ public class S3SkillSyncService {
         try {
             publishManifest(revision);
         } catch (Exception e) {
-            manifestDirty.set(true);
+            markManifestDirty();
             log.warn("S3SkillSyncService publishManifest failed for revision {}: {}", revision, e.getMessage());
         }
     }

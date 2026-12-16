@@ -896,6 +896,22 @@ async function sendMessage() {
 
   const selectedModel = modelSelect ? modelSelect.value : 'system';
   const mode = ctx.state.getState('ui.streamMode') || 'channel';
+  if (mode !== 'a2a' && ctx.state.getState('ui.protocol') !== 'agui') {
+    const schemaElPre = document.getElementById('outputSchemaInput');
+    const schemaRawPre = schemaElPre && !schemaElPre.disabled ? schemaElPre.value.trim() : '';
+    if (schemaRawPre) {
+      try {
+        const parsedPre = JSON.parse(schemaRawPre);
+        if (!parsedPre || typeof parsedPre !== 'object' || Array.isArray(parsedPre)) {
+          ctx.utils.toast('Output Schema 必须是合法的 JSON Object', 'error');
+          return;
+        }
+      } catch (e) {
+        ctx.utils.toast('Output Schema JSON 解析失败: ' + e.message, 'error');
+        return;
+      }
+    }
+  }
   if (mode === 'a2a' && selectedModel && selectedModel !== 'system') {
     const ok = await bindSessionModel(sid, selectedModel);
     if (!ok) return;
@@ -1008,14 +1024,10 @@ async function sendChannelSingleStream(text, sid, fileIds, model) {
   };
 
   let outputSchema = undefined;
+  const isAguiProtocol = ctx.state.getState('ui.protocol') === 'agui';
   const schemaEl = document.getElementById('outputSchemaInput');
-  const schemaRaw = schemaEl ? schemaEl.value.trim() : '';
+  const schemaRaw = (!isAguiProtocol && schemaEl && !schemaEl.disabled) ? schemaEl.value.trim() : '';
   if (schemaRaw) {
-    if (ctx.state.getState('ui.protocol') === 'agui') {
-      ctx.utils.toast('AG-UI 协议暂不支持 Output Schema，请切换到 native 协议', 'error');
-      finishStream();
-      return;
-    }
     try {
       const parsed = JSON.parse(schemaRaw);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -1261,6 +1273,7 @@ function syncOutputSchemaAvailability() {
       : 'Output Schema (JSON, 可选)';
   }
   if (isAgui) {
+    input.value = '';
     box.open = false;
   }
 }
