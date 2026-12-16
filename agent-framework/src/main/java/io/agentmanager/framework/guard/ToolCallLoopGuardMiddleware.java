@@ -37,6 +37,8 @@ import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.middleware.ActingInput;
 import io.agentscope.core.middleware.MiddlewareBase;
 import io.agentscope.core.middleware.ReasoningInput;
+import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.model.ToolChoice;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.state.AgentState;
 import io.agentscope.core.tool.ToolResultMessageBuilder;
@@ -68,6 +70,21 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
         return state != null && state.hasHardStop();
     }
 
+    public static boolean isAllToolsDisabled(RuntimeContext ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        TurnToolLoopState state = ctx.get(TurnToolLoopState.class);
+        return state != null && state.isStripAllTools();
+    }
+
+    private static GenerateOptions withToolChoiceNone(GenerateOptions base) {
+        GenerateOptions override = GenerateOptions.builder()
+            .toolChoice(new ToolChoice.None())
+            .build();
+        return GenerateOptions.mergeOptions(override, base);
+    }
+
     @Override
     public Flux<AgentEvent> onReasoning(
         Agent agent,
@@ -90,9 +107,9 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
 
         if (turnState.isStripAllTools()) {
             recordMetric("all_tools", "tools_stripped");
-            log.warn("[tool-loop-guard][enforce] stripping all {} tool schemas after repeated hard stops (sid={})",
-                input.tools().size(), ctx.getSessionId());
-            return next.apply(new ReasoningInput(input.messages(), List.of(), input.options()));
+            log.warn("[tool-loop-guard][enforce] disabling tool calling via tool_choice=none after repeated hard stops (sid={}, tools={})",
+                ctx.getSessionId(), input.tools().size());
+            return next.apply(new ReasoningInput(input.messages(), input.tools(), withToolChoiceNone(input.options())));
         }
 
         Set<String> blocked = turnState.blockedToolsSnapshot();
@@ -109,6 +126,13 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
         }
         if (kept.size() == input.tools().size()) {
             return next.apply(input);
+        }
+
+        if (kept.isEmpty()) {
+            recordMetric("all_tools", "tools_stripped");
+            log.warn("[tool-loop-guard][enforce] disabling tool calling via tool_choice=none because all tools are blocked {} (sid={})",
+                blocked, ctx.getSessionId());
+            return next.apply(new ReasoningInput(input.messages(), input.tools(), withToolChoiceNone(input.options())));
         }
 
         recordMetric("blocked_tool", "tools_stripped");
@@ -133,15 +157,22 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
         List<ToolUseBlock> allowed = new ArrayList<>(input.toolCalls().size());
         List<InterceptedCall> intercepted = new ArrayList<>();
 
+        boolean stripAllAtBatchStart = turnState.isStripAllTools();
+        Set<String> blockedAtBatchStart = turnState.blockedToolsSnapshot();
+        Map<String, Boolean> batchHardStopByTool = new HashMap<>();
+        Set<String> blockedRetryRecordedInBatch = new HashSet<>();
+
         for (ToolUseBlock tub : input.toolCalls()) {
             String toolName = tub.getName() != null ? tub.getName() : "";
             if (mode == GuardConfig.GuardMode.ENFORCE
-                && (turnState.isStripAllTools() || turnState.isToolBlocked(toolName))) {
-                int interventionCount = turnState.incrementIntervention();
-                turnState.recordHardStop(toolName);
-                recordMetric("tool_blocked_retry", "tool_hard_stopped");
-                log.warn("[tool-loop-guard][enforce] intercepting blocked tool retry (sid={}, tool={}, intervention={})",
-                    ctx != null ? ctx.getSessionId() : null, toolName, interventionCount);
+                && (stripAllAtBatchStart || blockedAtBatchStart.contains(toolName))) {
+                if (blockedRetryRecordedInBatch.add(toolName)) {
+                    int interventionCount = turnState.incrementIntervention(toolName);
+                    turnState.recordHardStop(toolName);
+                    recordMetric("tool_blocked_retry", "tool_hard_stopped");
+                    log.warn("[tool-loop-guard][enforce] intercepting blocked tool retry (sid={}, tool={}, intervention={})",
+                        ctx != null ? ctx.getSessionId() : null, toolName, interventionCount);
+                }
                 intercepted.add(new InterceptedCall(tub, buildInterventionMessage(toolName, "tool_blocked_retry", true)));
                 continue;
             }
@@ -154,14 +185,21 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
                         ctx != null ? ctx.getSessionId() : null, toolName, loopType);
                     allowed.add(tub);
                 } else {
-                    int interventionCount = turnState.incrementIntervention();
-                    boolean hardStop = interventionCount > config.maxToolLoopInterventions();
-                    if (hardStop) {
-                        turnState.recordHardStop(toolName);
+                    Boolean existingHardStop = batchHardStopByTool.get(toolName);
+                    boolean hardStop;
+                    if (existingHardStop != null) {
+                        hardStop = existingHardStop;
+                    } else {
+                        int interventionCount = turnState.incrementIntervention(toolName);
+                        hardStop = interventionCount > config.maxToolLoopInterventions();
+                        batchHardStopByTool.put(toolName, hardStop);
+                        if (hardStop) {
+                            turnState.recordHardStop(toolName);
+                        }
+                        recordMetric(loopType, hardStop ? "tool_hard_stopped" : "tool_intercepted");
+                        log.warn("[tool-loop-guard][enforce] intercepting tool call (sid={}, tool={}, type={}, intervention={})",
+                            ctx != null ? ctx.getSessionId() : null, toolName, loopType, interventionCount);
                     }
-                    recordMetric(loopType, hardStop ? "tool_hard_stopped" : "tool_intercepted");
-                    log.warn("[tool-loop-guard][enforce] intercepting tool call (sid={}, tool={}, type={}, intervention={})",
-                        ctx != null ? ctx.getSessionId() : null, toolName, loopType, interventionCount);
                     intercepted.add(new InterceptedCall(tub, buildInterventionMessage(toolName, loopType, hardStop)));
                 }
             } else {
@@ -286,7 +324,7 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
         private final Set<String> blockedTools = new HashSet<>();
         private String lastFingerprint;
         private int consecutiveSameCount;
-        private int interventionCount;
+        private final Map<String, Integer> toolInterventionCounts = new HashMap<>();
         private int hardStopCount;
         private boolean stripAllTools;
 
@@ -399,8 +437,9 @@ public class ToolCallLoopGuardMiddleware implements MiddlewareBase {
             return p == pattern.length();
         }
 
-        synchronized int incrementIntervention() {
-            return ++interventionCount;
+        synchronized int incrementIntervention(String toolName) {
+            String key = toolName != null ? toolName : "";
+            return toolInterventionCounts.merge(key, 1, Integer::sum);
         }
 
         private boolean isPingPongCycle() {

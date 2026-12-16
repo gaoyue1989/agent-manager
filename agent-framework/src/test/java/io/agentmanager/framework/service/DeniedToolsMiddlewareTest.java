@@ -1,6 +1,8 @@
 package io.agentmanager.framework.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -132,5 +134,47 @@ class DeniedToolsMiddlewareTest {
         }).blockLast();
 
         assertSame(input, passed.get());
+    }
+
+    @Test
+    void promptSanitizerShouldRemoveDomainKnowledgeWhenAllFileReadSearchToolsDenied() {
+        var mw = new DeniedToolsMiddleware(List.of("read_file", "glob_files", "grep_files"));
+        assertTrue(mw.requiresPromptSanitization());
+        var sanitizer = mw.promptSanitizer();
+        assertEquals(0, sanitizer.order());
+
+        String prompt = "## AgentStateStore Context\nWorkspace: /workspace\n\n"
+            + "## Domain Knowledge\n"
+            + "The workspace `knowledge/` tree holds many detailed reference documents.\n"
+            + "For content not inlined here, open only the paths you need with read_file, grep, or glob (prefer targeted reads over loading entire trees into the reply).\n\n"
+            + "## Workspace Files (Injected)\nLoaded context.";
+
+        String sanitized = sanitizer.onSystemPrompt(null, null, prompt).block();
+        assertNotNull(sanitized);
+        assertFalse(sanitized.contains("## Domain Knowledge"));
+        assertFalse(sanitized.contains("read_file, grep, or glob"));
+        assertTrue(sanitized.contains("## AgentStateStore Context"));
+        assertTrue(sanitized.contains("## Workspace Files (Injected)"));
+    }
+
+    @Test
+    void promptSanitizerShouldTrimOnlyDeniedToolsFromDomainKnowledgePhrase() {
+        var mw = new DeniedToolsMiddleware(List.of("glob_files", "grep_files"));
+        assertTrue(mw.requiresPromptSanitization());
+
+        String prompt = "## Domain Knowledge\n"
+            + "For content not inlined here, open only the paths you need with read_file, grep, or glob (prefer targeted reads).";
+
+        String sanitized = mw.promptSanitizer().onSystemPrompt(null, null, prompt).block();
+        assertNotNull(sanitized);
+        assertTrue(sanitized.contains("with read_file (prefer targeted reads)."));
+        assertFalse(sanitized.contains("grep"));
+        assertFalse(sanitized.contains("glob"));
+    }
+
+    @Test
+    void promptSanitizerNotRequiredWhenFileSearchToolsAllowed() {
+        var mw = new DeniedToolsMiddleware(List.of("web_search", "load_skill_through_path"));
+        assertFalse(mw.requiresPromptSanitization());
     }
 }

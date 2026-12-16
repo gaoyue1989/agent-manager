@@ -6,6 +6,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,10 +21,16 @@ import io.agentscope.core.middleware.MiddlewareBase;
 import io.agentscope.core.middleware.ReasoningInput;
 import io.agentscope.core.model.ToolSchema;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 public class DeniedToolsMiddleware implements MiddlewareBase {
 
     private static final Logger log = LoggerFactory.getLogger(DeniedToolsMiddleware.class);
+    private static final Pattern DOMAIN_KNOWLEDGE_SECTION = Pattern.compile(
+        "(?m)^## Domain Knowledge\\r?\\n.*?(?=\\r?\\n## |\\z)",
+        Pattern.DOTALL
+    );
+    private static final String DOMAIN_KNOWLEDGE_TOOL_PHRASE = "with read_file, grep, or glob";
 
     private final Set<String> deniedTools;
 
@@ -41,6 +48,66 @@ public class DeniedToolsMiddleware implements MiddlewareBase {
 
     Set<String> deniedTools() {
         return deniedTools;
+    }
+
+    boolean requiresPromptSanitization() {
+        return isReadFileDenied() || isGlobDenied() || isGrepDenied();
+    }
+
+    MiddlewareBase promptSanitizer() {
+        return new MiddlewareBase() {
+            @Override
+            public int order() {
+                return 0;
+            }
+
+            @Override
+            public Mono<String> onSystemPrompt(Agent agent, RuntimeContext ctx, String currentPrompt) {
+                return Mono.justOrEmpty(sanitizeSystemPrompt(currentPrompt));
+            }
+        };
+    }
+
+    String sanitizeSystemPrompt(String prompt) {
+        if (prompt == null || prompt.isEmpty() || !requiresPromptSanitization()) {
+            return prompt;
+        }
+        boolean readDenied = isReadFileDenied();
+        boolean globDenied = isGlobDenied();
+        boolean grepDenied = isGrepDenied();
+
+        if (readDenied && globDenied && grepDenied) {
+            String stripped = DOMAIN_KNOWLEDGE_SECTION.matcher(prompt).replaceAll("");
+            return stripped.replaceAll("\n{3,}", "\n\n").strip();
+        }
+
+        if (!prompt.contains(DOMAIN_KNOWLEDGE_TOOL_PHRASE)) {
+            return prompt;
+        }
+        List<String> allowed = new ArrayList<>(3);
+        if (!readDenied) {
+            allowed.add("read_file");
+        }
+        if (!grepDenied) {
+            allowed.add("grep");
+        }
+        if (!globDenied) {
+            allowed.add("glob");
+        }
+        String replacement = "with " + String.join(" or ", allowed);
+        return prompt.replace(DOMAIN_KNOWLEDGE_TOOL_PHRASE, replacement);
+    }
+
+    private boolean isReadFileDenied() {
+        return deniedTools.contains("read_file");
+    }
+
+    private boolean isGlobDenied() {
+        return deniedTools.contains("glob") || deniedTools.contains("glob_files");
+    }
+
+    private boolean isGrepDenied() {
+        return deniedTools.contains("grep") || deniedTools.contains("grep_files");
     }
 
     @Override
