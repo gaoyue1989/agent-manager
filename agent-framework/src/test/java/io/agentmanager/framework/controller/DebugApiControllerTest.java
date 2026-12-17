@@ -449,6 +449,41 @@ class DebugApiControllerTest {
         assertTrue(!bound.getAllValues().contains(from), "不得原样绑定展示时区时间");
     }
 
+    @Test
+    void monitorEndpointsShouldDefaultToLastOneDayWhenTimeRangeOmitted() throws Exception {
+        stubConfirmTtl();
+        var conn = mock(Connection.class);
+        var ps = mock(PreparedStatement.class);
+        var rs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(ps);
+        when(ps.executeQuery()).thenReturn(rs);
+        when(rs.next()).thenReturn(false);
+
+        mockMvc.perform(get("/debug/monitor/overview"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.connected").value(true));
+        mockMvc.perform(get("/debug/monitor/tools"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.connected").value(true));
+        mockMvc.perform(get("/debug/monitor/sessions"))
+            .andExpect(status().isOk());
+        mockMvc.perform(get("/debug/monitor/messages"))
+            .andExpect(status().isOk());
+        mockMvc.perform(get("/debug/monitor/qa-export"))
+            .andExpect(status().isOk());
+
+        var sqlCap = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(conn, org.mockito.Mockito.atLeastOnce()).prepareStatement(sqlCap.capture());
+        var allSql = sqlCap.getAllValues();
+        assertTrue(allSql.stream().anyMatch(s -> s.contains("su.updated_at >= ?") && s.contains("su.updated_at <= ?")));
+        assertTrue(allSql.stream().anyMatch(s -> s.contains("su.created_at >= ?") && s.contains("su.created_at <= ?")));
+        assertTrue(allSql.stream().anyMatch(s -> s.contains("sm.created_at >= ?") && s.contains("sm.created_at <= ?")));
+        assertTrue(allSql.stream().anyMatch(s -> s.contains("t.created_at >= ?") && s.contains("t.created_at <= ?")));
+        assertTrue(allSql.stream().anyMatch(s -> s.contains("s.created_at >= ?") && s.contains("s.created_at <= ?")));
+        assertTrue(allSql.stream().anyMatch(s -> s.contains("ORDER BY su.session_id, sm.id LIMIT ?") && s.contains("sm.created_at >= ?")));
+    }
+
     /** 幽灵 slot（前缀/后缀都不在 session_user 中，如已清理会话的网关键）必须被忽略，不得计数 */
     @Test
     void monitorOverviewShouldIgnoreUnknownSlot() throws Exception {

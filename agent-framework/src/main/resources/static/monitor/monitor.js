@@ -24,17 +24,27 @@ let selectedTool = null;    // tools 视图：点击工具行筛选明细，再�
 let selectedSid = null;
 let detailSeq = 0;          // 详情请求序号：丢弃过期响应（快速切换会话时）
 let filterDebounce = null;
+let activePreset = '1d';
 
 const REFRESH_MS = 15000;
+const DEFAULT_PRESET_KEY = '1d';
+const TIME_PRESETS = [
+  { key: '1h', label: '近 1 小时', ms: 60 * 60 * 1000 },
+  { key: '1d', label: '近 1 天', ms: 24 * 60 * 60 * 1000 },
+  { key: '7d', label: '近 7 天', ms: 7 * 24 * 60 * 60 * 1000 },
+  { key: '30d', label: '近 30 天', ms: 30 * 24 * 60 * 60 * 1000 }
+];
 
 export default {
   mount(container, c) {
     ctx = c;
     container.innerHTML = render();
+    applyTimePreset(DEFAULT_PRESET_KEY);
     bindEvents();
     loadActiveList();
     refreshTimer = setInterval(() => {
       if (!autoRefresh) return;
+      if (activePreset) applyTimePreset(activePreset);
       loadActiveList();
     }, REFRESH_MS);
   },
@@ -49,6 +59,7 @@ export default {
     recentCalls = [];
     selectedTool = null;
     selectedSid = null;
+    activePreset = DEFAULT_PRESET_KEY;
   }
 };
 
@@ -57,7 +68,7 @@ function render() {
   <div class="module-page monitor-page">
     <div class="module-header">
       <h2>Monitor</h2>
-      <span class="sub" id="monitorUpdated">全部用户 · 会话与问答监控</span>
+      <span class="sub" id="monitorUpdated">全部用户 · 近 1 天 · 会话与问答监控</span>
     </div>
     <div class="monitor-stats" id="monitorStats"></div>
     <div class="monitor-toolbar">
@@ -70,6 +81,12 @@ function render() {
       <input id="monKeyword" class="input" type="text" spellcheck="false" placeholder="标题 / 会话 id 关键词">
       <input id="monContent" class="input" type="text" spellcheck="false"
              placeholder="对话内容关键词（模糊匹配）" style="display:none">
+      <div class="monitor-modes mon-presets" role="group" aria-label="快捷时间范围">
+        <button type="button" class="monitor-mode" data-preset="1h">近 1 小时</button>
+        <button type="button" class="monitor-mode active" data-preset="1d">近 1 天</button>
+        <button type="button" class="monitor-mode" data-preset="7d">近 7 天</button>
+        <button type="button" class="monitor-mode" data-preset="30d">近 30 天</button>
+      </div>
       <label class="mon-time">从&nbsp;<input id="monFrom" class="input" type="datetime-local"></label>
       <label class="mon-time">到&nbsp;<input id="monTo" class="input" type="datetime-local"></label>
       <select id="monLimit" class="input">
@@ -101,8 +118,7 @@ function bindEvents() {
     document.getElementById('monUser').value = '';
     document.getElementById('monKeyword').value = '';
     document.getElementById('monContent').value = '';
-    document.getElementById('monFrom').value = '';
-    document.getElementById('monTo').value = '';
+    applyTimePreset(DEFAULT_PRESET_KEY);
     document.getElementById('monLimit').value = '100';
     document.getElementById('monProblem').checked = false;
     selectedTool = null;
@@ -123,8 +139,18 @@ function bindEvents() {
       filterDebounce = setTimeout(loadActiveList, 350);
     });
   }
+  document.querySelectorAll('.mon-presets [data-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyTimePreset(btn.dataset.preset);
+      loadActiveList();
+    });
+  });
   for (const id of ['monFrom', 'monTo']) {
-    document.getElementById(id).addEventListener('change', loadActiveList);
+    document.getElementById(id).addEventListener('change', () => {
+      activePreset = null;
+      updatePresetButtons();
+      loadActiveList();
+    });
   }
   document.getElementById('monLimit').addEventListener('change', loadActiveList);
 }
@@ -154,6 +180,37 @@ function loadActiveList() {
 }
 
 /** 统计范围：用户 + 时间窗（空值 = 全部，交由后端按缺省处理） */
+function formatDateTimeLocal(date) {
+  const p = (n) => String(n).padStart(2, '0');
+  return date.getFullYear() + '-' + p(date.getMonth() + 1) + '-' + p(date.getDate())
+    + 'T' + p(date.getHours()) + ':' + p(date.getMinutes());
+}
+
+function presetLabel() {
+  const found = TIME_PRESETS.find((p) => p.key === activePreset);
+  return found ? found.label : '自定义时间';
+}
+
+function updatePresetButtons() {
+  document.querySelectorAll('.mon-presets [data-preset]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.preset === activePreset);
+  });
+}
+
+function applyTimePreset(key) {
+  const preset = TIME_PRESETS.find((p) => p.key === key) || TIME_PRESETS[1];
+  activePreset = preset.key;
+  const now = new Date();
+  const from = new Date(now.getTime() - preset.ms);
+  const fromEl = document.getElementById('monFrom');
+  const toEl = document.getElementById('monTo');
+  if (fromEl) fromEl.value = formatDateTimeLocal(from);
+  if (toEl) toEl.value = formatDateTimeLocal(now);
+  updatePresetButtons();
+  const stamp = document.getElementById('monitorUpdated');
+  if (stamp) stamp.textContent = '全部用户 · ' + preset.label + ' · 会话与问答监控';
+}
+
 function currentScopeFilters() {
   const user = document.getElementById('monUser').value.trim();
   const from = document.getElementById('monFrom').value;
@@ -276,7 +333,7 @@ async function loadSessions() {
     const stamp = document.getElementById('monitorUpdated');
     if (stamp) {
       const total = data.total != null ? data.total : sessions.length;
-      stamp.textContent = '全部用户 · ' + (data.onlyProblem ? '仅异常 · ' : '') + '共 ' + total + ' 条'
+      stamp.textContent = '全部用户 · ' + presetLabel() + ' · ' + (data.onlyProblem ? '仅异常 · ' : '') + '共 ' + total + ' 条'
         + (data.hasMore ? '（显示前 ' + sessions.length + ' 条，请缩小范围）' : '')
         + ' · ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
     }
@@ -348,7 +405,7 @@ async function loadMessages() {
     const stamp = document.getElementById('monitorUpdated');
     if (stamp) {
       const total = data.total != null ? data.total : messages.length;
-      stamp.textContent = '全部用户 · 对话日志 · 共 ' + total + ' 条'
+      stamp.textContent = '全部用户 · ' + presetLabel() + ' · 对话日志 · 共 ' + total + ' 条'
         + (data.scan_capped ? '（扫描已达上限，请缩小时间范围）' : '')
         + (data.hasMore ? '（显示前 ' + messages.length + ' 条）' : '')
         + ' · ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
@@ -444,7 +501,7 @@ async function loadTools() {
     recentCalls = data.recent || [];
     const stamp = document.getElementById('monitorUpdated');
     if (stamp) {
-      stamp.textContent = '工具调用 · ' + tools.length + ' 个工具 · 明细 ' + recentCalls.length + ' 条'
+      stamp.textContent = '全部用户 · ' + presetLabel() + ' · 工具调用 · ' + tools.length + ' 个工具 · 明细 ' + recentCalls.length + ' 条'
         + ' · ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
     }
     if (tools.length === 0) {

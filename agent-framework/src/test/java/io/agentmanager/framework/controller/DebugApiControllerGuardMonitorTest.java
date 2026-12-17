@@ -142,4 +142,30 @@ class DebugApiControllerGuardMonitorTest {
         assertTrue(itemsSql.contains("g.id < ?"));
         assertFalse(itemsSql.contains("request_json"));
     }
+
+    @Test
+    void monitorGuardDefaultsToLastOneDayWhenFromOmitted() throws Exception {
+        Connection conn = mock(Connection.class);
+        PreparedStatement itemsPs = mock(PreparedStatement.class);
+        ResultSet itemsRs = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(conn);
+        when(conn.prepareStatement(anyString())).thenReturn(itemsPs);
+        when(itemsPs.executeQuery()).thenReturn(itemsRs);
+        when(itemsRs.next()).thenReturn(false);
+
+        var result = mockMvc.perform(get("/debug/monitor/guard")
+                .param("includeSummary", "false")
+                .param("to", "2026-12-16 12:00:00"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.connected").value(true))
+            .andExpect(jsonPath("$.window_clamped").value(false))
+            .andReturn();
+
+        var body = new com.fasterxml.jackson.databind.ObjectMapper()
+            .readTree(result.getResponse().getContentAsString());
+        var from = java.time.OffsetDateTime.parse(body.path("from").asText()).toInstant();
+        var to = java.time.OffsetDateTime.parse(body.path("to").asText()).toInstant();
+        org.junit.jupiter.api.Assertions.assertEquals(
+            java.time.Duration.ofDays(1), java.time.Duration.between(from, to));
+    }
 }

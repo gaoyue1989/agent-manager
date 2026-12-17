@@ -79,6 +79,7 @@ public class DebugApiController {
     private static final java.util.Set<String> STATS_TABLES = java.util.Set.of("agent_state", "agent_fs", "file_asset");
     /** 运营监控：跨用户会话列表返回上限（防大库拖垮调试页） */
     private static final int MONITOR_SESSION_MAX_LIMIT = 500;
+    private static final long MONITOR_DEFAULT_WINDOW_DAYS = 1L;
     /** 运营监控「只看异常」时的扫描上限：异常标记需在内存判定，避免无界扫描 */
     private static final int MONITOR_PROBLEM_SCAN_LIMIT = 2000;
     /** 运营监控：对话日志返回上限（与会话列表同口径） */
@@ -285,7 +286,7 @@ public class DebugApiController {
             @RequestParam(value = "userId", required = false) String userId,
             @RequestParam(value = "from", required = false) String from,
             @RequestParam(value = "to", required = false) String to) {
-        var scope = new MonitorScope(userId, from, to);
+        var scope = resolveMonitorScope(userId, from, to);
         var result = new LinkedHashMap<String, Object>();
         try (var conn = dataSource.getConnection()) {
             var sessionParams = new ArrayList<String>();
@@ -384,7 +385,7 @@ public class DebugApiController {
             @RequestParam(value = "to", required = false) String to) {
         int limit = limitParam == null ? 50
             : Math.max(1, Math.min(limitParam, MONITOR_TOOL_RECENT_MAX_LIMIT));
-        var scope = new MonitorScope(userId, from, to);
+        var scope = resolveMonitorScope(userId, from, to);
         var result = new LinkedHashMap<String, Object>();
         try (Connection conn = dataSource.getConnection()) {
             var tools = new ArrayList<Map<String, Object>>();
@@ -485,7 +486,7 @@ public class DebugApiController {
         }
         java.time.Instant fromInstant = TimeDisplay.parseQueryBoundToInstant(from, false);
         if (fromInstant == null) {
-            fromInstant = toInstant.minus(7, java.time.temporal.ChronoUnit.DAYS);
+            fromInstant = toInstant.minus(MONITOR_DEFAULT_WINDOW_DAYS, java.time.temporal.ChronoUnit.DAYS);
         }
         boolean windowClamped = false;
         java.time.Instant minAllowedFrom = toInstant.minus(30, java.time.temporal.ChronoUnit.DAYS);
@@ -704,7 +705,8 @@ public class DebugApiController {
         var safeOffset = Math.max(offset, 0);
         var rows = new ArrayList<Map<String, Object>>();
         try (var conn = dataSource.getConnection()) {
-            var problems = loadMonitorProblems(conn, new MonitorScope(userId, from, to));
+            var scope = resolveMonitorScope(userId, from, to);
+            var problems = loadMonitorProblems(conn, scope);
 
             var sql = new StringBuilder(
                 "SELECT su.session_id, su.user_id, su.remark, su.model, su.created_at, "
@@ -723,16 +725,7 @@ public class DebugApiController {
                 params.add(kw);
                 params.add(kw);
             }
-            String fromUtc = TimeDisplay.parseQueryBoundToUtcSql(from, false);
-            if (fromUtc != null) {
-                sql.append("AND su.updated_at >= ? ");
-                params.add(fromUtc);
-            }
-            String toUtc = TimeDisplay.parseQueryBoundToUtcSql(to, true);
-            if (toUtc != null) {
-                sql.append("AND su.updated_at <= ? ");
-                params.add(toUtc);
-            }
+            appendTimeScope(sql, params, scope, "su.updated_at");
             sql.append("GROUP BY su.session_id, su.user_id, su.remark, su.model, su.created_at, su.updated_at ");
             sql.append("ORDER BY GREATEST(su.updated_at, COALESCE(MAX(a.updated_at), su.created_at)) DESC ");
             sql.append("LIMIT ?");
@@ -842,24 +835,7 @@ public class DebugApiController {
                 sql.append("AND su.user_id = ? ");
                 params.add(userId.trim());
             }
-            if (from != null && !from.isBlank()) {
-                var fromUtc = TimeDisplay.parseQueryBoundToUtcSql(from, false);
-                if (fromUtc != null) {
-                    sql.append("AND sm.created_at >= ? ");
-                    params.add(fromUtc);
-                } else {
-                    log.warn("ignoring unparseable monitor messages from={}", from);
-                }
-            }
-            if (to != null && !to.isBlank()) {
-                var toUtc = TimeDisplay.parseQueryBoundToUtcSql(to, true);
-                if (toUtc != null) {
-                    sql.append("AND sm.created_at <= ? ");
-                    params.add(toUtc);
-                } else {
-                    log.warn("ignoring unparseable monitor messages to={}", to);
-                }
-            }
+            appendTimeScope(sql, params, resolveMonitorScope(userId, from, to), "sm.created_at");
             if (kw != null) {
                 // 正文在 JSON 中可能被转义（引号/反斜杠）：原样与 JSON 转义两种形态都粗筛，
                 // 最终命中由下方正文精确包含判定，LIKE 只负责缩小扫描面。
@@ -976,6 +952,7 @@ public class DebugApiController {
             @RequestParam(value = "to", required = false) String to,
             @RequestParam(value = "keyword", required = false) String keyword) {
         var kw = keyword != null && !keyword.isBlank() ? keyword.trim() : null;
+        var scope = resolveMonitorScope(userId, from, to);
         var toInstant = TimeDisplay.parseQueryBoundToInstant(to, true);
         if (to != null && !to.isBlank() && toInstant == null) {
             log.warn("monitor qa export: invalid to={} — 忽略时间上界", to);
@@ -996,13 +973,13 @@ public class DebugApiController {
                 sql.append("AND su.user_id = ? ");
                 params.add(userId.trim());
             }
-            if (from != null && !from.isBlank()) {
-                var fromUtc = TimeDisplay.parseQueryBoundToUtcSql(from, false);
+            if (scope.hasFrom()) {
+                var fromUtc = TimeDisplay.parseQueryBoundToUtcSql(scope.from(), false);
                 if (fromUtc != null) {
                     sql.append("AND sm.created_at >= ? ");
                     params.add(fromUtc);
                 } else {
-                    log.warn("ignoring unparseable qa-export from={}", from);
+                    log.warn("ignoring unparseable qa-export from={}", scope.from());
                 }
             }
             sql.append("ORDER BY su.session_id, sm.id LIMIT ?");
@@ -1403,6 +1380,23 @@ public class DebugApiController {
     }
 
     /** 追加 session_user 用户条件（别名固定 su） */
+    private static MonitorScope resolveMonitorScope(String userId, String from, String to) {
+        var resolvedFrom = from;
+        var resolvedTo = to;
+        if (resolvedFrom == null || resolvedFrom.isBlank()) {
+            var toInstant = TimeDisplay.parseQueryBoundToInstant(resolvedTo, true);
+            if (toInstant == null) {
+                toInstant = java.time.Instant.now();
+                if (resolvedTo == null || resolvedTo.isBlank()) {
+                    resolvedTo = TimeDisplay.format(toInstant);
+                }
+            }
+            resolvedFrom = TimeDisplay.format(
+                toInstant.minus(MONITOR_DEFAULT_WINDOW_DAYS, java.time.temporal.ChronoUnit.DAYS));
+        }
+        return new MonitorScope(userId, resolvedFrom, resolvedTo);
+    }
+
     private static void appendUserScope(StringBuilder sql, List<String> params, MonitorScope scope) {
         if (scope.hasUser()) {
             sql.append("AND su.user_id = ? ");
