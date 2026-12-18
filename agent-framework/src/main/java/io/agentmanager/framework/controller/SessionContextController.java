@@ -43,7 +43,7 @@ public class SessionContextController {
         this.sessionAccessGuard = sessionAccessGuard;
     }
 
-    public record InjectRequest(String key, String title, String content) {
+    public record InjectRequest(String key, String title, String content, String protocol) {
     }
 
     @PostMapping("/{sessionId}/context")
@@ -51,9 +51,19 @@ public class SessionContextController {
             @PathVariable String sessionId,
             @RequestHeader(value = "X-User-Id", required = false) String headerUserId,
             @RequestBody InjectRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("请求体不能为空");
+        }
+        var protocol = request.protocol() == null || request.protocol().isBlank()
+            ? SessionUserStore.PROTOCOL_NATIVE : request.protocol().strip();
+        if (!SessionUserStore.PROTOCOL_NATIVE.equals(protocol)
+            && !SessionUserStore.PROTOCOL_AGUI.equals(protocol)) {
+            throw new IllegalArgumentException("protocol 必须是 native 或 agui");
+        }
         var sid = PathSafe.sanitize(sessionId);
         var requester = requester(headerUserId);
-        var outcome = sessionContextStore.upsert(sid, requester, request.key(), request.title(), request.content());
+        var outcome = sessionContextStore.upsert(sid, requester, request.key(), request.title(), request.content(),
+            protocol);
         if (outcome instanceof UpsertOutcome.EntryLimitExceeded limit) {
             var body = new LinkedHashMap<String, Object>();
             body.put("error", "context_entry_limit_exceeded");
@@ -81,6 +91,7 @@ public class SessionContextController {
             sid, accepted.key(), accepted.contentChars(), accepted.totalChars(), accepted.created());
         var body = new LinkedHashMap<String, Object>();
         body.put("sessionId", sid);
+        body.put("protocol", protocol);
         body.put("key", accepted.key());
         body.put("title", accepted.title());
         body.put("contentChars", accepted.contentChars());

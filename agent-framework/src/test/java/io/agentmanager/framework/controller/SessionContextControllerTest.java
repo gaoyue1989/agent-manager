@@ -68,7 +68,7 @@ class SessionContextControllerTest {
 
     @Test
     void injectCreatesTheEntryForTheRequester() throws Exception {
-        when(store.upsert("s-1", "u-9", "headline", "今日头条", "abc")).thenReturn(
+        when(store.upsert("s-1", "u-9", "headline", "今日头条", "abc", SessionUserStore.PROTOCOL_NATIVE)).thenReturn(
             new UpsertOutcome.Accepted("headline", "今日头条", 3, 3, 30_000, true));
 
         mockMvc.perform(post("/threads/s-1/context").header("X-User-Id", "u-9")
@@ -86,8 +86,43 @@ class SessionContextControllerTest {
     }
 
     @Test
+    void injectWithProtocolBindsTheClaimedSessionProtocol() throws Exception {
+        when(store.upsert("s-new", "u-9", "headline", "t", "abc", SessionUserStore.PROTOCOL_AGUI)).thenReturn(
+            new UpsertOutcome.Accepted("headline", "t", 3, 3, 30_000, true));
+
+        mockMvc.perform(post("/threads/s-new/context").header("X-User-Id", "u-9")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"key\":\"headline\",\"title\":\"t\",\"content\":\"abc\",\"protocol\":\"agui\"}"))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.protocol").value("agui"));
+
+        verify(store).upsert("s-new", "u-9", "headline", "t", "abc", SessionUserStore.PROTOCOL_AGUI);
+    }
+
+    @Test
+    void injectWithoutProtocolBindsNativeForBackwardCompatibility() throws Exception {
+        when(store.upsert("s-1", "u-9", "headline", "t", "abc", SessionUserStore.PROTOCOL_NATIVE)).thenReturn(
+            new UpsertOutcome.Accepted("headline", "t", 3, 3, 30_000, true));
+
+        mockMvc.perform(post("/threads/s-1/context").header("X-User-Id", "u-9")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body("headline", "t", "abc")))
+            .andExpect(status().isCreated());
+
+        verify(store).upsert("s-1", "u-9", "headline", "t", "abc", SessionUserStore.PROTOCOL_NATIVE);
+    }
+
+    @Test
+    void injectRejectsAnUnknownProtocol() throws Exception {
+        mockMvc.perform(post("/threads/s-1/context").header("X-User-Id", "u-9")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"key\":\"headline\",\"title\":\"t\",\"content\":\"abc\",\"protocol\":\"bogus\"}"))
+            .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void injectAnswersOkWhenTheKeyAlreadyExists() throws Exception {
-        when(store.upsert(eq("s-1"), eq("u-9"), eq("headline"), any(), eq("abc")))
+        when(store.upsert(eq("s-1"), eq("u-9"), eq("headline"), any(), eq("abc"), eq(SessionUserStore.PROTOCOL_NATIVE)))
             .thenReturn(new UpsertOutcome.Accepted("headline", "今日头条", 3, 3, 30_000, false));
 
         mockMvc.perform(post("/threads/s-1/context").header("X-User-Id", "u-9")
@@ -99,7 +134,7 @@ class SessionContextControllerTest {
 
     @Test
     void injectWithoutTheIdentityHeaderActsAsTheAnonymousRequester() throws Exception {
-        when(store.upsert(eq("s-1"), eq("debug-user"), eq("k"), isNull(), eq("a")))
+        when(store.upsert(eq("s-1"), eq("debug-user"), eq("k"), isNull(), eq("a"), eq(SessionUserStore.PROTOCOL_NATIVE)))
             .thenReturn(new UpsertOutcome.Accepted("k", "k", 1, 1, 30_000, true));
 
         mockMvc.perform(post("/threads/s-1/context")
@@ -111,9 +146,9 @@ class SessionContextControllerTest {
 
     @Test
     void injectNormalizesTheRequesterTheSameWayChatDoes() throws Exception {
-        when(store.upsert(eq("s-1"), eq("u_9"), eq("k"), isNull(), eq("a")))
+        when(store.upsert(eq("s-1"), eq("u_9"), eq("k"), isNull(), eq("a"), eq(SessionUserStore.PROTOCOL_NATIVE)))
             .thenReturn(new UpsertOutcome.Accepted("k", "k", 1, 1, 30_000, true));
-        when(store.upsert(eq("s-1"), eq("u-" + "x".repeat(126)), eq("k"), isNull(), eq("a")))
+        when(store.upsert(eq("s-1"), eq("u-" + "x".repeat(126)), eq("k"), isNull(), eq("a"), eq(SessionUserStore.PROTOCOL_NATIVE)))
             .thenReturn(new UpsertOutcome.Accepted("k", "k", 1, 1, 30_000, true));
 
         mockMvc.perform(post("/threads/s-1/context").header("X-User-Id", "u:9")
@@ -128,7 +163,7 @@ class SessionContextControllerTest {
 
     @Test
     void injectNeverActsAsThePlaceholderIdentity() throws Exception {
-        when(store.upsert(eq("s-1"), eq("debug-user"), eq("k"), isNull(), eq("a")))
+        when(store.upsert(eq("s-1"), eq("debug-user"), eq("k"), isNull(), eq("a"), eq(SessionUserStore.PROTOCOL_NATIVE)))
             .thenReturn(new UpsertOutcome.Accepted("k", "k", 1, 1, 30_000, true));
 
         mockMvc.perform(post("/threads/s-1/context").header("X-User-Id", "***")
@@ -141,7 +176,7 @@ class SessionContextControllerTest {
 
     @Test
     void injectSanitizesTheSessionIdLikeEveryOtherThreadEndpoint() throws Exception {
-        when(store.upsert(eq("s_1"), eq("u-9"), eq("k"), isNull(), eq("a")))
+        when(store.upsert(eq("s_1"), eq("u-9"), eq("k"), isNull(), eq("a"), eq(SessionUserStore.PROTOCOL_NATIVE)))
             .thenReturn(new UpsertOutcome.Accepted("k", "k", 1, 1, 30_000, true));
 
         mockMvc.perform(post("/threads/s:1/context").header("X-User-Id", "u-9")
@@ -153,7 +188,7 @@ class SessionContextControllerTest {
 
     @Test
     void injectHidesAForeignSession() throws Exception {
-        when(store.upsert(any(), any(), any(), any(), any())).thenReturn(new UpsertOutcome.NotOwned());
+        when(store.upsert(any(), any(), any(), any(), any(), any())).thenReturn(new UpsertOutcome.NotOwned());
 
         mockMvc.perform(post("/threads/s-1/context").header("X-User-Id", "u-1")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -164,7 +199,7 @@ class SessionContextControllerTest {
 
     @Test
     void injectReportsAnExhaustedBudgetWith413() throws Exception {
-        when(store.upsert(any(), any(), any(), any(), any()))
+        when(store.upsert(any(), any(), any(), any(), any(), any()))
             .thenReturn(new UpsertOutcome.BudgetExceeded(5_000, 31_000, 30_000));
 
         mockMvc.perform(post("/threads/s-1/context").header("X-User-Id", "u-1")
@@ -200,7 +235,7 @@ class SessionContextControllerTest {
 
     @Test
     void injectSurfacesStorageUnavailableAs503() throws Exception {
-        when(store.upsert(any(), any(), any(), any(), any()))
+        when(store.upsert(any(), any(), any(), any(), any(), any()))
             .thenThrow(new SessionContextStore.StorageException("down", null));
 
         mockMvc.perform(post("/threads/s-1/context").header("X-User-Id", "u-1")
@@ -331,7 +366,7 @@ class SessionContextControllerTest {
 
     @Test
     void injectRejectsEntryLimitExceededWith413() throws Exception {
-        when(store.upsert("s-1", "u-1", "k51", "t51", "body"))
+        when(store.upsert("s-1", "u-1", "k51", "t51", "body", SessionUserStore.PROTOCOL_NATIVE))
             .thenReturn(new UpsertOutcome.EntryLimitExceeded(51, 50));
 
         mockMvc.perform(post("/threads/s-1/context")
