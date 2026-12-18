@@ -946,4 +946,58 @@ class AgentRuntimeServiceHitlTest {
 
         verify(confirmContextStore).put(eq("acme-test-agent__t1"), anyList(), any(), any(), any(), any());
     }
+    @Test
+    void storeConfirmContextShouldPersistConnectorsSnapshot() {
+        when(confirmContextStore.findUnconsumedRemote(anyString())).thenReturn(List.of());
+        var connectors = List.of(
+            new io.agentmanager.framework.connector.ConnectorSpec("jira", "1.2.0"));
+        service.storeConfirmContext(SID, askEvent("reply-1", toolUseBlock("call-1")),
+            List.of("ops"), "prompt", "{}", connectors);
+        verify(confirmContextStore).put(eq("acme-test-agent__t1"), anyList(), eq("reply-1"),
+            any(), any(), eq(List.of("ops")), eq("prompt"), eq("{}"), eq(connectors));
+    }
+
+    @Test
+    void pendingTurnConnectorsShouldPreferUnconsumedThenFallbackConsumed() {
+        var connectors = List.of(new io.agentmanager.framework.connector.ConnectorSpec("jira", "1.2.0"));
+        var row = new ConfirmContextStore.PendingConfirm(
+            "acme-test-agent__t1", ConfirmContextStore.LOCAL_KEY, "reply-1",
+            List.of(toolUseBlock("call-1")), Instant.now(), null, null, null,
+            List.of("ops"), null, null, connectors);
+        when(confirmContextStore.findPending("acme-test-agent__t1", ConfirmContextStore.LOCAL_KEY))
+            .thenReturn(java.util.Optional.of(row));
+        assertEquals(connectors, service.pendingTurnConnectors(SID));
+
+        when(confirmContextStore.findPending("acme-test-agent__t1", ConfirmContextStore.LOCAL_KEY))
+            .thenReturn(java.util.Optional.empty());
+        when(confirmContextStore.findLastConsumedLocal("acme-test-agent__t1"))
+            .thenReturn(java.util.Optional.of(row));
+        assertEquals(connectors, service.pendingTurnConnectors(SID));
+    }
+
+    @Test
+    void resumeConfirmShouldRestoreConnectorsSnapshotIntoResumeMessage() {
+        var connectors = List.of(new io.agentmanager.framework.connector.ConnectorSpec("jira", "1.2.0"));
+        var tableBlock = new ToolUseBlock("call-1", "mcp__jira__v1-2-0__search",
+            Map.of("q", "x"), null, null, io.agentscope.core.message.ToolCallState.ASKING);
+        when(confirmContextStore.findPending(anyString())).thenReturn(
+            java.util.Optional.of(new ConfirmContextStore.PendingConfirm(
+                "acme-test-agent__t1", ConfirmContextStore.LOCAL_KEY, "reply-1",
+                List.of(tableBlock), Instant.now(), null, null, null,
+                List.of("ops"), "prompt", null, connectors)));
+        when(agent.streamEvents(anyList(), any(RuntimeContext.class))).thenReturn(Flux.empty());
+        var svc = new AgentRuntimeService(OAF, agent, List.of(), confirmContextStore);
+
+        svc.resumeWithConfirmEvents(SID, null, List.of(
+            Map.<String, Object>of("tool_call_id", "call-1", "confirmed", true)), null)
+            .collectList().block();
+
+        @SuppressWarnings("unchecked")
+        var captor = org.mockito.ArgumentCaptor.forClass((Class<List<Msg>>) (Class<?>) List.class);
+        verify(agent).streamEvents(captor.capture(), any(RuntimeContext.class));
+        var metadata = captor.getValue().get(0).getMetadata();
+        assertEquals(connectors, metadata.get(ConnectorToolFilterMiddleware.METADATA_CONNECTORS_KEY));
+        assertEquals(List.of("ops"), metadata.get(SkillFilterMiddleware.METADATA_SKILLS_KEY));
+        assertEquals("prompt", metadata.get(TurnSystemPromptMiddleware.METADATA_SYSTEM_PROMPT_KEY));
+    }
 }
