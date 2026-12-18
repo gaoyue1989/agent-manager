@@ -21,6 +21,11 @@ import org.yaml.snakeyaml.Yaml;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import io.agentmanager.framework.connector.ConnectorDefinition;
+import io.agentmanager.framework.connector.ConnectorException;
+import io.agentmanager.framework.connector.ConnectorMcpServerSpec;
+import io.agentmanager.framework.connector.DynamicCompositeMcpClient;
+import io.agentmanager.framework.connector.DynamicMcpTool;
 import io.agentmanager.framework.mcp.ChatRequestHeaders;
 import io.agentmanager.framework.mcp.DirectReturnMcpTool;
 import io.agentmanager.framework.mcp.McpUserHeaderCustomizer;
@@ -133,6 +138,14 @@ public class McpToolRegistrar {
     record SyntheticServer(OafConfig.McpServerConfig config, Supplier<McpClientWrapper> factory) {}
 
     private final Map<String, SyntheticServer> syntheticRegistry = new ConcurrentHashMap<>();
+
+    private final Object dynamicLock = new Object();
+    private final Map<String, McpClientWrapper> dynamicClients = new ConcurrentHashMap<>();
+    private final java.util.WeakHashMap<Toolkit, Map<String, String>> dynamicToolkitChecksums = new java.util.WeakHashMap<>();
+    private final java.util.WeakHashMap<Toolkit, Map<String, List<String>>> dynamicToolkitTools = new java.util.WeakHashMap<>();
+    private final Map<String, String> dynamicToolToServer = new ConcurrentHashMap<>();
+    private final Map<String, ToolInfo> dynamicToolInfos = new ConcurrentHashMap<>();
+    private final Set<String> dynamicServers = ConcurrentHashMap.newKeySet();
 
     private final io.agentmanager.framework.config.OafConfigHolder oafConfigHolder;
 
@@ -1731,6 +1744,256 @@ public class McpToolRegistrar {
             return null;
         }
         return "Bearer " + resolveEnv(token);
+    }
+
+    public String registerDynamicConnector(Toolkit toolkit, ConnectorDefinition definition,
+                                           Map<String, String> credentials) {
+        return registerDynamicConnector(toolkit, definition, credentials, null);
+    }
+
+    String registerDynamicConnector(Toolkit toolkit, ConnectorDefinition definition,
+                                    Map<String, String> credentials,
+                                    java.util.function.Function<ConnectorMcpServerSpec, McpClientWrapper> clientFactory) {
+        if (toolkit == null) {
+            throw new ConnectorException("connector_unavailable", "连接器初始化失败: 运行时尚未就绪");
+        }
+        var serverName = definition.serverName();
+        synchronized (dynamicLock) {
+            var checksumMap = dynamicToolkitChecksums.computeIfAbsent(toolkit, k -> new LinkedHashMap<>());
+            if (definition.checksum().equals(checksumMap.get(serverName))) {
+                return serverName;
+            }
+            cleanupDynamicServer(toolkit, serverName);
+            var wrapperKey = serverName + "@" + definition.checksum();
+            var composite = dynamicClients.get(wrapperKey);
+            if (composite == null) {
+                composite = buildDynamicComposite(serverName, definition, credentials, clientFactory);
+                dynamicClients.put(wrapperKey, composite);
+            }
+            var serverTools = ((DynamicCompositeMcpClient) composite).listServerTools();
+            var mergedPermissions = new LinkedHashMap<String, String>();
+            var mergedRule = mergeDynamicUserHeaders(definition);
+            boolean allReadOnly = !definition.servers().isEmpty();
+            for (var server : definition.servers()) {
+                allReadOnly = allReadOnly && server.readOnly();
+                mergedPermissions.putAll(server.toolPermissions());
+            }
+            var registeredInToolkit = new ArrayList<String>();
+            try {
+                for (var entry : serverTools) {
+                    var serverSpec = entry.spec();
+                    for (var tool : entry.tools()) {
+                        if (serverSpec.enabledTools() != null && !serverSpec.enabledTools().contains(tool.name())) {
+                            continue;
+                        }
+                        if (serverSpec.disabledTools().contains(tool.name())) {
+                            continue;
+                        }
+                        var fullName = mcpNamePrefix(serverName) + tool.name();
+                        var behavior = serverSpec.toolPermissions().getOrDefault(tool.name(), "allow");
+                        var dynamicTool = new DynamicMcpTool(
+                            fullName,
+                            tool.name(),
+                            tool.description() != null ? tool.description() : "",
+                            io.agentscope.core.tool.mcp.McpTool.convertMcpSchemaToParameters(
+                                tool.inputSchema(), java.util.Collections.emptySet()),
+                            tool.outputSchema() != null
+                                ? new ConcurrentHashMap<>(tool.outputSchema()) : null,
+                            composite,
+                            serverName,
+                            serverSpec.readOnly(),
+                            behavior);
+                        boolean direct = serverSpec.directReturn().contains(tool.name());
+                        toolkit.registerTool(direct ? new DirectReturnMcpTool(dynamicTool) : dynamicTool);
+                        registeredInToolkit.add(fullName);
+                        var uiUri = discoverUiResourceUri(tool);
+                        var info = new ToolInfo(tool.name(), fullName,
+                            tool.description() != null ? tool.description() : "",
+                            serverName, uiUri, uiUri != null ? "auto" : null, false, direct);
+                        registeredTools.put(serverName + ":" + tool.name(), info);
+                        destructiveHints.put(serverName + ":" + tool.name(),
+                            tool.annotations() != null && Boolean.TRUE.equals(tool.annotations().destructiveHint()));
+                        dynamicToolToServer.put(fullName, serverName);
+                        dynamicToolInfos.put(fullName, info);
+                    }
+                }
+                toolPermissions.put(serverName, Map.copyOf(mergedPermissions));
+                readOnlyServers.put(serverName, allReadOnly);
+                userHeaderRules.put(serverName, mergedRule);
+                dynamicServers.add(serverName);
+                checksumMap.put(serverName, definition.checksum());
+                var toolsMap = dynamicToolkitTools.computeIfAbsent(toolkit, k -> new LinkedHashMap<>());
+                toolsMap.put(serverName, List.copyOf(registeredInToolkit));
+                return serverName;
+            } catch (ConnectorException e) {
+                rollbackDynamicTools(toolkit, registeredInToolkit, serverName);
+                throw e;
+            } catch (RuntimeException e) {
+                rollbackDynamicTools(toolkit, registeredInToolkit, serverName);
+                throw new ConnectorException("connector_unavailable", "连接器初始化失败: " + e.getClass().getSimpleName(), e);
+            }
+        }
+    }
+
+    private McpClientWrapper buildDynamicComposite(String serverName, ConnectorDefinition definition,
+                                                   Map<String, String> credentials,
+                                                   java.util.function.Function<ConnectorMcpServerSpec, McpClientWrapper> clientFactory) {
+        var delegates = new ArrayList<DynamicCompositeMcpClient.ServerDelegate>();
+        int index = 0;
+        for (var server : definition.servers()) {
+            McpClientWrapper base;
+            if (clientFactory != null) {
+                base = clientFactory.apply(server);
+            } else {
+                base = buildDynamicServerClient(serverName + "#" + index, server, credentials);
+            }
+            if (base == null) {
+                throw new ConnectorException("connector_unavailable", "连接器初始化失败");
+            }
+            var rule = server.userHeaders() != null ? server.userHeaders() : UserHeaderRule.EMPTY;
+            delegates.add(DynamicCompositeMcpClient.delegate(server,
+                new UserScopedMcpClientWrapper(base, rule)));
+            index++;
+        }
+        return new DynamicCompositeMcpClient(serverName, delegates);
+    }
+
+    private McpClientWrapper buildDynamicServerClient(String clientName, ConnectorMcpServerSpec server,
+                                                      Map<String, String> credentials) {
+        var headers = resolveDynamicHeaders(server, credentials);
+        var builder = McpClientBuilder.create(clientName);
+        if ("sse".equals(server.transport())) {
+            builder.sseTransport(server.url());
+        } else {
+            builder.streamableHttpTransport(server.url());
+        }
+        if (!headers.isEmpty()) {
+            builder.headers(headers);
+        }
+        builder.httpRequestCustomizer(McpUserHeaderCustomizer.userHeader());
+        var wrapper = builder.buildAsync().block();
+        if (wrapper == null) {
+            throw new ConnectorException("connector_unavailable", "连接器初始化失败");
+        }
+        return wrapper;
+    }
+
+    private static Map<String, String> resolveDynamicHeaders(ConnectorMcpServerSpec server,
+                                                             Map<String, String> credentials) {
+        var headers = new LinkedHashMap<String, String>();
+        var pattern = java.util.regex.Pattern.compile("\\$\\{([^}]+)}");
+        for (var entry : server.headers().entrySet()) {
+            var matcher = pattern.matcher(entry.getValue());
+            var sb = new StringBuilder();
+            while (matcher.find()) {
+                var name = matcher.group(1);
+                var value = credentials != null ? credentials.get(name) : null;
+                if (value == null) {
+                    throw new ConnectorException("connector_rejected", "连接器解析失败: 缺少凭证 " + name);
+                }
+                matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(value));
+            }
+            matcher.appendTail(sb);
+            headers.put(entry.getKey(), sb.toString());
+        }
+        var auth = server.auth();
+        if (auth != null) {
+            var value = credentials != null ? credentials.get(auth.credentialKey()) : null;
+            if (value == null) {
+                throw new ConnectorException("connector_rejected", "连接器解析失败: 缺少凭证 " + auth.credentialKey());
+            }
+            headers.put(auth.headerName(), (auth.prefix() == null ? "" : auth.prefix()) + value);
+        }
+        return headers;
+    }
+
+    private static UserHeaderRule mergeDynamicUserHeaders(ConnectorDefinition definition) {
+        var headers = new LinkedHashMap<String, String>();
+        var arguments = new LinkedHashMap<String, String>();
+        boolean deny = false;
+        boolean redact = false;
+        boolean any = false;
+        for (var server : definition.servers()) {
+            var rule = server.userHeaders();
+            if (rule == null) {
+                continue;
+            }
+            if (!rule.headers().isEmpty() || !rule.arguments().isEmpty()) {
+                any = true;
+                headers.putAll(rule.headers());
+                arguments.putAll(rule.arguments());
+                deny = deny || rule.denyOnMissing();
+                redact = redact || rule.redactTraceArguments();
+            }
+        }
+        return any ? new UserHeaderRule(Map.copyOf(headers), Map.copyOf(arguments), deny, redact) : UserHeaderRule.EMPTY;
+    }
+
+    private void cleanupDynamicServer(Toolkit toolkit, String serverName) {
+        var previousTools = dynamicToolkitTools.get(toolkit) != null
+            ? dynamicToolkitTools.get(toolkit).remove(serverName) : null;
+        if (previousTools != null) {
+            for (var fullName : previousTools) {
+                try {
+                    toolkit.removeTool(fullName);
+                } catch (RuntimeException ignored) {
+                }
+                dynamicToolToServer.remove(fullName);
+                dynamicToolInfos.remove(fullName);
+            }
+        }
+        if (dynamicToolkitChecksums.get(toolkit) != null) {
+            dynamicToolkitChecksums.get(toolkit).remove(serverName);
+        }
+        var keys = new ArrayList<String>();
+        for (var entry : registeredTools.entrySet()) {
+            if (entry.getKey().startsWith(serverName + ":")) {
+                keys.add(entry.getKey());
+            }
+        }
+        keys.forEach(registeredTools::remove);
+        var displayKeys = new ArrayList<String>();
+        for (var entry : dynamicToolToServer.entrySet()) {
+            if (serverName.equals(entry.getValue())) {
+                displayKeys.add(entry.getKey());
+            }
+        }
+        displayKeys.forEach(name -> {
+            dynamicToolToServer.remove(name);
+            dynamicToolInfos.remove(name);
+        });
+        destructiveHints.keySet().removeIf(key -> key.startsWith(serverName + ":"));
+        toolPermissions.remove(serverName);
+        readOnlyServers.remove(serverName);
+        userHeaderRules.remove(serverName);
+    }
+
+    private void rollbackDynamicTools(Toolkit toolkit, List<String> registeredInToolkit, String serverName) {
+        for (var fullName : registeredInToolkit) {
+            try {
+                toolkit.removeTool(fullName);
+            } catch (RuntimeException ignored) {
+            }
+            dynamicToolToServer.remove(fullName);
+            dynamicToolInfos.remove(fullName);
+        }
+        registeredTools.keySet().removeIf(key -> key.startsWith(serverName + ":"));
+        destructiveHints.keySet().removeIf(key -> key.startsWith(serverName + ":"));
+        toolPermissions.remove(serverName);
+        readOnlyServers.remove(serverName);
+        userHeaderRules.remove(serverName);
+        var toolsMap = dynamicToolkitTools.get(toolkit);
+        if (toolsMap != null) {
+            toolsMap.remove(serverName);
+        }
+    }
+
+    public boolean isDynamicTool(String toolName) {
+        return toolName != null && dynamicToolToServer.containsKey(toolName);
+    }
+
+    public List<ToolInfo> getDynamicTools() {
+        return new ArrayList<>(dynamicToolInfos.values());
     }
 
     /**
