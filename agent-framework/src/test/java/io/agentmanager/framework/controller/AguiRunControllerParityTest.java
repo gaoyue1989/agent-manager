@@ -12,6 +12,11 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import io.agentmanager.framework.config.AgentManagerProperties;
 import io.agentmanager.framework.config.AguiProperties;
+import io.agentmanager.framework.connector.ConnectorDefinition;
+import io.agentmanager.framework.connector.ConnectorMaterial;
+import io.agentmanager.framework.connector.ConnectorSpec;
+import io.agentmanager.framework.connector.DynamicConnectorService;
+import io.agentmanager.framework.service.ConnectorToolFilterMiddleware;
 import io.agentmanager.framework.service.AgentRuntimeService;
 import io.agentmanager.framework.service.FileAssetStore;
 import io.agentmanager.framework.service.McpToolRegistrar;
@@ -486,4 +491,90 @@ class AguiRunControllerParityTest {
         verify(runtimeService).storeConfirmContext(eq(threadId), eq(confirmEvent2),
             eq(List.of("ops")), eq("forwarded prompt"));
     }
+    @Test
+    void runsShouldInjectConnectorMetadataAndRegisterDynamicTools() {
+        var threadId = "t-conn-1";
+        var connectorService = mock(DynamicConnectorService.class);
+        var specs = List.of(new ConnectorSpec("jira", "1.2.0"));
+        var material = new ConnectorMaterial(
+            new ConnectorDefinition("jira", "1.2.0", "sha", List.of()), Map.of());
+        when(connectorService.resolve(specs)).thenReturn(List.of(material));
+        ReflectionTestUtils.setField(controller, "dynamicConnectorService", connectorService);
+        when(turnLeaseStore.tryAcquire(threadId)).thenReturn("tok-conn");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        lenient().when(agent.channel(any(ChatUiChannel.class))).thenReturn(chatChannel);
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) new AgentEndEvent("r-conn")));
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-conn",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "hi")),
+                    null,
+                    Map.of("connectors", List.of(Map.of("connectorKey", "jira", "version", "1.2.0"))),
+                    null, null, null, null, null),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        var captor = ArgumentCaptor.forClass(InboundMessage.class);
+        verify(chatChannel).dispatchStream(captor.capture());
+        assertEquals(specs, captor.getValue().messages().get(0).getMetadata()
+            .get(ConnectorToolFilterMiddleware.METADATA_CONNECTORS_KEY));
+        verify(connectorService).resolve(specs);
+        verify(connectorService).ensureRegistered(agent, List.of(material));
+    }
+
+    @Test
+    void runsShouldRejectInvalidConnectorsWithSameValidationError() {
+        var threadId = "t-conn-bad";
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-bad",
+                    List.of(new AguiRunController.AguiMessageDTO("m1", "user", "hi")),
+                    null,
+                    Map.of("connectors", List.of(Map.of("connectorKey", "Bad Key", "version", "1.2.0"))),
+                    null, null, null, null, null),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(5));
+
+        assertNotNull(frames);
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null
+            && f.data().contains("invalid_connectors: connectorKey 不合法")));
+        org.mockito.Mockito.verify(chatChannel, org.mockito.Mockito.never()).dispatchStream(any(InboundMessage.class));
+    }
+
+    @Test
+    void resumeShouldRegisterSnapshotConnectorsAndPropagateToReconfirm() {
+        var threadId = "t-conn-resume";
+        var connectorService = mock(DynamicConnectorService.class);
+        var specs = List.of(new ConnectorSpec("jira", "1.2.0"));
+        var material = new ConnectorMaterial(
+            new ConnectorDefinition("jira", "1.2.0", "sha", List.of()), Map.of());
+        when(connectorService.resolve(specs)).thenReturn(List.of(material));
+        ReflectionTestUtils.setField(controller, "dynamicConnectorService", connectorService);
+        when(turnLeaseStore.acquire(eq(threadId), any())).thenReturn("tok-conn-r");
+        when(runtimeService.getAgent(threadId)).thenReturn(agent);
+        when(runtimeService.pendingTurnConnectors(threadId)).thenReturn(specs);
+        when(runtimeService.pendingTurnSkills(threadId)).thenReturn(List.of("ops"));
+        when(runtimeService.pendingTurnSystemPrompt(threadId)).thenReturn("prompt");
+        var confirmEvent = new io.agentscope.core.event.RequireUserConfirmEvent(
+            "r-conn-resume",
+            List.of(io.agentscope.core.message.ToolUseBlock.builder()
+                .id("tc-2").name("mcp__jira__v1-2-0__search").input(Map.of("q", "x")).build()));
+        when(runtimeService.resumeWithConfirmEvents(eq(threadId), org.mockito.ArgumentMatchers.isNull(), anyList(), any()))
+            .thenReturn(Flux.just((AgentEvent) confirmEvent, (AgentEvent) new AgentEndEvent("r-conn-resume")));
+
+        var frames = controller.runs(
+                new AguiRunController.AguiRunRequest(threadId, "r-conn-resume", null,
+                    List.of(new AguiRunController.AguiResumeDTO("r-old:tc-1", "resolved",
+                        Map.of("approved", true)))),
+                "u-1", null, new HttpHeaders())
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        verify(connectorService).resolve(specs);
+        verify(connectorService).ensureRegistered(agent, List.of(material));
+        verify(runtimeService).storeConfirmContext(eq(threadId), eq(confirmEvent),
+            eq(List.of("ops")), eq("prompt"), org.mockito.ArgumentMatchers.isNull(), eq(specs));
+    }
+
 }
