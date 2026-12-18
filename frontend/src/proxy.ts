@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { evalCollectorTarget } from "./lib/eval-session";
 import { isValidAgentShortName } from "./lib/agent-short";
 import { RELEASE_AGENT_PREFIX, isReleaseAgentPath } from "./lib/agent-route";
+import { buddyIdentityHeaders, buildBuddyProxyPlan, parseBuddySessionToken, rewriteTarget } from "./lib/buddy-proxy";
 
 // 同源反代默认目标(集群内固定地址)。取值在请求期读取环境变量(Next 16 proxy
 // 默认 Node.js runtime,process.env 不被构建期烘焙),部署时通过 Deployment env
@@ -53,7 +54,7 @@ function guardPage(request: NextRequest): NextResponse | null {
   }
   // 登录页无条件放行（漏掉会让未登录访问 /login 循环 302——部署实测 kubelet 探针
   // "stopped after 10 redirects" 暴露）
-  if (pathname === "/login") {
+  if (pathname === "/login" || pathname === "/buddy-admin" || pathname.startsWith("/buddy-admin/")) {
     return null;
   }
   const session = request.cookies.get("oaf_session")?.value;
@@ -75,6 +76,28 @@ function guardPage(request: NextRequest): NextResponse | null {
   return null;
 }
 
+function proxyBuddy(request: NextRequest, pathname: string, search: string): NextResponse {
+  const plan = buildBuddyProxyPlan(pathname, process.env);
+  const headers = new Headers(request.headers);
+  headers.delete("x-buddy-user-id");
+  headers.delete("x-buddy-dept-id");
+  headers.delete("cookie");
+  if (plan.kind === "admin") {
+    headers.delete("x-buddy-dept-id");
+    return NextResponse.rewrite(rewriteTarget(plan.targetBase, `${pathname}${search}`), { request: { headers } });
+  }
+  headers.delete("authorization");
+  const payload = parseBuddySessionToken(request.cookies.get("oaf_session")?.value);
+  const injected = buddyIdentityHeaders(payload);
+  if (!injected["X-Buddy-User-Id"]) {
+    return NextResponse.json({ code: 401, message: "未登录或登录已过期，请重新登录", data: null }, { status: 401 });
+  }
+  for (const [key, value] of Object.entries(injected)) {
+    headers.set(key, value);
+  }
+  return NextResponse.rewrite(rewriteTarget(plan.targetBase, `${pathname}${search}`), { request: { headers } });
+}
+
 export function proxy(request: NextRequest) {
   // 1) 页面守卫（matcher 覆盖页面路径；命中数据面前缀时直接放行进下方反代分支）
   const guarded = guardPage(request);
@@ -83,6 +106,10 @@ export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
   // 前端同源反代后端 REST,浏览器无需直连
+  if (pathname.startsWith("/api/buddy-")) {
+    return proxyBuddy(request, pathname, search);
+  }
+
   if (pathname.startsWith("/api/v1")) {
     const backend = process.env.BACKEND_INTERNAL_URL || DEFAULT_BACKEND;
     return NextResponse.rewrite(joinTarget(backend, `${pathname}${search}`));
@@ -144,6 +171,9 @@ export const config = {
   matcher: [
     // 数据面反代
     "/api/v1/:path*",
+    "/api/buddy-market/:path*",
+    "/api/buddy-chat/:path*",
+    "/api/buddy-admin/:path*",
     "/agent/:path*",
     // 页面路径守卫（排除 API/数据面/静态资源）
     "/((?!api|agent|mcp|_next/static|_next/image|favicon.ico|.*\\.(?:png|jpg|jpeg|svg|ico|webp|txt|xml)$).*)",

@@ -7,6 +7,7 @@ import { useMe } from "@/lib/useMe";
 
 const LINKS = [
   { href: "/admin", label: "服务列表" },
+  { href: "/buddy-admin", label: "伙伴平台" },
   { href: "/admin/publish", label: "发布新服务" },
   { href: "/admin/assistant", label: "发布助手" },
   { href: "/admin/packages", label: "配置包" },

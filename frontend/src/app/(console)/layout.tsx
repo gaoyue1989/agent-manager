@@ -32,7 +32,11 @@ const NAV: { group?: string; items: { href: string; label: string; soon?: boolea
       { href: "/console/workspace-config", label: "空间配置" },
     ],
   },
-  { group: "AGENT 协作", items: [{ href: "#", label: "Team 协作", soon: true }] },
+  { group: "AGENT 协作", items: [
+    { href: "/console/buddy", label: "伙伴与技能市场" },
+    { href: "/console/buddy/chat", label: "伙伴对话" },
+    { href: "#", label: "Team 协作", soon: true },
+  ] },
   { group: "身份与权限", items: [{ href: "/console/settings", label: "成员管理" }] },
 ];
 
