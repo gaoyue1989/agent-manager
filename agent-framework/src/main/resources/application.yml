@@ -36,6 +36,9 @@ spring:
     baseline-version: 5
 
 agent:
+  buddy:
+    internal-token: ${BUDDY_INTERNAL_TOKEN:}
+    archive-enabled: ${BUDDY_ARCHIVE_ENABLED:false}
   config-dir: ${AGENT_CONFIG_DIR:}
   workspace-dir: ${AGENT_WORKSPACE_DIR:}
   llm:
