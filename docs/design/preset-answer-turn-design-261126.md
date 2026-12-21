@@ -1,6 +1,7 @@
 # 预置一问一答轮次设计（Preset Answer Turn）
 
 > 状态：**已实施（2026-11-26，feat/preset-turn-chat 分支）**。
+> 注：文中 LlmLoggingMiddleware/llm-calls 调用记录相关表述（§2 F3、§4 line 71、§5 line 85、§6 line 95、§8 line 113/120、§9 line 137、§10 line 148）所涉观测通道已于 2026-12-14（commit 06513715，PR #1126）移除，其中验收证据仅具历史意义，§5/§8 所述嵌套断言现仅余「会话模型路由之内」（见 HarnessAgentFactoryMiddlewareAssemblyTest）；预置轮痕迹现以 SSE 事件流 AGENT_END.usage.model_calls=1 与 session_message 归档为准（D2：不标记预置轮，与普通轮无异）。
 > 关联：[session-context-injection-design-261125.md](session-context-injection-design-261125.md) 是「参考资料进系统提示词」，本设计是「一组问答进对话历史」，两者相互独立、可同时使用。
 
 ## 1. 需求与决策

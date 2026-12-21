@@ -161,13 +161,13 @@
 |---|---|---|
 | 主视角（客户端） | 评测执行器解析 `POST /threads/chat` SSE 流 | 协议合规以此为准——所见即客户端所得 |
 | 辅视角（服务端） | 执行结束后 `GET /threads/{sid}/subscribe`（`SessionStreamController.java:67`，durable SSE 回放 + 游标追赶，数据源为 Redis Streams 持久化 `SessionEventStore`） | 与主视角做事件集 diff，区分「事件从未产生」（两视角都缺）vs「传输丢失」（仅主视角缺） |
-| LLM 明细 | `GET /threads/{sid}/llm-calls`（`ThreadController.java:366`） | 请求/响应原文，供根因分析；**该接口无 usage 字段** |
+| LLM 明细 | ~~`GET /threads/{sid}/llm-calls`~~（2026-12-14 已随 LLMLogger 移除，PR #1126） | token 由客户端 `MODEL_CALL_END` 帧承载；请求/响应明细在 e2e 侧由 mock LLM 服务统计端点（client.ts llmStats，:18081）观测 |
 
 辅视角走 HTTP 回放，不直连 Redis，保持零侵入。回放需要有效的会话游标语义，评测器在 chat 连接关闭后立即订阅回放全程（from head）。
 
 ### 4.4 token 消耗采集（对 v1 评审结论的修正）
 
-v1 评审时认为 token 只能估算；复核确认 `MODEL_CALL_END` 帧携带 `inputTokens/outputTokens/totalTokens`，**客户端轨迹即可精确累计**。`/llm-calls` 仅作请求响应明细补充。若未来需要按 provider 原始 usage 对账，再评估框架侧增强（暂不做，保持零侵入）。
+v1 评审时认为 token 只能估算；复核确认 `MODEL_CALL_END` 帧携带 `inputTokens/outputTokens/totalTokens`，**客户端轨迹即可精确累计**。若未来需要按 provider 原始 usage 对账，再评估框架侧增强（暂不做，保持零侵入）。
 
 ## 5. 门禁轨（轨道 A）：扩展现有 e2e
 
@@ -321,7 +321,7 @@ v1 评审时认为 token 只能估算；复核确认 `MODEL_CALL_END` 帧携带 
 ## 8. 根因分析与修复建议
 
 1. **失败分类（规则初筛）**：七类映射——配置加载（`config/`、OAF 解析）/ 工具调用（`tool/`、`mcp/`）/ 流程控制（`service/`、HITL、租约）/ 输出交付（`storage/`、`present_*`）/ 协议接口（`controller/`、channel）/ 沙箱（`sandbox/`）/ 模型交互（LLM 封装）。基于错误码、帧特征、失败阶段匹配。
-2. **LLM 深度分析**：输入 = 双视角轨迹（含 `server_view_diff`）+ `/llm-calls` 明细 + 关联代码片段。双视角定位「事件没发 vs 丢了」是 v1 没有的能力。
+2. **LLM 深度分析**：输入 = 双视角轨迹（含 `server_view_diff`）+ 关联代码片段。双视角定位「事件没发 vs 丢了」是 v1 没有的能力。
 3. **修复建议输出**：生成 patch（unified diff）附在评测报告，**不直接改代码**。人工决定是否应用到修复分支；应用后走正常 PR，门禁轨自动回归（原失败用例 + active 回归集）。
 4. **验证标准**：原失败用例转绿 + 门禁轨全量通过 = 修复生效；不通过则二次分析（最多 2 轮，避免无限循环），仍未解决标记 `fix_status=rejected` 转人工。
 5. **建议质量度量**：按 GitHub Issue 的 fix_status label（suggested/applied/verified/rejected，§10.3）统计修复建议采纳率——为将来是否升级全自动修复提供真实数据（v2 不建知识库，issue 即数据积累）。
@@ -464,7 +464,6 @@ Phase 3 结束后凭 GitHub Issue 的 fix_status label（§10.3）真实数据�
 |---|---|---|
 | `POST /threads/chat`（SSE） | `ChatStreamController.java:254` | 主对话通道，主视角轨迹 |
 | `GET /threads/{sid}/history` | `ThreadController.java:222` | 会话历史权威数据 |
-| `GET /threads/{sid}/llm-calls` | `ThreadController.java:366` | LLM 请求/响应明细（无 usage 字段） |
 | `GET /threads/{sid}/subscribe`（SSE） | `SessionStreamController.java:67` | 服务端事件回放，双视角辅证 |
 | `GET /threads/{sid}/status` | `SessionStreamController.java:102` | 会话状态查询 |
 | `GET /tools`、`GET /mcp`、`GET /skills` | `ToolController.java:80,53,48` | 能力清单（用例生成输入 / grader 输入） |

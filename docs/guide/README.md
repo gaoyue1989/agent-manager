@@ -51,7 +51,7 @@ Agent Manager 采用**控制面与业务数据面严格分层**的架构：
 
 1. **准备资产** → 登录控制台，进入目标工作空间，依次配置好 **模型连接**、**MCP 工具连接器**（可选）与 **Skill 技能资产**（可选）。详见 [01-控制面创建与配置 §2](01-agent-creation-and-config.md#2-前置资产准备)。
 2. **创建并发布 Agent** → 在「Agent 管理 → 创建 Agent」中选择创建方式（推荐托管 Harness 或导入 OAF 包），填写提示词、资产、资源规格、沙箱/记忆配置并发布，等待状态变为 `running`。详见 [01-控制面创建与配置 §3-§4](01-agent-creation-and-config.md#3-创建-agent三种模式)。
-3. **在线调试验证** → 在 Agent 详情页的「调试」Tab 或直接打开 `{Endpoint}/debug/`，验证多轮问答、工具调用、HITL 确认卡、文件上传下载及 LLM 调用日志。详见 [03-Agent 调试与排错](03-agent-debugging.md)。
+3. **在线调试验证** → 在 Agent 详情页的「调试」Tab 或直接打开 `{Endpoint}/debug/`，验证多轮问答、工具调用、HITL 确认卡与文件上传下载（提示词/Token 排查走 `MODEL_CALL_END`/`AGENT_END.usage` 帧与 OTel 链路追踪）。详见 [03-Agent 调试与排错](03-agent-debugging.md)。
 4. **签发调用凭证** → 在 Agent 详情页「调用凭证」Tab（或工作空间「凭证管理」）签发 `ak-...` API Key，复制 Agent Endpoint。详见 [01-控制面创建与配置 §5](01-agent-creation-and-config.md#5-agent-详情页与生命周期管理)。
 5. **前端/业务系统对接** → 使用 Endpoint + `Authorization: Bearer ak-...` 接入 `POST /threads/chat`（Durable SSE）或 `/agui/runs`（AG-UI），完成流式渲染、HITL 交互与断连续传。详见 [04-前端从 0 对接指南](04-frontend-integration.md)。
 

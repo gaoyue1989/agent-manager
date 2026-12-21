@@ -2,6 +2,7 @@
 
 **日期**：2026-11-09
 **状态**：已实施（单测全绿 1901/0/5；kind 部署验证用 `e2e/session-tools-e2e.sh`，见 §9）
+**注（2026-12-21）**：§8 R5 与 §9 e2e 第 2 条引用的 llm-calls 请求体验收证据通道已失效——该端点连同 LlmLoggingMiddleware/LLMLogger 已于 2026-12-14（commit 06513715，PR #1126）删除；『过滤后请求到达模型』的现行核验通道：CI e2e mock LLM GET /stats 的 toolNames（agent-framework/e2e/mock/llm-server.mjs，经 lib/client.ts llmStats()）与 kind 脚本 e2e/session-tools-e2e.sh 的 llm-record-proxy /_recorded/calls；RequestBodyLoggingModelWrapper 仍在但仅 HTTP 400 诊断时打印请求体，非逐轮观测通道。
 **范围**：agent-framework 运行时；控制面（backend/frontend）零改动
 **姊妹篇**：[session-skill-list-design.md](session-skill-list-design.md)（skills 白名单，已实施——本设计与其机制同构、完全对齐）
 
