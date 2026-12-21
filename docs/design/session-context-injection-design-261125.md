@@ -1,6 +1,7 @@
 # 会话上下文注入设计（Session Context Injection）
 
 > 状态：**已实施（2026-11-25，`feat/session-context-injection` 分支）**。验证记录见 §12；实施中相对评审稿的修正见 §10。
+> 注：文中引用的 `LlmLoggingMiddleware` 与 `GET /threads/{sid}/llm-calls`（F10、F12/§10 的真机验证锚点、§安全口径的例外披露）已于 2026-12-14（PR #1126）整体移除，该查询通道不再存在（e2e 观测已改用 mock LLM 统计）；注入内容的持久可见面为 `session_context` 表与 `GET /threads/{sid}/context?includeContent=true`、history 平级 `context[]`；模型实际收到的系统提示词以 OTel chat span 属性 `gen_ai.input.messages` 为准（`ModelIoTracingMiddleware`，单属性截断 8192 字符，需开启 trace 导出；受众为平台 trace 后端，不再具备原端点的会话归属校验）。正文按归档记录保留不改。
 > 范围：`agent-framework/`（接口、注入、持久化）+ `frontend/`（控制台展示）+ `e2e/`。platform-router、backend、K8s 清单零改动（§2-F9）。
 
 ## 1. 需求与决策

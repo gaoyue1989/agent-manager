@@ -3,7 +3,7 @@
 > 版本：v1.4 | 更新：2026-12-14
 >
 > **现状核对（2026-12-14，V29/655cc52a 后）**：本版增量——§2.4 新增会话协议锁定（V29
-> `session_user.protocol`，跨协议两种拒绝形态：HTTP 409 JSON / AGUI run 的 SSE RUN_ERROR 帧）；
+> `session_user.protocol`，跨协议所有入口统一 HTTP 409 JSON `protocol_mismatch`）；
 > §3.6 响应示例与字段注补 `protocol`；错误码表补 `protocol_mismatch` 行。
 >
 > **现状核对（2026-10-01，master `4a4dea8`）**：本版增量——ASKING 拒绝机制更新为 `/chat` 入口
@@ -99,13 +99,14 @@ E2E 的 H6 场景按此真实行为断言，不按「排队后成功」断言。
 
 会话在**首次入口请求**即锁定协议并落库 `session_user.protocol`（Flyway V29，列 DEFAULT
 `'native'`）：`/chat` 首聊 upsert `native`；AGUI 首 run upsert `agui`。此后跨协议调用一律拒绝，
-**两种拒绝形态**：
+**统一返回 HTTP 409 `protocol_mismatch`**：
 
 - **HTTP 409 `protocol_mismatch`**：`/chat`、`/threads/{sid}/subscribe`、`/threads/{sid}/confirm`、
   `/threads/{sid}/confirm-stream` 与 `GET /agui/threads/{tid}/events` 经全局异常处理器统一返回
   CONFLICT，响应体 `{"error":"protocol_mismatch","message":"…","sessionProtocol":"…"}`；
-- **AGUI run 的流内 RUN_ERROR 帧**：`POST /agui/runs` 对 native 会话返回 HTTP 200 的 SSE 流，
-  流内 `{"type":"RUN_ERROR","code":"PROTOCOL_MISMATCH","message":"protocol_mismatch: …"}`（非 HTTP 409）。
+- **AGUI run**：`POST /agui/runs` 对 native 会话同样返回 HTTP 409 `protocol_mismatch`
+  （AguiRunController 入口预检抛 ProtocolMismatchException，经 GlobalExceptionHandler 统一映射
+  CONFLICT），非流内 RUN_ERROR 帧。
 
 只读端点（history / status）与单轮停止（`POST /threads/{sid}/stop`）跨协议通用。
 **客户端应按 `GET /threads` 响应的 `protocol` 字段选择正确入口**（`native` → `/threads/chat`，
@@ -534,7 +535,7 @@ GET /threads?userId=user-123
 
 4. **上下文压缩** — 超过 30 条消息自动压缩，保留语义但不保留原文。重要信息建议用户主动保存。
 
-5. **会话保留期** — `agent_state` 默认 7 天，过期后由每日定时清理；`session_event`（Redis）留存 = 每次**写入续期**的 7 天 TTL 与单 session 25 万条上限取小，即「最后一次写入后 7 天」，不参与每日清理。`session_user` 映射同步清理。
+5. **会话保留期** — `agent_state` 默认 30 天（`AGENT_CLEANUP_SESSION_RETENTION_DAYS`），过期后由每日定时清理；`session_event`（Redis）留存 = 每次**写入续期**的同一保留期 TTL（默认 30 天，与 `agent_state` 同源）与单 session 25 万条上限取小，即「最后一次写入后 30 天」，不参与每日清理。`session_user` 映射同步清理。
 
 6. **文件上传** — 先调 `POST /files/upload` 获取 `fileId`，再在 `/chat` 的 `fileIds` 中引用。
 

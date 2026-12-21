@@ -2,6 +2,7 @@
 
 **日期**：2026-11-03
 **状态**：已实施 + 部署验证（2026-11-10 修订：issue #264 HITL 恢复轮继承、#266 A2A 旧客户端字符串归一）
+**注（2026-12-21）**：line 213 验收项的 llm-calls 证据通道（GET /threads/{sid}/llm-calls）已于 2026-12-14（PR #1126，06513715）移除，复验按 e2e/session-skills-e2e.sh 现行做法走 LLM 代理录制（llm-record-proxy.py /_recorded/calls，提取本轮 system 消息 <available_skills> 块断言）。
 **范围**：agent-framework 运行时；控制面（backend/frontend）零改动
 **取代**：早前「skill-roles.yaml 角色分组」方案（未实施，已废弃）
 
