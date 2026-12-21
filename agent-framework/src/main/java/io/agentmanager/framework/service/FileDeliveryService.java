@@ -26,10 +26,19 @@ public class FileDeliveryService {
 
     private final FileAssetStore fileAssetStore;
     private final AgentManagerProperties props;
+    private final io.agentmanager.framework.service.storage.FileStorage fileStorage;
 
     public FileDeliveryService(FileAssetStore fileAssetStore, AgentManagerProperties props) {
+        this(fileAssetStore, props, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public FileDeliveryService(FileAssetStore fileAssetStore,
+                               AgentManagerProperties props,
+                               @org.springframework.lang.Nullable io.agentmanager.framework.service.storage.FileStorage fileStorage) {
         this.fileAssetStore = fileAssetStore;
         this.props = props;
+        this.fileStorage = fileStorage;
     }
 
     public boolean hasExternalUrlAllowlist() {
@@ -125,6 +134,56 @@ public class FileDeliveryService {
             fileAssetStore.updateReplyId(asset.id(), replyId);
             fileAssetStore.updateSessionId(asset.id(), sessionId);
         }
+    }
+
+    public FileAssetStore.FileAsset resolveDelivery(FileAssetStore.FileAsset candidate,
+                                                    String sessionId,
+                                                    String replyId,
+                                                    boolean deleteDuplicateStorage) {
+        if (fileAssetStore == null || candidate == null) {
+            return candidate;
+        }
+        if ("external".equals(candidate.storageType()) || sessionId == null || sessionId.isBlank()) {
+            bindToSessionIfUnowned(candidate, sessionId, replyId);
+            return candidate;
+        }
+        if (sessionId.equals(candidate.sessionId())) {
+            if (replyId != null && !replyId.isBlank()) {
+                fileAssetStore.updateReplyId(candidate.id(), replyId);
+            }
+            return candidate;
+        }
+        var prevOpt = fileAssetStore.findLatestGeneratedByPath(sessionId, candidate.workspacePath());
+        if (prevOpt == null || prevOpt.isEmpty() || prevOpt.get().asset().id().equals(candidate.id())) {
+            bindToSessionIfUnowned(candidate, sessionId, replyId);
+            return candidate;
+        }
+        var prev = prevOpt.get();
+        var candVer = fileAssetStore.getVersioned(candidate.id()).orElse(null);
+        String candHash = candVer != null ? candVer.contentHash() : null;
+        boolean sameContent = (candHash != null && prev.contentHash() != null
+            && candHash.equals(prev.contentHash()))
+            || ((candHash == null || prev.contentHash() == null) && prev.asset().size() == candidate.size());
+        if (sameContent) {
+            if (deleteDuplicateStorage) {
+                fileAssetStore.delete(candidate.id());
+                if (fileStorage != null && candidate.storageKey() != null && !candidate.storageKey().isBlank()) {
+                    try {
+                        fileStorage.delete(candidate.storageKey());
+                    } catch (Exception e) {
+                        log.warn("resolveDelivery: duplicate storage delete failed ({}): {}",
+                            candidate.storageKey(), e.getMessage());
+                    }
+                }
+            } else {
+                fileAssetStore.supersede(candidate.id(), prev.asset().id());
+            }
+            return prev.asset();
+        }
+        bindToSessionIfUnowned(candidate, sessionId, replyId);
+        fileAssetStore.updateVersion(candidate.id(), Math.max(1, prev.version()) + 1);
+        fileAssetStore.supersede(prev.asset().id(), candidate.id());
+        return candidate;
     }
 
     public Map<String, Object> buildFileReadyPayload(FileAssetStore.FileAsset asset, String forwardedPrefix) {

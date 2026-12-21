@@ -1161,14 +1161,14 @@ public class AguiRunController {
     private void emitAutoPresentedSandboxOutputs(String sessionId, String replyId, String userId,
                                                  String forwardedPrefix, java.util.Set<String> emittedFileIds) {
         var delivery = fileDelivery();
-        for (var asset : sandboxOutputAutoPresenter.collectUnpresentedOutputs(sessionId, userId)) {
-            if (emittedFileIds != null && !emittedFileIds.add(asset.id())) {
+        for (var rawAsset : sandboxOutputAutoPresenter.collectUnpresentedOutputs(sessionId, userId)) {
+            var asset = delivery.resolveDelivery(rawAsset, sessionId, replyId, true);
+            if (asset == null || (emittedFileIds != null && !emittedFileIds.add(asset.id()))) {
                 continue;
             }
             var payload = delivery.buildFileReadyPayload(asset, forwardedPrefix);
             emitSyntheticAgui(sessionId, replyId, "file_ready",
                 AgentEventSseSerializer.payload(payload));
-            delivery.bindToSessionIfUnowned(asset, sessionId, replyId);
             log.info("[agui] auto-present file_ready emitted for {} (sid={})", asset.fileName(), sessionId);
         }
     }
@@ -1210,7 +1210,7 @@ public class AguiRunController {
             return;
         }
         var fileId = node.get("file_id").asText();
-        if (emittedFileIds != null && !emittedFileIds.add(fileId)) {
+        if (emittedFileIds != null && emittedFileIds.contains(fileId)) {
             return;
         }
         var fileName = node.has("file_name") && !node.get("file_name").isNull()
@@ -1218,17 +1218,28 @@ public class AguiRunController {
         var mimeType = node.has("mime_type") && !node.get("mime_type").isNull()
             ? node.get("mime_type").asText() : null;
         long size = node.has("size") ? node.get("size").asLong() : 0;
+        var existing = fileAssetStore != null ? fileAssetStore.get(fileId) : java.util.Optional.<FileAssetStore.FileAsset>empty();
+        if (existing != null && existing.isPresent()) {
+            var resolved = fileDelivery().resolveDelivery(existing.get(), sessionId, replyId, false);
+            if (resolved != null) {
+                fileId = resolved.id();
+                fileName = resolved.fileName();
+                mimeType = resolved.mimeType();
+                size = resolved.size();
+            }
+            if (sandboxOutputAutoPresenter != null && resolved != null) {
+                sandboxOutputAutoPresenter.markPresented(sessionId, resolved.workspacePath());
+            }
+        } else if (fileAssetStore != null) {
+            fileAssetStore.updateReplyId(fileId, replyId);
+            fileAssetStore.updateSessionId(fileId, sessionId);
+        }
+        if (emittedFileIds != null && !emittedFileIds.add(fileId)) {
+            return;
+        }
         var payload = fileDelivery().buildFileReadyPayload(fileId, fileName, mimeType, size, forwardedPrefix);
         emitSyntheticAgui(sessionId, replyId, "file_ready",
             AgentEventSseSerializer.payload(payload));
-        if (fileAssetStore != null) {
-            fileAssetStore.updateReplyId(fileId, replyId);
-            fileAssetStore.updateSessionId(fileId, sessionId);
-            if (sandboxOutputAutoPresenter != null) {
-                fileAssetStore.get(fileId).ifPresent(a ->
-                    sandboxOutputAutoPresenter.markPresented(sessionId, a.workspacePath()));
-            }
-        }
     }
 
     private void accumulatePresentFile(String toolCallId, String delta) {
