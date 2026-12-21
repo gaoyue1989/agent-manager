@@ -75,4 +75,46 @@ e2e（不依赖集群，本机自举两个 mock）：
 bash e2e/nacos-skill-sync-e2e.sh
 ```
 
+
+## 运维：上线与灰度
+
+1. 建 Secret（上节），起 Deployment 时 `NACOS_SYNC_APPLY=false`（默认）——纯 dry-run，只报告。
+2. 观察日志 `action=would_push`、`action=blocked`（带 `gateReason`）与 `/metrics` 的 `targets` / `pending`，确认绑定与上游版本都符合预期。
+3. 打开写开关 + 单服务白名单：`NACOS_SYNC_APPLY=true`，`NACOS_SYNC_ALLOWLIST=oaf-demo/alpha`；条目 `mode` 必须为 `apply`（`dry-run` 条目仍只报告）。
+4. 逐服务扩白名单；`NACOS_SYNC_EVICT` 最后再开——它是唯一会调 `DELETE /skills/{name}` 的开关，且只由代理 `code=="20004"` 触发。
+5. 每步之间至少等一轮（`INTERVAL` + `JITTER`），看 `nacos_skill_sync_cycle_total{result="ok"}` 与 `skill_total{action="pushed"}`。
+
+## 观测与告警
+
+- `nacos_skill_sync_last_success_timestamp_seconds` 超过 15 分钟不更新 → Stalled（代理不可达 / 鉴权失败 / 控制面不可用）。
+- `nacos_skill_sync_cycle_total{result="error"}` 持续增长 → 查日志 `action=round_aborted` / `targets` / `cursors`。
+- `nacos_skill_sync_target_unavailable_total{reason="read_only"}` > 0 → 目标服务处于只读档，本批已记 `skipped_not_s3`，开写后下一轮自动重推。
+- `nacos_skill_sync_pending` 长期不降 → dry-run 未开写、白名单漏配或条目 `mode` 不是 `apply`。
+- `nacos_skill_sync_upstream_total{result="disabled"|"version_not_online"}` → 上游被停用或 pinned 版本不在线，同步器按闸拦截、一个游标字段都不写。
+
+## 回滚
+
+- **关写**：`NACOS_SYNC_APPLY=false`（或清空白名单）→ 下一轮起只报告；已推送的技能不受影响。
+- **停组件**：`NACOS_SYNC_PROXY_BASE_URL` 置空 → 打一行日志退出 0（唯一禁用判据）；或删 Deployment。
+- **摘单个技能**：控制面 `PUT /api/v1/admin/skill-sync/bindings` 去掉该绑定。注意同步器**不会**因为绑定被删而删除目标服务上的技能——需要时由运维在目标服务侧 `DELETE /skills/{name}` 并清理游标行。
+
+## 故障处置
+
+| 现象 | 处置 |
+|---|---|
+| 代理 `401/403` | 本轮整轮中止（fail-closed）：不写游标、不淘汰，`cycle_total{result="error"}`。核对 Secret 的代理账号与代理侧 Nacos 权限 |
+| 代理 `400/404/405` | 同上中止。部署配置错误；日志 `gateReason=suspected_get_body_not_forwarded` 表示代理未收到 multipart body 里的必填参数 |
+| 代理 `20004` | 上游不存在：`EVICT=false` 只记 `upstream_missing`；`EVICT=true` 且白名单命中才 `DELETE`（用游标里的平台侧 `appliedName`） |
+| 目标服务 `403` | 目标只读档：本批全部 `skipped_not_s3` + `target_unavailable{reason="read_only"}`；打开目标写开关后自动重推 |
+| 目标批 `400/413` | 本批 `failed` + `lastError` 写入游标；修正后下一轮幂等重推（内容寻址，重复推送只多一个 `revision`） |
+| 游标 `PUT` 失败 | 本轮 `cycle_total{result="error"}`，游标保持旧值，下轮幂等重推 |
+| 代理超时 | `NACOS_SYNC_PROXY_TIMEOUT` 必须 > 20s（启动期硬校验），单轮上限由 `NACOS_SYNC_ROUND_TIMEOUT` 兜底 |
+
+## 已知风险登记
+
+- **改 `NACOS_SYNC_NAMESPACE` 会全量重推一次**：游标主键含 `namespace`，旧行变陈旧但无害，新行全部判为需下载（`revision` 跳增）。改前先 dry-run 观察。
+- **单写者**：游标无 CAS，副本数必须为 1（chart 对 `replicas>1` 直接 fail）。
+- **代理无调用方鉴权**：网络层是唯一防线；如集群 CNI 支持 NetworkPolicy 可另行加固（flannel 集群跳过）。
+- **淘汰只认 `code=="20004"`**：`404` 一律按部署错误处理（本轮中止），不会被当作"上游已删除"。
+
 设计文档：`docs/design/` 索引见 `docs/design/README.md`。
