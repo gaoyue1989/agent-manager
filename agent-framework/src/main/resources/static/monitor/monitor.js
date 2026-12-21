@@ -24,27 +24,29 @@ let selectedTool = null;    // tools 视图：点击工具行筛选明细，再�
 let selectedSid = null;
 let detailSeq = 0;          // 详情请求序号：丢弃过期响应（快速切换会话时）
 let filterDebounce = null;
-let activePreset = '1d';
+let activePreset = 'today';
+let activePresetDayKey = null;
 
 const REFRESH_MS = 15000;
-const DEFAULT_PRESET_KEY = '1d';
+const DEFAULT_PRESET_KEY = 'today';
+const TIME_STORAGE_KEY = 'monitor.timeRange.v1';
 const TIME_PRESETS = [
-  { key: '1h', label: '近 1 小时', ms: 60 * 60 * 1000 },
-  { key: '1d', label: '近 1 天', ms: 24 * 60 * 60 * 1000 },
-  { key: '7d', label: '近 7 天', ms: 7 * 24 * 60 * 60 * 1000 },
-  { key: '30d', label: '近 30 天', ms: 30 * 24 * 60 * 60 * 1000 }
+  { key: '1h', label: '近 1 小时', rollingMs: 60 * 60 * 1000 },
+  { key: 'today', label: '今天', days: 1 },
+  { key: '7d', label: '近 7 天', days: 7 },
+  { key: '30d', label: '近 30 天', days: 30 }
 ];
 
 export default {
   mount(container, c) {
     ctx = c;
     container.innerHTML = render();
-    applyTimePreset(DEFAULT_PRESET_KEY);
+    restoreTimeState();
     bindEvents();
     loadActiveList();
     refreshTimer = setInterval(() => {
       if (!autoRefresh) return;
-      if (activePreset) applyTimePreset(activePreset);
+      refreshActivePresetIfNeeded();
       loadActiveList();
     }, REFRESH_MS);
   },
@@ -60,6 +62,7 @@ export default {
     selectedTool = null;
     selectedSid = null;
     activePreset = DEFAULT_PRESET_KEY;
+    activePresetDayKey = null;
   }
 };
 
@@ -68,7 +71,7 @@ function render() {
   <div class="module-page monitor-page">
     <div class="module-header">
       <h2>Monitor</h2>
-      <span class="sub" id="monitorUpdated">全部用户 · 近 1 天 · 会话与问答监控</span>
+      <span class="sub" id="monitorUpdated">全部用户 · 今天 · 会话与问答监控</span>
     </div>
     <div class="monitor-stats" id="monitorStats"></div>
     <div class="monitor-toolbar">
@@ -83,7 +86,7 @@ function render() {
              placeholder="对话内容关键词（模糊匹配）" style="display:none">
       <div class="monitor-modes mon-presets" role="group" aria-label="快捷时间范围">
         <button type="button" class="monitor-mode" data-preset="1h">近 1 小时</button>
-        <button type="button" class="monitor-mode active" data-preset="1d">近 1 天</button>
+        <button type="button" class="monitor-mode active" data-preset="today">今天</button>
         <button type="button" class="monitor-mode" data-preset="7d">近 7 天</button>
         <button type="button" class="monitor-mode" data-preset="30d">近 30 天</button>
       </div>
@@ -118,7 +121,8 @@ function bindEvents() {
     document.getElementById('monUser').value = '';
     document.getElementById('monKeyword').value = '';
     document.getElementById('monContent').value = '';
-    applyTimePreset(DEFAULT_PRESET_KEY);
+    clearTimeState();
+    applyTimePreset(DEFAULT_PRESET_KEY, false);
     document.getElementById('monLimit').value = '100';
     document.getElementById('monProblem').checked = false;
     selectedTool = null;
@@ -148,7 +152,9 @@ function bindEvents() {
   for (const id of ['monFrom', 'monTo']) {
     document.getElementById(id).addEventListener('change', () => {
       activePreset = null;
+      activePresetDayKey = null;
       updatePresetButtons();
+      saveTimeState();
       loadActiveList();
     });
   }
@@ -180,10 +186,28 @@ function loadActiveList() {
 }
 
 /** 统计范围：用户 + 时间窗（空值 = 全部，交由后端按缺省处理） */
+function formatDateKey(date) {
+  const p = (n) => String(n).padStart(2, '0');
+  return date.getFullYear() + '-' + p(date.getMonth() + 1) + '-' + p(date.getDate());
+}
+
 function formatDateTimeLocal(date) {
   const p = (n) => String(n).padStart(2, '0');
-  return date.getFullYear() + '-' + p(date.getMonth() + 1) + '-' + p(date.getDate())
-    + 'T' + p(date.getHours()) + ':' + p(date.getMinutes());
+  return formatDateKey(date) + 'T' + p(date.getHours()) + ':' + p(date.getMinutes());
+}
+
+function computePresetRange(preset, now) {
+  if (preset.rollingMs) {
+    return {
+      from: new Date(now.getTime() - preset.rollingMs),
+      to: now
+    };
+  }
+  const days = preset.days || 1;
+  return {
+    from: new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1), 0, 0, 0, 0),
+    to: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 0, 0)
+  };
 }
 
 function presetLabel() {
@@ -197,16 +221,77 @@ function updatePresetButtons() {
   });
 }
 
-function applyTimePreset(key) {
+function saveTimeState() {
+  try {
+    const fromEl = document.getElementById('monFrom');
+    const toEl = document.getElementById('monTo');
+    const payload = activePreset
+      ? { preset: activePreset }
+      : { preset: null, from: fromEl ? fromEl.value : '', to: toEl ? toEl.value : '' };
+    window.sessionStorage.setItem(TIME_STORAGE_KEY, JSON.stringify(payload));
+  } catch (e) {
+  }
+}
+
+function clearTimeState() {
+  try {
+    window.sessionStorage.removeItem(TIME_STORAGE_KEY);
+  } catch (e) {
+  }
+}
+
+function restoreTimeState() {
+  try {
+    const raw = window.sessionStorage.getItem(TIME_STORAGE_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (saved && saved.preset && TIME_PRESETS.some((p) => p.key === saved.preset)) {
+        applyTimePreset(saved.preset, false);
+        return;
+      }
+      if (saved && saved.preset === null && (saved.from || saved.to)) {
+        activePreset = null;
+        activePresetDayKey = null;
+        const fromEl = document.getElementById('monFrom');
+        const toEl = document.getElementById('monTo');
+        if (fromEl) fromEl.value = saved.from || '';
+        if (toEl) toEl.value = saved.to || '';
+        updatePresetButtons();
+        const stamp = document.getElementById('monitorUpdated');
+        if (stamp) stamp.textContent = '全部用户 · 自定义时间 · 会话与问答监控';
+        return;
+      }
+    }
+  } catch (e) {
+  }
+  applyTimePreset(DEFAULT_PRESET_KEY, false);
+}
+
+function refreshActivePresetIfNeeded() {
+  if (!activePreset) return;
+  const preset = TIME_PRESETS.find((p) => p.key === activePreset);
+  if (!preset) return;
+  if (preset.rollingMs) {
+    applyTimePreset(activePreset, false);
+    return;
+  }
+  if (formatDateKey(new Date()) !== activePresetDayKey) {
+    applyTimePreset(activePreset, false);
+  }
+}
+
+function applyTimePreset(key, persist = true) {
   const preset = TIME_PRESETS.find((p) => p.key === key) || TIME_PRESETS[1];
   activePreset = preset.key;
   const now = new Date();
-  const from = new Date(now.getTime() - preset.ms);
+  activePresetDayKey = preset.rollingMs ? null : formatDateKey(now);
+  const { from, to } = computePresetRange(preset, now);
   const fromEl = document.getElementById('monFrom');
   const toEl = document.getElementById('monTo');
   if (fromEl) fromEl.value = formatDateTimeLocal(from);
-  if (toEl) toEl.value = formatDateTimeLocal(now);
+  if (toEl) toEl.value = formatDateTimeLocal(to);
   updatePresetButtons();
+  if (persist) saveTimeState();
   const stamp = document.getElementById('monitorUpdated');
   if (stamp) stamp.textContent = '全部用户 · ' + preset.label + ' · 会话与问答监控';
 }
