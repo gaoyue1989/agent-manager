@@ -29,11 +29,16 @@ type fakeProxyClient struct {
 	downloadCalls  int
 	namespaces     []string
 	downloadKeys   []string
+	detailBlock    bool
 }
 
 func (f *fakeProxyClient) Detail(ctx context.Context, namespace, skillName string) (SkillDetail, error) {
 	f.detailCalls++
 	f.namespaces = append(f.namespaces, namespace)
+	if f.detailBlock {
+		<-ctx.Done()
+		return SkillDetail{}, ctx.Err()
+	}
 	key := namespace + "|" + skillName
 	if err := f.detailErrors[key]; err != nil {
 		return SkillDetail{}, err
@@ -664,4 +669,44 @@ func TestRunOnceMetricsCoverRoundOutcome(t *testing.T) {
 	if !strings.Contains(text, "nacos_skill_sync_last_success_timestamp_seconds ") {
 		t.Fatalf("metrics missing last success gauge:\n%s", text)
 	}
+}
+
+func TestRunOnceRoundTimeoutAbortsWithoutCursorWrites(t *testing.T) {
+	proxy := &fakeProxyClient{detailBlock: true}
+	control := &fakeControlClient{targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})}}}
+	writer := &fakeBatchWriter{}
+	cfg := testConfig()
+	cfg.Apply = true
+	cfg.Allowlist = []string{"*"}
+	cfg.RoundTimeout = 40 * time.Millisecond
+	syncer, buffer := newRoundSyncer(cfg, proxy, control, writer)
+	report, err := syncer.RunOnce(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("want deadline exceeded, got %v (report=%+v)", err, report)
+	}
+	if len(control.upsertCalls) != 0 {
+		t.Fatalf("round timeout must skip cursor upsert, got %+v", control.upsertedRows())
+	}
+	text := syncer.metrics.Render()
+	if !strings.Contains(text, `nacos_skill_sync_cycle_total{result="error"} 1`) {
+		t.Fatalf("metrics missing error cycle:\n%s", text)
+	}
+	if strings.Contains(text, `nacos_skill_sync_cycle_total{result="ok"}`) {
+		t.Fatalf("round timeout must not count as ok cycle:\n%s", text)
+	}
+	if hasMetricSample(text, "nacos_skill_sync_last_success_timestamp_seconds") {
+		t.Fatalf("round timeout must not refresh last success:\n%s", text)
+	}
+	if !strings.Contains(buffer.String(), "action=round_aborted") {
+		t.Fatalf("logs missing round_aborted: %s", buffer.String())
+	}
+}
+
+func hasMetricSample(text, name string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, name+" ") {
+			return true
+		}
+	}
+	return false
 }

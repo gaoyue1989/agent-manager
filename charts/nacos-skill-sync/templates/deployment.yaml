@@ -83,11 +83,11 @@ spec:
             - name: NACOS_SYNC_EVICT
               value: {{ .Values.evict | quote }}
             - name: NACOS_SYNC_MAX_BATCH
-              value: {{ .Values.maxBatch | quote }}
+              value: {{ include "nacos-skill-sync.decimalInt" (list "maxBatch" .Values.maxBatch) | quote }}
             - name: NACOS_SYNC_MAX_BATCH_BYTES
-              value: {{ .Values.maxBatchBytes | quote }}
+              value: {{ include "nacos-skill-sync.decimalInt" (list "maxBatchBytes" .Values.maxBatchBytes) | quote }}
             - name: NACOS_SYNC_MAX_ZIP_BYTES
-              value: {{ .Values.maxZipBytes | quote }}
+              value: {{ include "nacos-skill-sync.decimalInt" (list "maxZipBytes" .Values.maxZipBytes) | quote }}
             - name: NACOS_SYNC_HTTP_ADDR
               value: {{ .Values.httpAddr | default ":9090" | quote }}
             - name: NACOS_SYNC_ONCE

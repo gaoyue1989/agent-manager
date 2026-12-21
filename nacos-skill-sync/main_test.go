@@ -265,3 +265,19 @@ func TestRedactSecretReplacesPassword(t *testing.T) {
 		t.Fatalf("redacted message missing mask: %q", got)
 	}
 }
+
+func TestRedactSecretSkipsShortSecrets(t *testing.T) {
+	raw := "parsing oaf-demo"
+	if got := redactSecret(raw, "p"); got != raw {
+		t.Fatalf("one byte secret must be left alone, got %q", got)
+	}
+	if got := redactSecret(raw, "ars"); got != raw {
+		t.Fatalf("three byte secret must be left alone, got %q", got)
+	}
+	if got := redactSecret(raw, ""); got != raw {
+		t.Fatalf("empty secret must be left alone, got %q", got)
+	}
+	if got := redactSecret(raw, "pars"); got != "***ing oaf-demo" {
+		t.Fatalf("four byte secret must be replaced, got %q", got)
+	}
+}

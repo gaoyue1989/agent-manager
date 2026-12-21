@@ -202,6 +202,11 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 			return report, err
 		}
 	}
+	if roundCtx.Err() != nil {
+		s.finishCycle(&report, started, upstreamResultError, 0)
+		s.writeLog(logEntry{level: levelError, action: "round_aborted", err: roundCtx.Err().Error()})
+		return report, roundCtx.Err()
+	}
 	pending := countPending(index, changes)
 	if rows := changes.list(); len(rows) > 0 {
 		if _, err := s.control.UpsertCursors(roundCtx, rows); err != nil {

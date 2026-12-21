@@ -69,6 +69,8 @@ helm template ns charts/nacos-skill-sync \
 
 chart 支持 `proxy.existingSecret` / `control.existingSecret`（键名可改），生产建议用 `existingSecret` 指向已有 Secret，不把口令写进 values。
 
+镜像坐标对齐：`make docker-build-nacos-skill-sync` 产出的是本地/kind 用的 `nacos-skill-sync:latest`；chart 默认 `image.repository:tag` 为 `gaoyue1989/nacos-skill-sync:0.1.0`（镜像发布到仓库后使用）。按环境选一种：本地/kind 用 `--set image.repository=nacos-skill-sync --set image.tag=latest`（并 `kind load docker-image`），或把镜像推到 `gaoyue1989/nacos-skill-sync` 后沿用默认值。数值类 env（`maxBatch` / `maxBatchBytes` / `maxZipBytes`）在模板侧按 64 位整数渲染为十进制串，写成 `1e7` 这类指数或小数字面量会在渲染期直接 `fail`。
+
 e2e（不依赖集群，本机自举两个 mock）：
 
 ```

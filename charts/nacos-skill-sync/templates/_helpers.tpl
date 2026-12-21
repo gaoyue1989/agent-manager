@@ -32,6 +32,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "nacos-skill-sync.validate" -}}
+{{- $_ := include "nacos-skill-sync.decimalInt" (list "maxBatch" .Values.maxBatch) -}}
+{{- $_ := include "nacos-skill-sync.decimalInt" (list "maxBatchBytes" .Values.maxBatchBytes) -}}
+{{- $_ := include "nacos-skill-sync.decimalInt" (list "maxZipBytes" .Values.maxZipBytes) -}}
 {{- if gt (int .Values.replicas) 1 -}}
 {{- fail "replicas must be 1 (single writer: cursor has no CAS)" -}}
 {{- end -}}
@@ -68,6 +71,27 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{- define "nacos-skill-sync.metricsPort" -}}
 {{- regexReplaceAll "^.*:" .Values.httpAddr "" -}}
+{{- end -}}
+
+{{- define "nacos-skill-sync.decimalInt" -}}
+{{- $name := index . 0 -}}
+{{- $raw := index . 1 -}}
+{{- if or (kindIs "int" $raw) (kindIs "int32" $raw) (kindIs "int64" $raw) (kindIs "uint64" $raw) -}}
+{{- printf "%d" (int64 $raw) -}}
+{{- else if kindIs "float64" $raw -}}
+{{- $int := int64 $raw -}}
+{{- if ne (float64 $int) (float64 $raw) -}}
+{{- fail (printf "%s must be an integer, got %v: pass a plain integer (for example maxBatchBytes=%d)" $name $raw 33554432) -}}
+{{- end -}}
+{{- printf "%d" $int -}}
+{{- else if kindIs "string" $raw -}}
+{{- if not (regexMatch "^[0-9]+$" $raw) -}}
+{{- fail (printf "%s must be a plain decimal integer, got %q: exponent and fraction forms are rejected" $name $raw) -}}
+{{- end -}}
+{{- $raw -}}
+{{- else -}}
+{{- fail (printf "%s must be a plain decimal integer, got %v" $name $raw) -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "nacos-skill-sync.proxySecretName" -}}

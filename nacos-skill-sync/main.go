@@ -56,6 +56,7 @@ const (
 	minProxyTimeout       = 20 * time.Second
 	minInterval           = 10 * time.Second
 	maxBatchLimit         = 20
+	minRedactSecretLen    = 4
 	maxProxyUsernameBytes = 128
 	logTargetStderr       = "stderr"
 	allowlistAny          = "*"
@@ -323,7 +324,7 @@ func newLogger(path string) (*log.Logger, error) {
 }
 
 func redactSecret(raw, secret string) string {
-	if raw == "" || secret == "" {
+	if raw == "" || len(secret) < minRedactSecretLen {
 		return raw
 	}
 	return strings.ReplaceAll(raw, secret, "***")
