@@ -273,6 +273,26 @@ class ConfirmContextStoreMultiKeyTest {
         assertNull(row.skills());
     }
 
+
+    @Test
+    void putAndConsumePreserveConnectorsSnapshot() throws Exception {
+        var connectors = List.of(new io.agentmanager.framework.connector.ConnectorSpec("jira", "1.2.0"));
+        store.put("acme__t1",
+            List.of(Map.of("id", "call-1", "name", "t", "input", Map.of())),
+            "reply-1", "gw-1", "peer-1", List.of("ops"), "prompt", null, connectors);
+        verify(ps).setString(11, "[{\"connectorKey\":\"jira\",\"version\":\"1.2.0\"}]");
+
+        var rs = rowResultSet();
+        when(rs.getString("skills_json")).thenReturn("[\"ops\"]");
+        when(rs.getString("system_prompt")).thenReturn("prompt");
+        when(rs.getString("connectors_json")).thenReturn("[{\"connectorKey\":\"jira\",\"version\":\"1.2.0\"}]");
+        when(ps.executeQuery()).thenReturn(rs);
+        var row = store.consume("acme__t1");
+        assertEquals(connectors, row.connectors());
+        assertEquals(List.of("ops"), row.skills());
+        assertEquals("prompt", row.systemPrompt());
+    }
+
     // ===== 兼容旧行为 =====
 
     @Test

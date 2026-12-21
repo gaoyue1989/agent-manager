@@ -28,6 +28,7 @@ public final class DbTableNames {
     public static final String LOGICAL_SESSION_CONTEXT = "session_context";
     public static final String LOGICAL_SKILL_STATE = "skill_state";
     public static final String LOGICAL_GLOBAL_SKILL_SYNC = "global_skill_sync";
+    public static final String LOGICAL_SESSION_ARCHIVE_ACK = "session_archive_ack";
     public static final String LOGICAL_FLYWAY_SCHEMA_HISTORY = "flyway_schema_history";
 
     private final String prefix;
@@ -55,6 +56,7 @@ public final class DbTableNames {
             Map.entry(LOGICAL_SESSION_CONTEXT, prefix + LOGICAL_SESSION_CONTEXT),
             Map.entry(LOGICAL_SKILL_STATE, prefix + LOGICAL_SKILL_STATE),
             Map.entry(LOGICAL_GLOBAL_SKILL_SYNC, prefix + LOGICAL_GLOBAL_SKILL_SYNC),
+            Map.entry(LOGICAL_SESSION_ARCHIVE_ACK, prefix + LOGICAL_SESSION_ARCHIVE_ACK),
             Map.entry(LOGICAL_FLYWAY_SCHEMA_HISTORY, prefix + LOGICAL_FLYWAY_SCHEMA_HISTORY)
         );
     }
@@ -168,6 +170,10 @@ public final class DbTableNames {
 
     public String globalSkillSync() {
         return prefix + LOGICAL_GLOBAL_SKILL_SYNC;
+    }
+
+    public String sessionArchiveAck() {
+        return prefix + LOGICAL_SESSION_ARCHIVE_ACK;
     }
 
     public String flywaySchemaHistory() {

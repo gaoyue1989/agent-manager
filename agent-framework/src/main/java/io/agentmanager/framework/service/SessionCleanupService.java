@@ -2,6 +2,8 @@ package io.agentmanager.framework.service;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -77,6 +79,9 @@ public class SessionCleanupService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private io.agentmanager.framework.guard.GuardJudgeLogStore guardJudgeLogStore;
 
+    @org.springframework.beans.factory.annotation.Value("${agent.buddy.archive-enabled:${BUDDY_ARCHIVE_ENABLED:false}}")
+    private boolean archiveEnabled = false;
+
     public SessionCleanupService(DataSource dataSource,
                                  SessionManager sessionManager,
                                  TurnLeaseStore turnLeaseStore,
@@ -136,7 +141,7 @@ public class SessionCleanupService {
             remoteTaskRegistryStore.deleteTerminalBefore(java.sql.Timestamp.from(cutoff));
             stateCleaned = deleteBefore("agent_state", cutoff);
             fsCleaned = deleteExpiredAgentFs(cutoff);
-            messageCleaned = deleteBefore("session_message", cutoff);
+            messageCleaned = archiveEnabled ? cleanupAckedMessages(cutoff) : deleteBefore("session_message", cutoff);
             uiContextCleaned = deleteBefore("ui_context", cutoff);
             sessionFilesCleaned = cleanupExpiredSessionFiles(cutoff);
             userMappingCleaned = sessionUserStore.deleteBefore(cutoff);
@@ -328,6 +333,52 @@ public class SessionCleanupService {
             }
         } catch (Exception e) {
             log.warn("Failed to cleanup table {}: {}", table, e.getMessage());
+        }
+        return total;
+    }
+
+    int cleanupAckedMessages(Instant cutoff) {
+        String messageTable = tableNames().sessionMessage();
+        String ackTable = tableNames().sessionArchiveAck();
+        String join = "(sm.session_id = a.session_id "
+            + "OR sm.session_id LIKE CONCAT(a.session_id, ':%') "
+            + "OR sm.session_id LIKE CONCAT('%:', a.session_id) "
+            + "OR sm.session_id LIKE CONCAT('%:', a.session_id, ':%'))";
+        String sql = "DELETE FROM " + messageTable + " WHERE id IN ("
+            + "SELECT id FROM ("
+            + "SELECT sm.id FROM " + messageTable + " sm JOIN " + ackTable + " a ON " + join
+            + " WHERE sm.id <= a.ack_id AND sm.updated_at < ? LIMIT " + DELETE_BATCH_SIZE
+            + ") t)";
+        Timestamp ts = Timestamp.from(cutoff);
+        int total = 0;
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int batch = 0; batch < MAX_BATCHES_PER_RUN; batch++) {
+                ps.setTimestamp(1, ts);
+                int deleted = ps.executeUpdate();
+                total += deleted;
+                if (deleted < DELETE_BATCH_SIZE) {
+                    break;
+                }
+            }
+            String warnSql = "SELECT COUNT(*) FROM " + messageTable + " sm WHERE sm.updated_at < ? "
+                + "AND NOT EXISTS (SELECT 1 FROM " + ackTable + " a WHERE " + join + ")";
+            try (PreparedStatement warn = conn.prepareStatement(warnSql)) {
+                warn.setTimestamp(1, ts);
+                try (ResultSet rs = warn.executeQuery()) {
+                    if (rs.next()) {
+                        long retained = rs.getLong(1);
+                        if (retained > 0) {
+                            log.warn("cleanup: {} expired session_message row(s) retained without archive ack (capacity warning)",
+                                retained);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("cleanup: archive ack capacity check failed: {}", e.getMessage());
+            }
+        } catch (Exception e) {
+            log.warn("cleanup: acked session_message cleanup failed: {}", e.getMessage());
         }
         return total;
     }
