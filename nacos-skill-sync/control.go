@@ -1,0 +1,216 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+const (
+	targetsPath          = "/api/v1/admin/skill-sync/targets"
+	cursorPath           = "/api/v1/admin/skill-sync/cursor"
+	controlBatchRows     = 200
+	maxControlBodyBytes  = int64(16) << 20
+	controlSchemaVersion = 1
+	errorSnippetLimit    = 256
+)
+
+type Target struct {
+	Service     string     `json:"service"`
+	ShortName   string     `json:"shortName"`
+	WorkspaceID uint64     `json:"workspaceId"`
+	BaseURL     string     `json:"baseUrl"`
+	StorageType string     `json:"storageType"`
+	SyncEnabled bool       `json:"syncEnabled"`
+	Skills      []SkillRef `json:"skills"`
+}
+
+type SkillRef struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+	Label     string `json:"label"`
+	Mode      string `json:"mode"`
+}
+
+type TargetsResponse struct {
+	SchemaVersion int      `json:"schemaVersion"`
+	GeneratedAt   string   `json:"generatedAt"`
+	Targets       []Target `json:"targets"`
+}
+
+type Cursor struct {
+	Namespace       string `json:"namespace"`
+	SkillName       string `json:"skillName"`
+	Target          string `json:"target"`
+	MD5             string `json:"md5"`
+	ResolvedVersion string `json:"resolvedVersion"`
+	AppliedVersion  string `json:"appliedVersion"`
+	AppliedMD5      string `json:"appliedMd5"`
+	AppliedName     string `json:"appliedName"`
+	State           string `json:"state"`
+	LastError       string `json:"lastError"`
+}
+
+type CursorFilter struct {
+	Namespace string
+	Skill     string
+	State     string
+}
+
+type ControlClient interface {
+	Targets(ctx context.Context) (TargetsResponse, error)
+	Cursors(ctx context.Context, filter CursorFilter) ([]Cursor, error)
+	UpsertCursors(ctx context.Context, rows []Cursor) (int, error)
+}
+
+type controlEnvelope struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
+}
+
+type controlHTTPClient struct {
+	baseURL string
+	token   string
+	client  *http.Client
+	batch   int
+}
+
+func newControlClient(cfg Config) *controlHTTPClient {
+	return &controlHTTPClient{
+		baseURL: strings.TrimRight(cfg.ControlURL, "/"),
+		token:   cfg.ControlToken,
+		client:  &http.Client{Timeout: cfg.ControlTimeout},
+		batch:   controlBatchRows,
+	}
+}
+
+func (c *controlHTTPClient) do(ctx context.Context, method, path string, query url.Values, payload interface{}) (json.RawMessage, error) {
+	var body io.Reader
+	if payload != nil {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("control %s %s: encode: %w", method, path, err)
+		}
+		body = bytes.NewReader(encoded)
+	}
+	target := c.baseURL + path
+	if encoded := query.Encode(); encoded != "" {
+		target += "?" + encoded
+	}
+	request, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil {
+		return nil, fmt.Errorf("control %s %s: %w", method, path, err)
+	}
+	request.Header.Set("Authorization", "Bearer "+c.token)
+	if payload != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := c.client.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("control %s %s: %w", method, path, err)
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxControlBodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("control %s %s: read: %w", method, path, err)
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("control %s %s: status %d body=%s", method, path, response.StatusCode, snippet(raw))
+	}
+	var envelope controlEnvelope
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil, fmt.Errorf("control %s %s: decode: %w", method, path, err)
+	}
+	if envelope.Code != 0 {
+		return nil, fmt.Errorf("control %s %s: code=%d message=%s", method, path, envelope.Code, envelope.Message)
+	}
+	return envelope.Data, nil
+}
+
+func snippet(raw []byte) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if len(trimmed) > errorSnippetLimit {
+		return trimmed[:errorSnippetLimit]
+	}
+	return trimmed
+}
+
+func (c *controlHTTPClient) Targets(ctx context.Context) (TargetsResponse, error) {
+	out := TargetsResponse{}
+	data, err := c.do(ctx, http.MethodGet, targetsPath, nil, nil)
+	if err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return out, fmt.Errorf("decode targets: %w", err)
+	}
+	if out.Targets == nil {
+		out.Targets = []Target{}
+	}
+	return out, nil
+}
+
+func (c *controlHTTPClient) Cursors(ctx context.Context, filter CursorFilter) ([]Cursor, error) {
+	query := url.Values{}
+	if filter.Namespace != "" {
+		query.Set("namespace", filter.Namespace)
+	}
+	if filter.Skill != "" {
+		query.Set("skill", filter.Skill)
+	}
+	if filter.State != "" {
+		query.Set("state", filter.State)
+	}
+	data, err := c.do(ctx, http.MethodGet, cursorPath, query, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		SchemaVersion int      `json:"schemaVersion"`
+		Rows          []Cursor `json:"rows"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode cursor: %w", err)
+	}
+	if out.Rows == nil {
+		out.Rows = []Cursor{}
+	}
+	return out.Rows, nil
+}
+
+func (c *controlHTTPClient) UpsertCursors(ctx context.Context, rows []Cursor) (int, error) {
+	total := 0
+	size := c.batch
+	if size <= 0 {
+		size = controlBatchRows
+	}
+	for start := 0; start < len(rows); start += size {
+		end := start + size
+		if end > len(rows) {
+			end = len(rows)
+		}
+		payload := struct {
+			SchemaVersion int      `json:"schemaVersion"`
+			Rows          []Cursor `json:"rows"`
+		}{SchemaVersion: controlSchemaVersion, Rows: rows[start:end]}
+		data, err := c.do(ctx, http.MethodPut, cursorPath, nil, payload)
+		if err != nil {
+			return total, err
+		}
+		var out struct {
+			Upserted int `json:"upserted"`
+		}
+		if err := json.Unmarshal(data, &out); err != nil {
+			return total, fmt.Errorf("decode cursor upsert: %w", err)
+		}
+		total += out.Upserted
+	}
+	return total, nil
+}

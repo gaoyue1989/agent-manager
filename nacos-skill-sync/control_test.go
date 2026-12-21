@@ -1,0 +1,267 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+)
+
+type controlRequest struct {
+	method string
+	path   string
+	query  url.Values
+	auth   string
+	body   []byte
+}
+
+type controlRecorder struct {
+	mu       sync.Mutex
+	requests []controlRequest
+}
+
+func (r *controlRecorder) record(request *http.Request) {
+	body, _ := io.ReadAll(request.Body)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.requests = append(r.requests, controlRequest{
+		method: request.Method,
+		path:   request.URL.Path,
+		query:  request.URL.Query(),
+		auth:   request.Header.Get("Authorization"),
+		body:   body,
+	})
+}
+
+func (r *controlRecorder) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.requests)
+}
+
+func (r *controlRecorder) last() controlRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.requests) == 0 {
+		return controlRequest{}
+	}
+	return r.requests[len(r.requests)-1]
+}
+
+func newControlTestClient(t *testing.T, handler http.HandlerFunc) (*controlHTTPClient, *controlRecorder) {
+	t.Helper()
+	recorder := &controlRecorder{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder.record(r)
+		handler(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return &controlHTTPClient{
+		baseURL: server.URL,
+		token:   "control-token",
+		client:  server.Client(),
+		batch:   controlBatchRows,
+	}, recorder
+}
+
+func TestControlTargetsParsesInheritedNamespace(t *testing.T) {
+	client, recorder := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeControlEnvelope(t, w, map[string]interface{}{
+			"schemaVersion": 1,
+			"generatedAt":   "2026-01-01T00:00:00Z",
+			"targets": []map[string]interface{}{{
+				"service":     "oaf-demo",
+				"shortName":   "demo",
+				"workspaceId": 7,
+				"baseUrl":     httpURL("oaf-demo-svc.test.svc.cluster.local:8100"),
+				"storageType": "s3",
+				"syncEnabled": true,
+				"skills": []map[string]interface{}{
+					{"namespace": "", "name": "alpha", "version": "1.0.0", "label": "", "mode": "apply"},
+					{"namespace": "team-a", "name": "beta", "version": "", "label": "stable", "mode": "dry-run"},
+				},
+			}},
+		})
+	})
+	response, err := client.Targets(context.Background())
+	if err != nil {
+		t.Fatalf("targets: %v", err)
+	}
+	if len(response.Targets) != 1 {
+		t.Fatalf("targets = %+v", response.Targets)
+	}
+	target := response.Targets[0]
+	if target.Service != "oaf-demo" || !target.SyncEnabled || target.StorageType != "s3" || target.WorkspaceID != 7 {
+		t.Fatalf("target = %+v", target)
+	}
+	if len(target.Skills) != 2 {
+		t.Fatalf("skills = %+v", target.Skills)
+	}
+	if target.Skills[0].Namespace != "" || target.Skills[0].Name != "alpha" {
+		t.Fatalf("inherited namespace entry = %+v, want empty namespace literal", target.Skills[0])
+	}
+	if target.Skills[1].Namespace != "team-a" || target.Skills[1].Label != "stable" {
+		t.Fatalf("explicit namespace entry = %+v", target.Skills[1])
+	}
+	call := recorder.last()
+	if call.path != targetsPath || call.method != http.MethodGet {
+		t.Fatalf("request = %s %s", call.method, call.path)
+	}
+	if call.auth != "Bearer control-token" {
+		t.Fatalf("authorization header = %q", call.auth)
+	}
+}
+
+func TestControlTargetsEmptyListIsNotNil(t *testing.T) {
+	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeControlEnvelope(t, w, map[string]interface{}{"schemaVersion": 1, "generatedAt": "2026-01-01T00:00:00Z", "targets": []interface{}{}})
+	})
+	response, err := client.Targets(context.Background())
+	if err != nil {
+		t.Fatalf("targets: %v", err)
+	}
+	if response.Targets == nil || len(response.Targets) != 0 {
+		t.Fatalf("targets = %#v, want empty slice", response.Targets)
+	}
+}
+
+func TestControlCursorsQueryParameters(t *testing.T) {
+	client, recorder := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeControlEnvelope(t, w, map[string]interface{}{"schemaVersion": 1, "rows": []interface{}{}})
+	})
+	if _, err := client.Cursors(context.Background(), CursorFilter{}); err != nil {
+		t.Fatalf("cursors: %v", err)
+	}
+	if got := recorder.last().query.Encode(); got != "" {
+		t.Fatalf("empty filter must send no query params, got %q", got)
+	}
+	if _, err := client.Cursors(context.Background(), CursorFilter{Namespace: "public", Skill: "alpha", State: "applied"}); err != nil {
+		t.Fatalf("cursors: %v", err)
+	}
+	query := recorder.last().query
+	if query.Get("namespace") != "public" || query.Get("skill") != "alpha" || query.Get("state") != "applied" {
+		t.Fatalf("query = %v, want all filters passed through", query)
+	}
+}
+
+func TestControlCursorsParsesRows(t *testing.T) {
+	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeControlEnvelope(t, w, map[string]interface{}{
+			"schemaVersion": 1,
+			"rows": []map[string]interface{}{{
+				"namespace":       "public",
+				"skillName":       "alpha",
+				"target":          "oaf-demo",
+				"md5":             "0123456789abcdef0123456789abcdef",
+				"resolvedVersion": "1.0.0",
+				"appliedVersion":  "1.0.0",
+				"appliedMd5":      "0123456789abcdef0123456789abcdef",
+				"appliedName":     "alpha",
+				"state":           "applied",
+				"lastError":       "",
+			}},
+		})
+	})
+	rows, err := client.Cursors(context.Background(), CursorFilter{})
+	if err != nil {
+		t.Fatalf("cursors: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Target != "oaf-demo" || rows[0].State != "applied" {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+func TestControlUpsertCursorsSingleBatchOf200(t *testing.T) {
+	client, recorder := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeControlEnvelope(t, w, map[string]interface{}{"upserted": 200})
+	})
+	rows := make([]Cursor, 0, 200)
+	for i := 0; i < 200; i++ {
+		rows = append(rows, Cursor{Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied})
+	}
+	upserted, err := client.UpsertCursors(context.Background(), rows)
+	if err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if upserted != 200 {
+		t.Fatalf("upserted = %d, want 200", upserted)
+	}
+	if recorder.count() != 1 {
+		t.Fatalf("requests = %d, want 1 for 200 rows", recorder.count())
+	}
+	call := recorder.last()
+	if call.method != http.MethodPut || call.path != cursorPath {
+		t.Fatalf("request = %s %s", call.method, call.path)
+	}
+	var payload struct {
+		SchemaVersion int      `json:"schemaVersion"`
+		Rows          []Cursor `json:"rows"`
+	}
+	if err := json.Unmarshal(call.body, &payload); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if payload.SchemaVersion != 1 || len(payload.Rows) != 200 {
+		t.Fatalf("payload = %+v, want schemaVersion 1 with 200 rows", payload)
+	}
+}
+
+func TestControlUpsertCursorsSplitsIntoBatches(t *testing.T) {
+	client, recorder := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeControlEnvelope(t, w, map[string]interface{}{"upserted": 0})
+	})
+	rows := make([]Cursor, 0, 250)
+	for i := 0; i < 250; i++ {
+		rows = append(rows, Cursor{Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied})
+	}
+	if _, err := client.UpsertCursors(context.Background(), rows); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if recorder.count() != 2 {
+		t.Fatalf("requests = %d, want 2 batches", recorder.count())
+	}
+	sizes := []int{}
+	for _, request := range recorder.requests {
+		var payload struct {
+			Rows []Cursor `json:"rows"`
+		}
+		if err := json.Unmarshal(request.body, &payload); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		sizes = append(sizes, len(payload.Rows))
+	}
+	if sizes[0] != 200 || sizes[1] != 50 {
+		t.Fatalf("batch sizes = %v, want 200 and 50", sizes)
+	}
+}
+
+func TestControlBackendErrorIsReturned(t *testing.T) {
+	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"code":500,"message":"boom"}`))
+	})
+	if _, err := client.Targets(context.Background()); err == nil {
+		t.Fatal("want error for backend 500")
+	}
+	if _, err := client.Cursors(context.Background(), CursorFilter{}); err == nil {
+		t.Fatal("want error for backend 500 on cursor get")
+	}
+	if _, err := client.UpsertCursors(context.Background(), []Cursor{{Namespace: "public"}}); err == nil {
+		t.Fatal("want error for backend 500 on cursor put")
+	}
+}
+
+func TestControlEnvelopeErrorCodeIsReturned(t *testing.T) {
+	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":400,"message":"invalid form: rows must be at most 200"}`))
+	})
+	_, err := client.UpsertCursors(context.Background(), []Cursor{{Namespace: "public"}})
+	if err == nil || !strings.Contains(err.Error(), "invalid form") {
+		t.Fatalf("want envelope error surfaced, got %v", err)
+	}
+}
