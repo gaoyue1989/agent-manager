@@ -56,14 +56,25 @@ public class FileAssetStore {
         LocalDateTime createdAt
     ) {}
 
+    public record VersionedAsset(
+        FileAsset asset,
+        String contentHash,
+        int version,
+        String supersededBy
+    ) {}
+
     /** 插入元数据（存储对象已写入后再调用；status 由调用方指定） */
     public void insert(FileAsset asset) {
+        insert(asset, null, 1);
+    }
+
+    public void insert(FileAsset asset, String contentHash, int version) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement("""
                  INSERT INTO __TBL_file_asset__
-                   (id, user_key, session_id, reply_id, file_name, workspace_path, mime_type, size,
-                    storage_type, storage_key, origin, status, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3))
+                   (id, user_key, session_id, reply_id, file_name, workspace_path, content_hash, version,
+                    mime_type, size, storage_type, storage_key, origin, status, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3))
                  """.replace("__TBL_file_asset__", tableNames.fileAsset()))) {
             stmt.setString(1, asset.id());
             stmt.setString(2, asset.userKey());
@@ -71,15 +82,98 @@ public class FileAssetStore {
             stmt.setString(4, asset.replyId());
             stmt.setString(5, asset.fileName());
             stmt.setString(6, asset.workspacePath());
-            stmt.setString(7, asset.mimeType());
-            stmt.setLong(8, asset.size());
-            stmt.setString(9, asset.storageType());
-            stmt.setString(10, asset.storageKey());
-            stmt.setString(11, asset.origin());
-            stmt.setString(12, asset.status());
+            stmt.setString(7, contentHash);
+            stmt.setInt(8, Math.max(1, version));
+            stmt.setString(9, asset.mimeType());
+            stmt.setLong(10, asset.size());
+            stmt.setString(11, asset.storageType());
+            stmt.setString(12, asset.storageKey());
+            stmt.setString(13, asset.origin());
+            stmt.setString(14, asset.status());
             stmt.executeUpdate();
         } catch (Exception e) {
             throw new IllegalStateException("Failed to insert file_asset: " + e.getMessage(), e);
+        }
+    }
+
+    public Optional<VersionedAsset> getVersioned(String id) {
+        if (id == null || id.isBlank()) {
+            return Optional.empty();
+        }
+        try (var conn = dataSource.getConnection();
+             var stmt = conn.prepareStatement("SELECT * FROM " + tableNames.fileAsset() + " WHERE id = ?")) {
+            stmt.setString(1, id);
+            try (var rs = stmt.executeQuery()) {
+                return rs.next() ? Optional.of(mapVersioned(rs)) : Optional.empty();
+            }
+        } catch (Exception e) {
+            log.warn("FileAssetStore: getVersioned {} failed: {}", id, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    public Optional<VersionedAsset> findLatestGeneratedByPath(String sessionId, String workspacePath) {
+        if (sessionId == null || sessionId.isBlank() || workspacePath == null || workspacePath.isBlank()) {
+            return Optional.empty();
+        }
+        String sql = "SELECT * FROM " + tableNames.fileAsset()
+            + " WHERE session_id = ? AND workspace_path = ? AND origin = 'generated' AND superseded_by IS NULL"
+            + " ORDER BY created_at DESC, version DESC LIMIT 1";
+        try (var conn = dataSource.getConnection();
+             var stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, sessionId);
+            stmt.setString(2, workspacePath);
+            try (var rs = stmt.executeQuery()) {
+                return rs.next() ? Optional.of(mapVersioned(rs)) : Optional.empty();
+            }
+        } catch (Exception e) {
+            log.warn("FileAssetStore: findLatestGeneratedByPath ({}, {}) failed: {}",
+                sessionId, workspacePath, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    public void supersede(String oldId, String newId) {
+        if (oldId == null || oldId.isBlank() || newId == null || newId.isBlank() || oldId.equals(newId)) {
+            return;
+        }
+        String sql = "UPDATE " + tableNames.fileAsset()
+            + " SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL";
+        try (var conn = dataSource.getConnection();
+             var stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, newId);
+            stmt.setString(2, oldId);
+            stmt.executeUpdate();
+        } catch (Exception e) {
+            log.warn("FileAssetStore: supersede {} -> {} failed: {}", oldId, newId, e.getMessage());
+        }
+    }
+
+    public void updateVersion(String id, int version) {
+        if (id == null || id.isBlank()) {
+            return;
+        }
+        String sql = "UPDATE " + tableNames.fileAsset() + " SET version = ? WHERE id = ?";
+        try (var conn = dataSource.getConnection();
+             var stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, Math.max(1, version));
+            stmt.setString(2, id);
+            stmt.executeUpdate();
+        } catch (Exception e) {
+            log.warn("FileAssetStore: updateVersion {} failed: {}", id, e.getMessage());
+        }
+    }
+
+    public void delete(String id) {
+        if (id == null || id.isBlank()) {
+            return;
+        }
+        try (var conn = dataSource.getConnection();
+             var stmt = conn.prepareStatement("DELETE FROM " + tableNames.fileAsset() + " WHERE id = ?")) {
+            stmt.setString(1, id);
+            stmt.executeUpdate();
+        } catch (Exception e) {
+            log.warn("FileAssetStore: delete {} failed: {}", id, e.getMessage());
         }
     }
 
@@ -306,8 +400,8 @@ public class FileAssetStore {
     private List<FileAsset> queryGenerated(String sessionId, String replyId) {
         var result = new ArrayList<FileAsset>();
         var sql = replyId == null
-            ? "SELECT * FROM " + tableNames.fileAsset() + " WHERE session_id = ? AND origin = 'generated' ORDER BY created_at ASC"
-            : "SELECT * FROM " + tableNames.fileAsset() + " WHERE session_id = ? AND reply_id = ? AND origin = 'generated' ORDER BY created_at ASC";
+            ? "SELECT * FROM " + tableNames.fileAsset() + " WHERE session_id = ? AND origin = 'generated' AND superseded_by IS NULL ORDER BY created_at ASC"
+            : "SELECT * FROM " + tableNames.fileAsset() + " WHERE session_id = ? AND reply_id = ? AND origin = 'generated' AND superseded_by IS NULL ORDER BY created_at ASC";
         try (var conn = dataSource.getConnection();
              var stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, sessionId);
@@ -341,5 +435,28 @@ public class FileAssetStore {
             rs.getString("origin"),
             rs.getString("status"),
             rs.getTimestamp("created_at").toLocalDateTime());
+    }
+
+    private static VersionedAsset mapVersioned(ResultSet rs) throws SQLException {
+        var asset = map(rs);
+        String contentHash = null;
+        int version = 1;
+        String supersededBy = null;
+        try {
+            contentHash = rs.getString("content_hash");
+        } catch (SQLException ignored) {
+        }
+        try {
+            int v = rs.getInt("version");
+            if (v > 0) {
+                version = v;
+            }
+        } catch (SQLException ignored) {
+        }
+        try {
+            supersededBy = rs.getString("superseded_by");
+        } catch (SQLException ignored) {
+        }
+        return new VersionedAsset(asset, contentHash, version, supersededBy);
     }
 }

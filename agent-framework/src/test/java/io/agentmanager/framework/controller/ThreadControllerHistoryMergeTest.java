@@ -406,4 +406,30 @@ class ThreadControllerHistoryMergeTest {
         assertEquals("r-resume", messages.get(2).get("reply_id"));
         assertNull(messages.get(1).get("turn_reply_id"), "内部锚点字段不得外泄");
     }
+
+    @Test
+    void mergedViewShouldFilterSyntheticAndLegacyContinuationPrompts() {
+        var legacyCont = "{\"id\":\"m-legacy\",\"role\":\"USER\",\"content\":[{\"type\":\"text\",\"text\":\""
+            + "Your previous response contained only thinking/reasoning but no actual output. "
+            + "Please provide your actual response now — either a text answer or a tool call. "
+            + "Do not repeat the thinking process.\"}]}";
+        var syntheticCont = "{\"id\":\"m-syn\",\"role\":\"USER\",\"metadata\":{\"agentscope_synthetic\":true,\"kind\":\"continuation\"},"
+            + "\"content\":[{\"type\":\"text\",\"text\":\"continue\"}]}";
+        when(agentStateReader.loadStateData("s1")).thenReturn(
+            "{\"session_id\":\"s1\",\"context\":["
+                + MSG_M1 + "," + legacyCont + "," + syntheticCont + "," + MSG_M3 + "]}");
+        when(sessionMessageStore.findAllMsgIds("s1")).thenReturn(java.util.Set.of("m1", "m-legacy"));
+        when(sessionMessageStore.findPage(eq("s1"), eq(null), anyInt())).thenReturn(List.of(
+            row(1, "m1", "message", "USER", null, MSG_M1),
+            row(2, "m-legacy", "message", "USER", null, legacyCont)));
+        when(sessionEventStore.findReplyIds("s1")).thenReturn(List.of("r1"));
+
+        var messages = messagesOf(controller.threadHistory("s1", null, true, 200, null));
+
+        assertEquals(2, messages.size());
+        assertEquals("user", messages.get(0).get("role"));
+        assertEquals("hello", messages.get(0).get("content"));
+        assertEquals("assistant", messages.get(1).get("role"));
+        assertEquals("r1", messages.get(1).get("reply_id"));
+    }
 }

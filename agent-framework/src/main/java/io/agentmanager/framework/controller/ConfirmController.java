@@ -791,28 +791,36 @@ public class ConfirmController {
             return;
         }
         var fileId = node.get("file_id").asText();
-        if (!emittedFileIds.add(fileId)) {
-            return;
-        }
         var fileName = node.has("file_name") && !node.get("file_name").isNull()
             ? node.get("file_name").asText() : "file";
         var mimeType = node.has("mime_type") && !node.get("mime_type").isNull()
             ? node.get("mime_type").asText() : null;
         long size = node.has("size") ? node.get("size").asLong() : 0;
+        var existing = fileAssetStore != null ? fileAssetStore.get(fileId) : java.util.Optional.<io.agentmanager.framework.service.FileAssetStore.FileAsset>empty();
+        if (existing != null && existing.isPresent() && fileDeliveryService != null) {
+            var resolved = fileDeliveryService.resolveDelivery(existing.get(), sessionId, replyId, false);
+            if (resolved != null) {
+                fileId = resolved.id();
+                fileName = resolved.fileName();
+                mimeType = resolved.mimeType();
+                size = resolved.size();
+            }
+            if (sandboxOutputAutoPresenter != null && resolved != null) {
+                sandboxOutputAutoPresenter.markPresented(sessionId, resolved.workspacePath());
+            }
+        } else if (fileAssetStore != null) {
+            fileAssetStore.updateReplyId(fileId, replyId);
+            fileAssetStore.updateSessionId(fileId, sessionId);
+        }
+        if (!emittedFileIds.add(fileId)) {
+            return;
+        }
         var payload = fileDeliveryService != null
             ? fileDeliveryService.buildFileReadyPayload(fileId, fileName, mimeType, size, forwardedPrefix)
             : new LinkedHashMap<String, Object>(java.util.Map.of(
                 "type", "file_ready", "file_id", fileId, "file_name", fileName,
                 "size", size, "download_url", (forwardedPrefix == null ? "" : forwardedPrefix) + "/files/" + fileId));
         eventBus.emitSynthetic(sessionId, replyId, "file_ready", AgentEventSseSerializer.payload(payload));
-        if (fileAssetStore != null) {
-            fileAssetStore.updateReplyId(fileId, replyId);
-            fileAssetStore.updateSessionId(fileId, sessionId);
-            if (sandboxOutputAutoPresenter != null) {
-                fileAssetStore.get(fileId).ifPresent(a ->
-                    sandboxOutputAutoPresenter.markPresented(sessionId, a.workspacePath()));
-            }
-        }
     }
 
 

@@ -121,4 +121,71 @@ class FileDeliveryServiceTest {
         assertEquals("/agent/release/files/fid-1", proxied.get("download_url"));
         assertTrue(service.captureExternalUrls("alice", "{}").isEmpty());
     }
+
+    @Test
+    void resolveDeliveryShouldDeduplicateSameHashAndDeleteNewRow() throws Exception {
+        var store = mock(FileAssetStore.class);
+        var storage = mock(io.agentmanager.framework.service.storage.FileStorage.class);
+        var service = new FileDeliveryService(store, propsWithPrefixes(List.of()), storage);
+
+        var existing = new FileAssetStore.FileAsset(
+            "fid-old", "alice", "s1", "r1", "report.pdf", "outputs/report.pdf",
+            "application/pdf", 100L, "local", "generated/old.pdf", "generated", "injected", LocalDateTime.now());
+        var incoming = new FileAssetStore.FileAsset(
+            "fid-new", "alice", null, null, "report.pdf", "outputs/report.pdf",
+            "application/pdf", 100L, "local", "generated/new.pdf", "generated", "injected", LocalDateTime.now());
+        when(store.getVersioned("fid-new"))
+            .thenReturn(Optional.of(new FileAssetStore.VersionedAsset(incoming, "hash-same", 1, null)));
+        when(store.findLatestGeneratedByPath("s1", "outputs/report.pdf"))
+            .thenReturn(Optional.of(new FileAssetStore.VersionedAsset(existing, "hash-same", 1, null)));
+
+        var resolved = service.resolveDelivery(incoming, "s1", "r2", true);
+
+        assertEquals("fid-old", resolved.id());
+        verify(store).delete("fid-new");
+        verify(storage).delete("generated/new.pdf");
+        verify(store, never()).supersede(anyString(), anyString());
+    }
+
+    @Test
+    void resolveDeliveryShouldSupersedeAndBumpVersionOnDifferentHash() {
+        var store = mock(FileAssetStore.class);
+        var service = new FileDeliveryService(store, propsWithPrefixes(List.of()));
+
+        var existing = new FileAssetStore.FileAsset(
+            "fid-v1", "alice", "s1", "r1", "report.pdf", "outputs/report.pdf",
+            "application/pdf", 100L, "local", "generated/v1.pdf", "generated", "injected", LocalDateTime.now());
+        var incoming = new FileAssetStore.FileAsset(
+            "fid-v2", "alice", null, null, "report.pdf", "outputs/report.pdf",
+            "application/pdf", 120L, "local", "generated/v2.pdf", "generated", "injected", LocalDateTime.now());
+        when(store.getVersioned("fid-v2"))
+            .thenReturn(Optional.of(new FileAssetStore.VersionedAsset(incoming, "hash-new", 1, null)));
+        when(store.findLatestGeneratedByPath("s1", "outputs/report.pdf"))
+            .thenReturn(Optional.of(new FileAssetStore.VersionedAsset(existing, "hash-old", 1, null)));
+
+        var resolved = service.resolveDelivery(incoming, "s1", "r2", false);
+
+        assertEquals("fid-v2", resolved.id());
+        verify(store).updateVersion("fid-v2", 2);
+        verify(store).supersede("fid-v1", "fid-v2");
+        verify(store).updateSessionId("fid-v2", "s1");
+        verify(store).updateReplyId("fid-v2", "r2");
+    }
+
+    @Test
+    void resolveDeliveryShouldRebindExternalAssetToLatestSession() {
+        var store = mock(FileAssetStore.class);
+        var service = new FileDeliveryService(store, propsWithPrefixes(List.of()));
+
+        var external = new FileAssetStore.FileAsset(
+            "fid-ext", "alice", "s-prev", "r-prev", "pkg.zip", "pkg.zip",
+            "application/zip", 512L, "external", "http://127.0.0.1:8080/pkg.zip",
+            "generated", "injected", LocalDateTime.now());
+
+        var resolved = service.resolveDelivery(external, "s-curr", "r-curr", false);
+
+        assertEquals("fid-ext", resolved.id());
+        verify(store).updateSessionId("fid-ext", "s-curr");
+        verify(store).updateReplyId("fid-ext", "r-curr");
+    }
 }
