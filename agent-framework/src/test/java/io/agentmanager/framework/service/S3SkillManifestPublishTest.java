@@ -99,4 +99,44 @@ class S3SkillManifestPublishTest {
         assertTrue(S3SkillStore.isReservedRelativePath("_manifest.json"));
         assertTrue(S3SkillStore.isReservedRelativePath(".hidden/file"));
     }
+
+    /**
+     * publish 侧与 reconcile 侧的不对称性（no-DB 路径）：
+     * prepare 窗口内并发脏写抬升 dirtyGeneration → manifest 照写（先写后判），
+     * 但脏位必须保持 true——下一拍 pollAndSync 会带新快照重发布，避免覆盖并发副本的变更。
+     */
+    @Test
+    void publishManifestKeepsDirtyFlagWhenGenerationChangesDuringPrepare(@TempDir Path tmp) throws Exception {
+        Path skillsDir = tmp.resolve("skills");
+        Files.createDirectories(skillsDir.resolve("alpha"));
+        Files.writeString(skillsDir.resolve("alpha/SKILL.md"), "---\nname: alpha\n---\nalpha body");
+
+        var s3Store = mock(S3SkillStore.class);
+        when(s3Store.serviceName()).thenReturn("oaf-release-agent");
+
+        var props = new SkillStorageProperties("s3", tmp.resolve("staging").toString(), "v1",
+            "http://minio:9000", "ak", "sk", "bucket", "oaf-skills/oaf-release-agent",
+            30000L, "merge", "us-east-1");
+        var syncService = new S3SkillSyncService(s3Store, null,
+            io.agentmanager.framework.config.DbTableNames.unprefixed(), props,
+            skillsDir, tmp.resolve("staging"), tmp.resolve("tmp"), null);
+        // 模拟并发脏写：supplier 在 prepare 窗口内被调（dirtyGeneration 捕获之后）
+        syncService.setDisabledSkillsSupplier(() -> {
+            syncService.markManifestDirty();
+            return Set.of();
+        });
+
+        syncService.publishManifest(7L);
+
+        var manifestCap = ArgumentCaptor.forClass(byte[].class);
+        verify(s3Store).putManifest(manifestCap.capture());
+        Map<String, Object> manifest = MAPPER.readValue(
+            new String(manifestCap.getValue(), StandardCharsets.UTF_8), Map.class);
+        assertEquals(7, ((Number) manifest.get("version")).intValue(),
+            "no-DB publish 先写后判：过期代数不清掉本次写出的 manifest");
+        var dirtyField = S3SkillSyncService.class.getDeclaredField("manifestDirty");
+        dirtyField.setAccessible(true);
+        assertTrue(((java.util.concurrent.atomic.AtomicBoolean) dirtyField.get(syncService)).get(),
+            "代数失配不得清脏（下一拍 poll 对账重发布）");
+    }
 }

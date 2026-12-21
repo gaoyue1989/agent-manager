@@ -43,6 +43,7 @@ const MARKER_MAP = {
   'direct:image': 'direct-image',   // DR9 纯图片直返（issue #492）
   'direct:two-part': 'direct-two-part',   // DR10 多 text 块直返（issue #494）
   'structured': 'structured',               // outputSchema fallback：隐藏 generate_response 工具调用
+  'hitl:structured-submit': 'hitl-structured', // ST2（HITL×structured）：挂起轮 submit_application，恢复轮 generate_response
 };
 
 // 需要运行时参数的场景：tool_call arguments 整体重写为指定 JSON（{{appId}} → 标记参数）。
@@ -55,7 +56,18 @@ const ARGS_OVERRIDE = {
   // ST1：generate_response 隐藏工具的 arguments 固定 JSON（SDK 把用户 schema 包在 response 属性下）；
   // 同时换取每次回放唯一 tool_call id（同会话多轮回放共用冻结 id 会被 SDK 短路复用既有 tool_result，fallback 轮空转）
   'structured': '{"response": {"city": "上海"}}',
+  // ST2（HITL×structured）：按调用槽位分别覆盖——0=ask 轮 submit_application（hitl-submit 同形态，
+  // 录制件 id 切分在多 chunk 需整体覆盖），1=恢复轮 generate_response。字符串形态仍按原语义作用于全部槽位
+  'hitl-structured': { calls: ['{"application_id": "{{appId}}"}', '{"response": {"city": "上海"}}'] },
 };
+
+/** 槽位形态取本次回放调用的覆盖 JSON；字符串/未注册返回原值或 null */
+function argsOverrideFor(name, callIdx) {
+  const o = ARGS_OVERRIDE[name];
+  if (typeof o === 'string') return o;
+  if (o && Array.isArray(o.calls)) return o.calls[Math.min(callIdx, o.calls.length - 1)] ?? null;
+  return null;
+}
 
 const cache = new Map(); // name → { mtime, fx }
 function fixtureOf(name) {
@@ -244,12 +256,12 @@ const server = http.createServer((req, res) => {
       }
 
       // 变体选择：拒绝恢复（末条 tool 含 Permission denied）→ variants.denied
+      const callIdx = callIndex(messages);
       let call;
       if (deniedResume && fx.variants?.denied?.chunks) call = fx.variants.denied;
       else {
-        const idx = callIndex(messages);
         const calls = fx.calls ?? [];
-        call = calls[Math.min(idx, calls.length - 1)];
+        call = calls[Math.min(callIdx, calls.length - 1)];
       }
       if (!call) { res.writeHead(500, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: `fixture ${name} 无可回放调用` })); }
 
@@ -260,7 +272,7 @@ const server = http.createServer((req, res) => {
       chunks = chunks
         .map(c => (placeholders.length ? substitute(c, placeholders, argValue) : c))
         .map(c => c.split('{{BENCH_MCP_BASE}}').join(BENCH_MCP_BASE));
-      const overrideJson = ARGS_OVERRIDE[name];
+      const overrideJson = argsOverrideFor(name, callIdx);
       if (overrideJson) {
         chunks = applyArgsOverride(chunks, overrideJson.replace('{{appId}}', argValue));
         // 录制件冻结的 tool_call id 在同会话多次回放时与历史重复——SDK 对重复 id 的

@@ -214,7 +214,10 @@ class SessionCleanupServiceRetentionTest {
         assertTrue(executedSqls.stream().noneMatch(sql -> sql.contains("DELETE FROM agent_fs")));
         assertTrue(executedSqls.stream().noneMatch(sql -> sql.contains("DELETE FROM session_message")));
         assertTrue(executedSqls.stream().noneMatch(sql -> sql.contains("DELETE FROM ui_context")));
-        assertTrue(executedSqls.stream().noneMatch(sql -> sql.contains("origin IN ('generated', 'external')")));
+        // 会话文件扫描（retention 门禁内唯一走 file_asset 的清理项，SessionCleanupService:359）
+        // 在 retention=0 时必须与门禁内其余清理一并跳过；origin='generated' 片段为该 SQL 独有
+        //（upload 清扫用 origin='upload'），guard 回归（retention=0 仍扫描）时此断言即红
+        assertTrue(executedSqls.stream().noneMatch(sql -> sql.contains("origin = 'generated'")));
         verify(fileStorage, never()).delete(anyString());
         verify(sessionUserStore, never()).deleteBefore(any());
         verify(remoteTaskRegistryStore, never()).deleteTerminalBefore(any());
