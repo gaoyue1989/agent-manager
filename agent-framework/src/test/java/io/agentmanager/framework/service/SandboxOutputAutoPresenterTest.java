@@ -13,6 +13,7 @@ import io.agentmanager.framework.service.storage.FileStorage;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
@@ -65,13 +66,13 @@ class SandboxOutputAutoPresenterTest {
         assertEquals(1, delivered.size());
         assertEquals("new-report.pdf", delivered.get(0).fileName());
         assertEquals("application/pdf", delivered.get(0).mimeType());
-        verify(store).insert(any(FileAssetStore.FileAsset.class));
+        verify(store).insert(any(FileAssetStore.FileAsset.class), any(), anyInt());
     }
 
     @Test
     void preservesOriginalBeforeSnapshotAcrossReentryAndRollsBackOnInsertFailure() throws Exception {
         var store = mock(FileAssetStore.class);
-        doThrow(new RuntimeException("db down")).when(store).insert(any());
+        doThrow(new RuntimeException("db down")).when(store).insert(any(), any(), anyInt());
         var storage = mock(FileStorage.class);
         when(storage.writeBounded(anyString(), any(), anyLong(), anyString())).thenReturn(64L);
 

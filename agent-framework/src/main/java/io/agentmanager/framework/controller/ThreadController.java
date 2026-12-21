@@ -538,7 +538,7 @@ public class ThreadController {
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(
                  "SELECT id, file_name, mime_type, size, reply_id FROM " + tableNames().fileAsset() + " "
-                     + "WHERE session_id = ? AND origin = 'generated' ORDER BY created_at")) {
+                     + "WHERE session_id = ? AND origin = 'generated' AND superseded_by IS NULL ORDER BY created_at")) {
             ps.setString(1, sessionId);
             try (var rs = ps.executeQuery()) {
                 while (rs.next()) {

@@ -2,6 +2,7 @@ package io.agentmanager.framework.service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,10 +12,10 @@ import io.agentscope.core.hook.HookEventType;
 import io.agentscope.core.hook.PostReasoningEvent;
 import io.agentscope.core.message.ContentBlock;
 import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ThinkingBlock;
 import io.agentscope.core.message.ToolUseBlock;
-import io.agentscope.core.message.UserMessage;
 import reactor.core.publisher.Mono;
 
 /**
@@ -47,7 +48,7 @@ public class EmptyCompletionRecoveryHook implements Hook {
     private int recoveryCount = 0;
 
     /** 注入给模型的继续提示 */
-    private static final String CONTINUATION_PROMPT =
+    static final String CONTINUATION_PROMPT =
             "Your previous response contained only thinking/reasoning but no actual output. "
             + "Please provide your actual response now — either a text answer or a tool call. "
             + "Do not repeat the thinking process.";
@@ -124,7 +125,9 @@ public class EmptyCompletionRecoveryHook implements Hook {
                 detail, recoveryCount, maxRecoveries);
 
         // 注入一条用户消息引导模型继续
-        Msg continuationMsg = UserMessage.builder()
+        Msg continuationMsg = Msg.builder()
+                .role(MsgRole.USER)
+                .metadata(Map.of(StateDataParser.METADATA_SYNTHETIC, Boolean.TRUE, "kind", "continuation"))
                 .content(TextBlock.builder().text(CONTINUATION_PROMPT).build())
                 .build();
         postEvent.gotoReasoning(continuationMsg);

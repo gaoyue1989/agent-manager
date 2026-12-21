@@ -765,4 +765,40 @@ class SandboxLifecycleManagerTest {
         org.junit.jupiter.api.Assertions.assertSame(newlyCreated.sandbox(), res);
         verify(store).lazyDeleteOwned("sbx-old", "sid-stale");
     }
+
+    @Test
+    void onTurnEndMarksBindingIdleWhenNoPendingConfirm() {
+        when(confirmStore.findHeadPending(SID)).thenReturn(Optional.empty());
+        manager.onTurnEnd(SID);
+        verify(registry).unregisterTurn(SID);
+        verify(store).markIdle(SID);
+    }
+
+    @Test
+    void onTurnEndSkipsMarkIdleWhenPendingConfirmExists() {
+        var pending = mock(ConfirmContextStore.PendingConfirm.class);
+        when(confirmStore.findHeadPending(SID)).thenReturn(Optional.of(pending));
+        manager.onTurnEnd(SID);
+        verify(registry).unregisterTurn(SID);
+        verify(store, never()).markIdle(SID);
+    }
+
+    @Test
+    void onTurnEndSkipsMarkIdleWhenPendingCheckThrows() {
+        when(confirmStore.findHeadPending(SID)).thenThrow(new RuntimeException("db down"));
+        manager.onTurnEnd(SID);
+        verify(registry).unregisterTurn(SID);
+        verify(store, never()).markIdle(SID);
+    }
+
+    @Test
+    void onTurnStartAndOnConfirmHoldMarkBindingInUse() {
+        manager.onTurnStart(SID);
+        verify(registry).registerTurn(SID);
+        verify(store).markInUse(SID);
+
+        manager.onConfirmHold("sess-2");
+        verify(store).markInUse("sess-2");
+        verify(registry).suspendForConfirm("sess-2");
+    }
 }

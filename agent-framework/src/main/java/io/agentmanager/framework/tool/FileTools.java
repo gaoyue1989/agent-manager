@@ -95,6 +95,28 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
         return "debug-user";
     }
 
+    private String resolveSessionId(RuntimeContext ctx) {
+        if (sessionKeyResolver != null && ctx != null) {
+            var canonical = sessionKeyResolver.canonicalSessionId(ctx);
+            if (canonical != null && !canonical.isBlank()) {
+                return canonical;
+            }
+        }
+        return null;
+    }
+
+    private static java.security.MessageDigest sha256Digest() {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private static String sha256Hex(byte[] bytes) {
+        return java.util.HexFormat.of().formatHex(sha256Digest().digest(bytes));
+    }
+
     @Tool(
         name = "present_file",
         description = "Register a file produced in the workspace (report/image/document/zip package) to the platform "
@@ -126,12 +148,9 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
             .truncatePreservingExtension(basename(norm));
         var storageKey = "generated/" + java.time.LocalDate.now().format(
             java.time.format.DateTimeFormatter.ofPattern("yyyyMM")) + "/" + id + "-" + displayName;
-        // 3. 交付通道（选型规则：源有界 → byte[]，源无界 → 流式，issue #345）
         long size;
+        String contentHash;
         if (fileContentBase64 != null && !fileContentBase64.isBlank()) {
-            // 显式 base64 仅非沙箱合法（KV 工作区可能没有 LLM 未落盘的内容）；沙箱模式一律
-            // 拒绝——LLM 复述大文件 base64 必超输出上限截断，file_ready 静默丢失。
-            // 源有界（LLM 输出上限）→ byte[] 整读安全
             if (sandboxRuntime.enabled()) {
                 return err("file_content_base64 is not supported in sandbox mode; "
                     + "the platform reads the file directly from the sandbox workspace via file_path");
@@ -145,6 +164,7 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
             if (bytes.length > maxBytes) {
                 return err("file exceeds " + props.file().presentMaxMb() + "MB limit (" + bytes.length + " bytes)");
             }
+            contentHash = sha256Hex(bytes);
             try {
                 fileStorage.write(storageKey, new java.io.ByteArrayInputStream(bytes), bytes.length, mime);
             } catch (Exception e) {
@@ -153,11 +173,6 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
             }
             size = bytes.length;
         } else if (sandboxRuntime.enabled()) {
-            // 沙箱直读（源无界：shell 可生成任意大文件）→ stat 前置快速拒绝 + 流式拷贝上限
-            // 中止，堆占用恒为缓冲区级。取本 turn acquire 的沙箱（HarnessAgent 在 agent 调用前
-            // 经 SandboxLifecycleMiddleware.acquireForCall 预置 RuntimeContext，失败路径置 null）。
-            // 归属 userKey 校验保留作纵深防御；禁止回退进程级「最近沙箱」指针——多用户并发下
-            // 指针会被其他用户的 create/resume 覆盖，指向他人沙箱 → 归属校验误拒、file_ready 丢失
             var acquire = ctx != null ? ctx.get(SandboxAcquireResult.class) : null;
             var sandbox = acquire != null && acquire.getSandbox() instanceof OpenSandbox osb ? osb : null;
             var boundKey = sandbox != null ? sandbox.getUserKey() : null;
@@ -165,7 +180,6 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
                 return err("sandbox mode: file not readable in sandbox workspace: " + norm
                     + " (make sure the file exists under /workspace; check the path with list_files)");
             }
-            // stat 前置：超限不发起传输（快速拒绝）；-1 降级跳过，由 writeBounded 兜底正确性
             long statSize = sandbox.statWorkspaceFile(norm);
             if (statSize == OpenSandbox.STAT_SYMLINK) {
                 log.warn("present_file: symlink rejected ({})", norm);
@@ -182,8 +196,9 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
                 return err("sandbox mode: file not readable in sandbox workspace: " + norm
                     + " (make sure the file exists under /workspace; check the path with list_files)");
             }
-            try (in) {
-                size = fileStorage.writeBounded(storageKey, in, maxBytes, mime);
+            var digest = sha256Digest();
+            try (var din = new java.security.DigestInputStream(in, digest)) {
+                size = fileStorage.writeBounded(storageKey, din, maxBytes, mime);
             } catch (io.agentmanager.framework.service.storage.StorageOverflowException e) {
                 log.info("present_file: bounded write aborted ({}): {}", norm, e.getMessage());
                 return err("file exceeds " + props.file().presentMaxMb() + "MB limit ("
@@ -192,6 +207,7 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
                 log.warn("present_file: storage write failed: {}", e.getMessage());
                 return err("storage write failed: " + e.getMessage());
             }
+            contentHash = java.util.HexFormat.of().formatHex(digest.digest());
         } else {
             byte[] bytes = readFromWorkspace(ctx, norm);
             if (bytes == null) {
@@ -200,6 +216,7 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
             if (bytes.length > maxBytes) {
                 return err("file exceeds " + props.file().presentMaxMb() + "MB limit (" + bytes.length + " bytes)");
             }
+            contentHash = sha256Hex(bytes);
             try {
                 fileStorage.write(storageKey, new java.io.ByteArrayInputStream(bytes), bytes.length, mime);
             } catch (Exception e) {
@@ -208,15 +225,39 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
             }
             size = bytes.length;
         }
-        // 4. 落元数据 → 失败回滚（key 按 §4.2，origin=generated）
+        String sessionId = resolveSessionId(ctx);
+        FileAssetStore.VersionedAsset prev = null;
+        if (sessionId != null) {
+            var prevOpt = fileAssetStore.findLatestGeneratedByPath(sessionId, norm);
+            if (prevOpt != null && prevOpt.isPresent()) {
+                prev = prevOpt.get();
+                boolean sameContent = (contentHash != null && prev.contentHash() != null
+                    && contentHash.equals(prev.contentHash()))
+                    || (prev.contentHash() == null && prev.asset().size() == size);
+                if (sameContent) {
+                    try {
+                        fileStorage.delete(storageKey);
+                    } catch (Exception ex) {
+                        log.warn("present_file: duplicate storage cleanup failed: {}", ex.getMessage());
+                    }
+                    var existing = prev.asset();
+                    return resultJson(existing.id(), existing.fileName(), existing.mimeType(), existing.size());
+                }
+            }
+        }
+        int nextVersion = prev != null ? Math.max(1, prev.version()) + 1 : 1;
         try {
-            fileAssetStore.insert(new FileAssetStore.FileAsset(
-                id, userKey,
-                null,  // sessionId: 工具层不写，由控制器层 emitFileReadyViaEventBus 回写业务 peer
-                null,  // replyId: 工具层无此信息，由控制器层 file_ready 合成时回写
+            var asset = new FileAssetStore.FileAsset(
+                id, userKey, sessionId, null,
                 displayName, norm, mime, size,
                 props.file().storageType(), storageKey, "generated", "injected",
-                java.time.LocalDateTime.now()));
+                java.time.LocalDateTime.now());
+            if (prev != null) {
+                fileAssetStore.insert(asset, contentHash, nextVersion);
+                fileAssetStore.supersede(prev.asset().id(), id);
+            } else {
+                fileAssetStore.insert(asset, contentHash, 1);
+            }
         } catch (Exception e) {
             try {
                 fileStorage.delete(storageKey);
@@ -226,9 +267,6 @@ public class FileTools implements io.agentmanager.framework.tool.CustomTool {
             return err("metadata write failed: " + e.getMessage());
         }
         log.info("present_file: registered {} ({} bytes, mime={})", norm, size, mime);
-        // 5. 返回 JSON（供 LLM 确认 + 供控制器合成 file_ready 帧）；Jackson 序列化保证
-        //    任意控制字符/引号文件名产出合法 JSON（issue #424/#506，parseFileResult 正则
-        //    兜底不再被非法 JSON 触发，`a","error":"x` 形名注入失效）
         return resultJson(id, displayName, mime, size);
     }
 

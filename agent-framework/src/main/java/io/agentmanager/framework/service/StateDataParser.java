@@ -313,8 +313,16 @@ public final class StateDataParser {
         if (metadata.isObject() && metadata.path(METADATA_SYNTHETIC).asBoolean(false)) {
             return true;
         }
-        return "user".equals(extractRole(msg))
-            && SYNTHETIC_REMINDER_NAME.equals(msg.path("name").asText(""));
+        if ("user".equals(extractRole(msg))) {
+            if (SYNTHETIC_REMINDER_NAME.equals(msg.path("name").asText(""))) {
+                return true;
+            }
+            var text = extractContentText(msg);
+            if (text != null && text.startsWith(EmptyCompletionRecoveryHook.CONTINUATION_PROMPT)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

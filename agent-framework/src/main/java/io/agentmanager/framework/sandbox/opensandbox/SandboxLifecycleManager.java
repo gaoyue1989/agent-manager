@@ -213,6 +213,7 @@ public class SandboxLifecycleManager {
                         if (probe.state() == SandboxLifecycleManager.ProbeResult.ProbeState.ALIVE) {
                             registry.acquireRef(existing.sandboxId(), sessionId, ttlSeconds(),
                                 renewer(probe.handle()));
+                            safeMarkInUse(sessionId);
                             emit("acquire_reuse", existing.sandboxId(), "sid=" + sessionId);
                             return reuseWrapper.wrap(probe.handle(), existing.sandboxId());
                         }
@@ -281,6 +282,7 @@ public class SandboxLifecycleManager {
                         }
                         registry.acquireRef(created.sandboxId(), sessionId, ttlSeconds(),
                             renewer(created.osbHandle()));
+                        safeMarkInUse(sessionId);
                         emit("acquire_create", created.sandboxId(), "sid=" + sessionId
                             + (config.poolRef() == null || config.poolRef().isBlank()
                                 ? "" : " pool=" + config.poolRef()));
@@ -430,6 +432,7 @@ public class SandboxLifecycleManager {
                 handedOff = victim.handle();
                 registry.acquireRef(victim.row().sandboxId(), sessionId, ttlSeconds(),
                     renewer(victim.handle()));
+                safeMarkInUse(sessionId);
                 emit("lru_reuse", victim.row().sandboxId(), "sid=" + sessionId
                     + " victim_sid=" + victim.row().sessionId());
                 return wrapped;
@@ -537,6 +540,7 @@ public class SandboxLifecycleManager {
         } catch (Exception e) {
             log.warn("[sandbox-lifecycle] turn register failed (sid={}): {}", sessionId, e.getMessage());
         }
+        safeMarkInUse(sessionId);
     }
 
     /** turn 终态注销 + 终刷（= T2；只挂 TurnFinalizer 终态，不挂 per-call stop） */
@@ -546,14 +550,49 @@ public class SandboxLifecycleManager {
         } catch (Exception e) {
             log.warn("[sandbox-lifecycle] turn unregister failed (sid={}): {}", sessionId, e.getMessage());
         }
+        boolean hasPending = false;
+        if (confirmContextStore != null) {
+            try {
+                hasPending = confirmContextStore.findHeadPending(sessionId).isPresent();
+            } catch (Exception e) {
+                hasPending = true;
+                log.warn("[sandbox-lifecycle] pending confirm check failed (sid={}): {}", sessionId, e.getMessage());
+            }
+        }
+        if (!hasPending) {
+            safeMarkIdle(sessionId);
+        }
     }
 
     /** T4：confirm ask 挂起 → holdUntil 保留窗（每次 ask 重新计窗） */
     public void onConfirmHold(String sessionId) {
+        safeMarkInUse(sessionId);
         try {
             registry.suspendForConfirm(sessionId);
         } catch (Exception e) {
             log.warn("[sandbox-lifecycle] confirm hold failed (sid={}): {}", sessionId, e.getMessage());
+        }
+    }
+
+    private void safeMarkInUse(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        try {
+            bindingStore.markInUse(sessionId);
+        } catch (Exception e) {
+            log.warn("[sandbox-lifecycle] markInUse failed (sid={}): {}", sessionId, e.getMessage());
+        }
+    }
+
+    private void safeMarkIdle(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        try {
+            bindingStore.markIdle(sessionId);
+        } catch (Exception e) {
+            log.warn("[sandbox-lifecycle] markIdle failed (sid={}): {}", sessionId, e.getMessage());
         }
     }
 

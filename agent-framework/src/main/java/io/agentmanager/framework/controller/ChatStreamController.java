@@ -504,14 +504,6 @@ public class ChatStreamController {
         }
         final var forwardHeaders = mergedForwardHeaders;
 
-        sessionUserStore.upsert(finalSessionId, finalUserId, SessionUserStore.PROTOCOL_NATIVE);
-
-        // 沙箱配额预检（sandbox-pool-opensandbox-design §4.3）：在 session_user.upsert 之后
-        // 取 userKey（finalUserId = 网关解析后的真实用户，与 binding.user_key 同源）。
-        // 该会话无存活绑定时执行 ②⑤ 的只读版本；配额满且全部绑定有执行中迹象 → 抛
-        // UserQuotaExhaustedException → GlobalExceptionHandler 转 HTTP 409 + 结构化载荷
-        // （前端配额错误卡）。预检 fail-open（存储异常放行）；绑定仍惰性（首次 exec 才
-        // create/复用），exec 时的全量裁决是最终裁决。
         if (sandboxLifecycle != null && presetTurn == null) {
             var quotaReject = sandboxLifecycle.precheck(finalUserId, finalSessionId);
             if (quotaReject != null) {
@@ -520,6 +512,8 @@ public class ChatStreamController {
                 throw quotaReject;
             }
         }
+
+        sessionUserStore.upsert(finalSessionId, finalUserId, SessionUserStore.PROTOCOL_NATIVE);
 
         // 会话模型绑定（在用户映射之后写：新会话不产生 user_id=unknown 的过渡行）
         if (modelProvided) {
@@ -1452,14 +1446,14 @@ public class ChatStreamController {
     private void emitAutoPresentedSandboxOutputs(String sessionId, String replyId, String userId,
                                                  String forwardedPrefix, java.util.Set<String> emittedFileIds) {
         var delivery = fileDelivery();
-        for (var asset : sandboxOutputAutoPresenter.collectUnpresentedOutputs(sessionId, userId)) {
-            if (emittedFileIds != null && !emittedFileIds.add(asset.id())) {
+        for (var rawAsset : sandboxOutputAutoPresenter.collectUnpresentedOutputs(sessionId, userId)) {
+            var asset = delivery.resolveDelivery(rawAsset, sessionId, replyId, true);
+            if (asset == null || (emittedFileIds != null && !emittedFileIds.add(asset.id()))) {
                 continue;
             }
             var payload = delivery.buildFileReadyPayload(asset, forwardedPrefix);
             eventBus.emitSynthetic(sessionId, replyId, "file_ready",
                 AgentEventSseSerializer.payload(payload));
-            delivery.bindToSessionIfUnowned(asset, sessionId, replyId);
             log.info("auto-present file_ready emitted for {} (sid={})", asset.fileName(), sessionId);
         }
     }
@@ -1499,7 +1493,7 @@ public class ChatStreamController {
             return;
         }
         var fileId = node.get("file_id").asText();
-        if (emittedFileIds != null && !emittedFileIds.add(fileId)) {
+        if (emittedFileIds != null && emittedFileIds.contains(fileId)) {
             return;
         }
         var fileName = node.has("file_name") && !node.get("file_name").isNull()
@@ -1507,15 +1501,28 @@ public class ChatStreamController {
         var mimeType = node.has("mime_type") && !node.get("mime_type").isNull()
             ? node.get("mime_type").asText() : null;
         long size = node.has("size") ? node.get("size").asLong() : 0;
+        var existing = fileAssetStore != null ? fileAssetStore.get(fileId) : java.util.Optional.<io.agentmanager.framework.service.FileAssetStore.FileAsset>empty();
+        if (existing != null && existing.isPresent()) {
+            var resolved = fileDelivery().resolveDelivery(existing.get(), sessionId, replyId, false);
+            if (resolved != null) {
+                fileId = resolved.id();
+                fileName = resolved.fileName();
+                mimeType = resolved.mimeType();
+                size = resolved.size();
+            }
+            if (sandboxOutputAutoPresenter != null && resolved != null) {
+                sandboxOutputAutoPresenter.markPresented(sessionId, resolved.workspacePath());
+            }
+        } else if (fileAssetStore != null) {
+            fileAssetStore.updateReplyId(fileId, replyId);
+            fileAssetStore.updateSessionId(fileId, sessionId);
+        }
+        if (emittedFileIds != null && !emittedFileIds.add(fileId)) {
+            return;
+        }
         var payload = fileDelivery().buildFileReadyPayload(fileId, fileName, mimeType, size, forwardedPrefix);
         eventBus.emitSynthetic(sessionId, replyId, "file_ready",
             AgentEventSseSerializer.payload(payload));
-        fileAssetStore.updateReplyId(fileId, replyId);
-        fileAssetStore.updateSessionId(fileId, sessionId);
-        if (sandboxOutputAutoPresenter != null) {
-            fileAssetStore.get(fileId).ifPresent(a ->
-                sandboxOutputAutoPresenter.markPresented(sessionId, a.workspacePath()));
-        }
         log.info("file_ready emitted for {} (sid={})", fileName, sessionId);
     }
 

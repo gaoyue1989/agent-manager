@@ -577,6 +577,155 @@ console.log("seeded");`);
         check("调试面板从历史会话切入后渲染同一张卡片", (await cardText("debug-pane", "context-card-title")) === ctxTitle);
         check("调试面板卡片正文含注入标记", (await cardText("debug-pane", "context-card-content")).includes(ctxMark));
       }
+
+      // ---- AG-UI 会话门禁（409 protocol_mismatch 前端处理 + 只读门禁 + 逃生门）----
+      // 回归面：ChatPane 发送路径 409 → 友好文案（退化成裸「HTTP 409」即失败）+ `-proto`
+      // localStorage 持久化；getStoredSessionProtocol 恢复路径挂载即门禁（横幅/禁输入/
+      // 只读 placeholder）；resetSession 逃生门不锁死。走调试 Tab 同一挂载
+      // （persistKey=oaf-debug-sid-{short}，agentBase=/agent/{short}）；绑定用例内现场
+      // 制造——POST /agui/runs 在 run 受理时同步 upsert protocol=agui（先于 LLM 轮），
+      // 同源 fetch 与 ChatPane 同链路（proxy 注入 X-User-Id，userId 口径一致）。
+      console.log("== UI：AG-UI 会话门禁（409 protocol_mismatch）==");
+      const persistKey = `oaf-debug-sid-${detail.shortName}`;
+      const aguiSid = `webui-agui-gate-${TS}`;
+      // active-protocol-agui 徽标仅在 !historyLoading && !welcome 下渲染——出现即挂载已
+      // 落定（sessionLocked 复位），作为门禁稳态与逃生门点击前的等待信号
+      const waitAguiSettled = () => page.waitForSelector(testid("active-protocol-agui"), { timeout: 30000 });
+      // ① 绑定：AG-UI 端点发起一轮 run 并消费完 SSE 流（150s 读超时兜底防挂起）
+      const bindResult = await page.evaluate(async ({ base, sid }) => {
+        const deadline = Date.now() + 150000;
+        try {
+          const r = await fetch(`${base}/agui/runs`, {
+            method: "POST",
+            headers: { "content-type": "application/json", accept: "text/event-stream" },
+            body: JSON.stringify({
+              threadId: sid,
+              runId: `e2e-gate-${Date.now().toString(36)}`,
+              messages: [{ id: "m-gate", role: "user", content: "[E2E] AG-UI binding run" }],
+            }),
+          });
+          if (!r.ok || !r.body) return `HTTP ${r.status}`;
+          const reader = r.body.getReader();
+          for (;;) {
+            const left = deadline - Date.now();
+            if (left <= 0) return "sse-timeout";
+            const chunk = await Promise.race([
+              reader.read(),
+              new Promise((resolve) => setTimeout(() => resolve(null), left)),
+            ]);
+            if (!chunk) return "sse-timeout";
+            if (chunk.done) break;
+          }
+          return "sse-done";
+        } catch (e) { return `ERR ${e && e.message}`; }
+      }, { base: `/agent/${detail.shortName}`, sid: aguiSid });
+      check("AG-UI run 受理并收流完成", bindResult === "sse-done", String(bindResult));
+      // 绑定落库：threads 列表该行 protocol=agui（与 api-agui AG2 同口径，走浏览器同源链路）
+      await waitFor(async () => {
+        const proto = await page.evaluate(async ({ p, sid }) => {
+          const list = await fetch(p).then((r) => r.json()).catch(() => []);
+          const hit = (Array.isArray(list) ? list : []).find((t) => t.session_id === sid);
+          return hit ? String(hit.protocol ?? "") : "";
+        }, { p: `/agent/${detail.shortName}/threads?userId=${encodeURIComponent(debugUid)}`, sid: aguiSid });
+        return proto === "agui";
+      }, 30000, 1000);
+      check("threads 列表该行 protocol=agui（绑定落库）", true);
+      // turn 落定后再挂载：/status 非 working/interrupted（绑定先于 LLM 轮，此处等的是
+      // 稳态而非绑定——避免挂载时 resumeTurn 订阅撞上 resume 路径的 409 分支搅局）
+      await waitFor(async () => {
+        const state = await page.evaluate(async ({ p }) => {
+          const s = await fetch(p).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+          return s ? String(s.state ?? "") : "";
+        }, { p: `/agent/${detail.shortName}/threads/${encodeURIComponent(aguiSid)}/status` });
+        return state && state !== "working" && state !== "interrupted";
+      }, 180000, 2000);
+      check("AG-UI turn 落定（status 非 working/interrupted）", true);
+
+      // ② 发送路径 409：挂载一个尚未绑定协议的会话（persistKey 指向 raceSid、清掉 -proto），
+      //    输入就绪后再于服务端现场绑定该会话——模拟「AG-UI 客户端在 webui 面板打开期间
+      //    对同一会话发起 run」的窗口期——随后发送撞 409 → 友好文案（非裸 HTTP 409）+
+      //    -proto=agui 持久化 + 门禁即时激活。不能先绑后挂：loadThreads 会在挂载时把
+      //    服务端 protocol 同步进 activeProtocol（ChatPane.tsx:159-162），输入框在发送前
+      //    就被门禁禁用，UI 层再无机会触达 409 发送分支。
+      const raceSid = `webui-agui-race-${TS}`;
+      await page.evaluate(({ key, sid }) => {
+        window.localStorage.setItem(key, sid);
+        window.localStorage.removeItem(`${key}-proto`);
+      }, { key: persistKey, sid: raceSid });
+      await goto(`/console/agents/${ctx.svcId}?tab=debug`, testid("debug-pane"));
+      const gateMsg = "这条消息应被 AG-UI 协议门禁拒绝";
+      await waitReady(60000);
+      await page.$eval(testid("chat-input"), (el) => { el.value = ""; el.dispatchEvent(new Event("input", { bubbles: true })); });
+      await page.type(testid("chat-input"), gateMsg);
+      const bindResult2 = await page.evaluate(async ({ base, sid }) => {
+        const deadline = Date.now() + 150000;
+        try {
+          const r = await fetch(`${base}/agui/runs`, {
+            method: "POST",
+            headers: { "content-type": "application/json", accept: "text/event-stream" },
+            body: JSON.stringify({
+              threadId: sid,
+              runId: `e2e-race-${Date.now().toString(36)}`,
+              messages: [{ id: "m-race", role: "user", content: "[E2E] AG-UI race binding run" }],
+            }),
+          });
+          if (!r.ok || !r.body) return `HTTP ${r.status}`;
+          const reader = r.body.getReader();
+          for (;;) {
+            const left = deadline - Date.now();
+            if (left <= 0) return "sse-timeout";
+            const chunk = await Promise.race([
+              reader.read(),
+              new Promise((resolve) => setTimeout(() => resolve(null), left)),
+            ]);
+            if (!chunk) return "sse-timeout";
+            if (chunk.done) break;
+          }
+          return "sse-done";
+        } catch (e) { return `ERR ${e && e.message}`; }
+      }, { base: `/agent/${detail.shortName}`, sid: raceSid });
+      check("输入就绪后服务端绑定该会话", bindResult2 === "sse-done", String(bindResult2));
+      await page.click(testid("chat-send"));
+      await waitFor(async () => (await userMsgs("debug-pane")).some((t) => t.includes(gateMsg)), 30000, 1000);
+      // 409 分支抛出的友好文案经 system 横幅渲染；误删分支会退化成「⚠️ 连接中断: HTTP 409」
+      await waitFor(async () => (await text(testid("debug-pane"))).includes("该会话已绑定为 AG-UI 协议"), 30000, 500);
+      const gatePaneTxt = await text(testid("debug-pane"));
+      check("发送被 409 拦截且渲染友好文案（非裸 HTTP 409）",
+        gatePaneTxt.includes("该会话已绑定为 AG-UI 协议") && !gatePaneTxt.includes("HTTP 409"),
+        gatePaneTxt.slice(-240));
+      const gateStoredProto = await page.evaluate((k) => window.localStorage.getItem(`${k}-proto`), persistKey);
+      check("409 分支持久化 -proto=agui（刷新后门禁可恢复）", gateStoredProto === "agui", String(gateStoredProto));
+      await page.waitForSelector(testid("agui-readonly-banner"), { timeout: 15000 });
+      check("AG-UI 只读横幅即时出现", !!(await page.$(testid("agui-readonly-banner"))));
+      check("输入框被门禁禁用", await page.$eval(testid("chat-input"), (el) => el.disabled));
+
+      // ③ 挂载即门禁：再次进入（-proto 已持久化）→ 未发任何消息即横幅 + 禁输入 + 只读 placeholder
+      //    （chat-send 空输入恒禁用，不构成门禁信号；输入框禁用才是——native 会话空输入仍可输入）
+      await goto(`/console/agents/${ctx.svcId}?tab=debug`, testid("debug-pane"));
+      await waitAguiSettled();
+      check("挂载即出只读横幅（-proto 恢复路径）", !!(await page.$(testid("agui-readonly-banner"))));
+      check("协议徽标 AG-UI · 只读历史", (await text(testid("active-protocol-agui"))).includes("AG-UI"));
+      check("输入框禁用", await page.$eval(testid("chat-input"), (el) => el.disabled));
+      check("发送按钮禁用", await page.$eval(testid("chat-send"), (el) => el.disabled));
+      check("placeholder 为 AG-UI 只读文案",
+        (await page.$eval(testid("chat-input"), (el) => el.placeholder)).includes("AG-UI"));
+
+      // ④ 逃生门：横幅内「开启新会话」→ persistKey 重写为 webui- 新 sid、-proto 复位 native、门禁解除
+      await page.click(`${testid("agui-readonly-banner")} button`);
+      await waitFor(async () => !(await page.$(testid("agui-readonly-banner"))), 15000, 500);
+      check("点击开启新会话后横幅消失", !(await page.$(testid("agui-readonly-banner"))));
+      const resetState = await page.evaluate((k) => ({
+        sid: window.localStorage.getItem(k),
+        proto: window.localStorage.getItem(`${k}-proto`),
+      }), persistKey);
+      check("persistKey 重写为 webui- 前缀新 sid", typeof resetState.sid === "string"
+        && resetState.sid.startsWith("webui-") && resetState.sid !== aguiSid, JSON.stringify(resetState));
+      check("-proto 复位 native", resetState.proto === "native", String(resetState.proto));
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-testid="chat-input"]');
+        return !!el && !el.disabled;
+      }, { timeout: 15000 });
+      check("输入框恢复可用（门禁不锁死）", await page.$eval(testid("chat-input"), (el) => !el.disabled));
     }
 
     if (RUNTIME === "mock") {
