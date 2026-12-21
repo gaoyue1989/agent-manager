@@ -1,0 +1,78 @@
+# nacos-skill-sync
+
+把 Nacos 中已 pin 版本的技能，经 `nacos-skill-proxy` 的只读接口拉取，再经目标服务既有的 `POST /skills/batch` 写入口注入 S3 托管链路。游标与映射由控制面（backend）的 `nacos_skill_cursor` / `service_skill_bindings` 两张表持有。
+
+- 单一用途、零第三方依赖（纯 stdlib）、独立镜像、单副本 Deployment。
+- 首版默认 dry-run：写入需要「全局开关 `NACOS_SYNC_APPLY` + 白名单 + 条目 `mode=apply`」三重闸。
+- 上游只有代理：任何情况下不直连 Nacos（只经代理的 4 个只读接口）。
+
+## 配置
+
+| env | 默认 | 说明 |
+|---|---|---|
+| `NACOS_SYNC_PROXY_BASE_URL` | — | 代理基址，必须 `http(s)://`；**为空 = 组件禁用，打一行日志退出 0**（唯一禁用判据） |
+| `NACOS_SYNC_PROXY_USERNAME` | — | 代理侧 Nacos 只读账号；为空同样按禁用退 0 |
+| `NACOS_SYNC_PROXY_PASSWORD` | — | 代理侧账号口令；为空同样按禁用退 0；**永不入日志、永不入 query** |
+| `NACOS_SYNC_NAMESPACE` | `public` | 全局同步命名空间（绑定条目 `skill_namespace` 为空时的默认值）；空串取 `public`，不退出 |
+| `NACOS_SYNC_PROXY_TIMEOUT` | `30s` | 对代理的单请求超时；**必须 > 20s**，否则配置非法退出 1 |
+| `NACOS_SYNC_CONTROL_URL` | — | backend 基址，必填 |
+| `NACOS_SYNC_CONTROL_TOKEN` | — | `Authorization: Bearer` 令牌（与 backend `AUTH_TOKEN` 同值），必填 |
+| `NACOS_SYNC_INTERVAL` | `60s` | 轮次间隔，≥ 10s |
+| `NACOS_SYNC_JITTER` | `10s` | 轮前随机抖动 `0..jitter` |
+| `NACOS_SYNC_ROUND_TIMEOUT` | `120s` | 单轮上限（含全部 HTTP），超时按本轮中止处理 |
+| `NACOS_SYNC_TIMEOUT` | `30s` | 对 backend 与目标服务的单请求超时 |
+| `NACOS_SYNC_APPLY` | `false` | 全局写开关 |
+| `NACOS_SYNC_ALLOWLIST` | `""` | 逗号分隔的 `service/skill` 或整体 `*`；`apply=true` 但白名单为空 → 仍 dry-run |
+| `NACOS_SYNC_EVICT` | `false` | 仅当代理返回 `code=="20004"` 时才可能 `DELETE /skills/{name}` |
+| `NACOS_SYNC_MAX_BATCH` | `20` | 单批 zip 数上限，1..20 |
+| `NACOS_SYNC_MAX_BATCH_BYTES` | `33554432` | 单批合计字节上限 |
+| `NACOS_SYNC_MAX_ZIP_BYTES` | `20971520` | 单包上限（zipcheck 闸） |
+| `NACOS_SYNC_HTTP_ADDR` | `:9090` | `/healthz` + `/metrics` 监听地址（`ONCE=true` 不监听） |
+| `NACOS_SYNC_ONCE` | `false` | 跑一轮即退出（CronJob / e2e）；本轮失败退出码 1 |
+| `NACOS_SYNC_LOG` | `stderr` | `stderr` 或可写文件路径 |
+
+校验顺序：先禁用判据（退出 0），再逐个变量合法性（`invalid configuration: ...`，退出 1）。启动日志只打 `hasProxyCreds=true proxyUserLen=N`，不打印用户名与口令。
+
+## 命名空间语义
+
+| 层 | 位置 | 语义 | 缺省 |
+|---|---|---|---|
+| L0 | `NACOS_SYNC_NAMESPACE` | 默认值（不是过滤器） | `public` |
+| L1 | `service_skill_bindings.skill_namespace` | 非空 = 覆盖 L0；空串 = 继承 L0 | `''` |
+| L2 | `nacos_skill_cursor.namespace` | 恒存解析后的 effective 值（永不为空） | — |
+
+解析在同步器侧完成：`effective = ref.namespace 非空 ? ref.namespace : cfg.Namespace`。backend 只透出绑定行里的字面量（含 `""`），不持有全局默认值。改 `NACOS_SYNC_NAMESPACE` 会产生一批新游标行 → 全部技能判为需下载并重推一次。
+
+## Secret
+
+Secret 不在 `manifests/` 里（与 `skills-syncd-s3` 同姿态），部署前手工创建：
+
+```
+kubectl -n agent-platform create secret generic nacos-skill-sync \
+  --from-literal=proxy-username=<ro-user> \
+  --from-literal=proxy-password=<ro-pass> \
+  --from-literal=control-auth-token=<AUTH_TOKEN 同值>
+```
+
+凭据只以 env（`secretKeyRef`）方式进入进程，不落 ConfigMap、不进日志、不进请求 query；代理请求的用户名与口令只放在 `multipart/form-data` 请求体中。
+
+## 构建与部署
+
+```
+make docker-build-nacos-skill-sync
+kubectl apply -f manifests/nacos-skill-sync-deployment.yaml
+helm template ns charts/nacos-skill-sync \
+  --set proxy.baseUrl=http://nacos-skill-proxy.agent-platform.svc.cluster.local:18080 \
+  --set control.url=http://platform-backend.agent-platform.svc.cluster.local:8080 \
+  --set proxy.username=u --set proxy.password=p --set control.token=t
+```
+
+chart 支持 `proxy.existingSecret` / `control.existingSecret`（键名可改），生产建议用 `existingSecret` 指向已有 Secret，不把口令写进 values。
+
+e2e（不依赖集群，本机自举两个 mock）：
+
+```
+bash e2e/nacos-skill-sync-e2e.sh
+```
+
+设计文档：`docs/design/` 索引见 `docs/design/README.md`。
