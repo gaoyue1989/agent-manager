@@ -139,7 +139,7 @@ Accept: text/event-stream
 | `tools` | String[] | ❌ | 本轮可用 MCP + 自定义工具白名单：缺省=全部；`[]`=仅内置（内置工具恒可见，不受会话级控制，关闭走包级 `deniedTools`）；仅本轮生效、不落库；支持裸名或 `mcp__{server}__{tool}` 全名；可传清单见 `GET /tools` 的 `sessionTools` |
 | `systemPrompt` | String | ❌ | 本轮动态系统提示词，经 `TurnSystemPromptMiddleware` **追加**到基础系统提示词之后（位于会话上下文注入之前），不替换基础提示词；仅 `AGENT_TURN_SYSTEM_PROMPT_ENABLED=true` 时生效（默认 `false`，关闭时忽略并打 WARN）；最大 65536 字符，超限返回 error 帧 `system_prompt_too_long`；HITL 挂起时持久化到 `confirm_context.system_prompt`（Flyway V25/V26），恢复流自动继承 |
 | `presetTurn` | Object `{question, answer}` | ❌ | 预置一问一答轮：本轮不触达真实模型，`question` 作用户消息、`answer` 作助手消息写入会话；与 `message`（非空）/ `fileIds`（非空）/ `outputSchema` 互斥；缺失或空白报 `preset_turn_invalid`，冲突报 `preset_turn_conflict`；`skills`/`tools`/`systemPrompt` 对该轮无效；`model` 仍照常绑定会话 |
-| `outputSchema` | Object | ❌ | 本轮结构化输出 JSON Schema：必须为非空 JSON 对象，序列化后 ≤ 32KB；非法报 `invalid_output_schema`，超限报 `output_schema_too_large`；与 `presetTurn` 冲突报 `preset_turn_conflict`。按当前生效模型的 `structuredOutputMode` 决定原生 `response_format` 或合成工具回落；`model`/`skills`/`tools`/`systemPrompt`/`fileIds` 照常生效；命中 ASK 工具时正常下发 `permission_ask` 并落确认上下文（恢复轮不再施加 `outputSchema`） |
+| `outputSchema` | Object | ❌ | 本轮结构化输出 JSON Schema：必须为非空 JSON 对象，序列化后 ≤ 32KB；非法报 `invalid_output_schema`，超限报 `output_schema_too_large`；与 `presetTurn` 冲突报 `preset_turn_conflict`。按当前生效模型的 `structuredOutputMode` 决定原生 `response_format` 或合成工具回落；`model`/`skills`/`tools`/`systemPrompt`/`fileIds` 照常生效；命中 ASK 工具时正常下发 `permission_ask` 并落确认上下文（outputSchema 在 HITL 挂起时快照进 confirm_context.output_schema（Flyway V30），恢复轮自动继承并重新施加） |
 
 **响应（SSE）：**
 
