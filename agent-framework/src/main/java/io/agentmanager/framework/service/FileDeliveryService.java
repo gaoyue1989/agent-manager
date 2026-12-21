@@ -143,7 +143,16 @@ public class FileDeliveryService {
         if (fileAssetStore == null || candidate == null) {
             return candidate;
         }
-        if ("external".equals(candidate.storageType()) || sessionId == null || sessionId.isBlank()) {
+        if ("external".equals(candidate.storageType())) {
+            if (sessionId != null && !sessionId.isBlank()) {
+                fileAssetStore.updateReplyId(candidate.id(), replyId);
+                fileAssetStore.updateSessionId(candidate.id(), sessionId);
+            } else {
+                bindToSessionIfUnowned(candidate, sessionId, replyId);
+            }
+            return candidate;
+        }
+        if (sessionId == null || sessionId.isBlank()) {
             bindToSessionIfUnowned(candidate, sessionId, replyId);
             return candidate;
         }

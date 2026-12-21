@@ -171,4 +171,21 @@ class FileDeliveryServiceTest {
         verify(store).updateSessionId("fid-v2", "s1");
         verify(store).updateReplyId("fid-v2", "r2");
     }
+
+    @Test
+    void resolveDeliveryShouldRebindExternalAssetToLatestSession() {
+        var store = mock(FileAssetStore.class);
+        var service = new FileDeliveryService(store, propsWithPrefixes(List.of()));
+
+        var external = new FileAssetStore.FileAsset(
+            "fid-ext", "alice", "s-prev", "r-prev", "pkg.zip", "pkg.zip",
+            "application/zip", 512L, "external", "http://127.0.0.1:8080/pkg.zip",
+            "generated", "injected", LocalDateTime.now());
+
+        var resolved = service.resolveDelivery(external, "s-curr", "r-curr", false);
+
+        assertEquals("fid-ext", resolved.id());
+        verify(store).updateSessionId("fid-ext", "s-curr");
+        verify(store).updateReplyId("fid-ext", "r-curr");
+    }
 }
