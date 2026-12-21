@@ -142,6 +142,10 @@ class EmptyCompletionRecoveryHookTest {
             // 检查注入的 continuation 消息
             assertNotNull(event.getGotoReasoningMsgs());
             assertEquals(1, event.getGotoReasoningMsgs().size());
+            var injected = event.getGotoReasoningMsgs().get(0);
+            assertEquals(Boolean.TRUE, injected.getMetadata().get(StateDataParser.METADATA_SYNTHETIC));
+            assertEquals("continuation", injected.getMetadata().get("kind"));
+            assertNotEquals("system", injected.getName());
         }
 
         @Test
