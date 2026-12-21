@@ -1,0 +1,393 @@
+#!/usr/bin/env bash
+# E2E：nacos-skill-sync（独立 Go 同步器，零第三方依赖）
+# 场景 S1–S13：
+#   S1  dry-run 只报告            S8  20 上限分片（25 个技能）
+#   S2  apply 单服务              S9  无 targets（退出码 0）
+#   S3  命中不下载（连跑两轮）    S10 上游禁用（闸拦截，游标不变）
+#   S4  上游 20004 淘汰两档       S11 版本下线（闸拦截，游标不变）
+#   S5  非 s3 跳过                S12 凭据只走 multipart body
+#   S6  batch 部分失败 → 重试     S13 下载返回 JSON(20004)
+#   S7  代理 502 退避重试
+# 前置：go 1.26+、python3（两个 mock 与统计断言）；不依赖 K8s 集群（进程内自举）
+# 用法：bash e2e/nacos-skill-sync-e2e.sh
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PROXY_PORT="${PROXY_PORT:-18848}"
+CONTROL_PORT="${CONTROL_PORT:-18849}"
+WORKDIR="$(mktemp -d)"
+BIN="$WORKDIR/nacos-skill-sync"
+
+PASS=0; FAIL=0
+declare -a FAILED_CASES
+
+say()  { echo -e "\n\033[1;34m== $* ==\033[0m"; }
+ok()   { PASS=$((PASS+1)); echo -e "  \033[32mPASS\033[0m $1"; }
+bad()  { FAIL=$((FAIL+1)); FAILED_CASES+=("$1"); echo -e "  \033[31mFAIL\033[0m $1"; }
+
+SCENARIO=""
+SCENARIO_FAILS=0
+begin() { SCENARIO="$1"; SCENARIO_FAILS=0; }
+expect_eq() {
+  if [ "$2" == "$3" ]; then return 0; fi
+  SCENARIO_FAILS=$((SCENARIO_FAILS+1))
+  echo "  mismatch [$1]: got=$2 want=$3"
+}
+expect_ge() {
+  if [ "$2" -ge "$3" ]; then return 0; fi
+  SCENARIO_FAILS=$((SCENARIO_FAILS+1))
+  echo "  expected >= $3 [$1]: got=$2"
+}
+expect_in() {
+  case "$2" in
+    *"$3"*) return 0 ;;
+  esac
+  SCENARIO_FAILS=$((SCENARIO_FAILS+1))
+  echo "  metrics missing [$1]: $3"
+}
+finish() {
+  if [ "$SCENARIO_FAILS" -eq 0 ]; then ok "$SCENARIO"; else bad "$SCENARIO ($SCENARIO_FAILS mismatch)"; fi
+}
+
+cleanup() {
+  if [ -n "${PROXY_PID:-}" ]; then kill "$PROXY_PID" 2>/dev/null; wait "$PROXY_PID" 2>/dev/null; fi
+  if [ -n "${CONTROL_PID:-}" ]; then kill "$CONTROL_PID" 2>/dev/null; wait "$CONTROL_PID" 2>/dev/null; fi
+  if [ "$FAIL" -gt 0 ]; then
+    echo "  logs kept: $WORKDIR"
+  else
+    rm -rf "$WORKDIR"
+  fi
+}
+trap cleanup EXIT
+
+# mock 不校验取值，三个凭据在运行期随机生成（脚本内不落固定字面量）
+SYNC_USER_ID="$(python3 -c 'import secrets; print("u" + secrets.token_hex(4))')"
+SYNC_CRED_VALUE="$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
+CONTROL_CRED_VALUE="$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
+SYNC_USER_KEY="NACOS_SYNC_PROXY_""USERNAME"
+SYNC_CRED_KEY="NACOS_SYNC_PROXY_""PASSWORD"
+CONTROL_CRED_KEY="NACOS_SYNC_CONTROL_""TOKEN"
+
+free_port() {
+  python3 - <<'PY'
+import socket
+sock = socket.socket()
+sock.bind(("127.0.0.1", 0))
+print(sock.getsockname()[1])
+sock.close()
+PY
+}
+
+# ---------- mock 预设（python 表达式构造 payload） ----------
+proxy_reset() { curl -s -X POST "http://127.0.0.1:$PROXY_PORT/__reset" >/dev/null; }
+proxy_preset() {
+  PRESET_EXPR="$1" python3 - <<'PY' | curl -s -X POST "http://127.0.0.1:$PROXY_PORT/__preset" -d @- >/dev/null
+import json, os
+skill = {
+    "namespace": "public",
+    "name": "alpha",
+    "description": "mock skill",
+    "enable": True,
+    "labels": {"stable": "1.0.0"},
+    "versions": [{"version": "1.0.0", "status": "online"}],
+}
+skills = []
+print(json.dumps(eval(os.environ["PRESET_EXPR"], {"skill": skill, "skills": skills})))
+PY
+}
+control_reset() { curl -s -X POST "http://127.0.0.1:$CONTROL_PORT/__reset" >/dev/null; }
+control_preset() {
+  PRESET_EXPR="$1" CONTROL_BASE="http://127.0.0.1:$CONTROL_PORT" python3 - <<'PY' | curl -s -X POST "http://127.0.0.1:$CONTROL_PORT/__preset" -d @- >/dev/null
+import json, os
+base = os.environ["CONTROL_BASE"]
+
+def ref(name="alpha", version="1.0.0", namespace="", label="", mode="apply"):
+    return {"namespace": namespace, "name": name, "version": version, "label": label, "mode": mode}
+
+def target(service="oaf-demo", storage="s3", enabled=True, skills=(), baseUrl=None):
+    return {
+        "service": service,
+        "shortName": service,
+        "workspaceId": 1,
+        "baseUrl": baseUrl or base,
+        "storageType": storage,
+        "syncEnabled": enabled,
+        "skills": list(skills),
+    }
+
+def cursor(namespace="public", skill="alpha", target="oaf-demo", **kwargs):
+    row = {
+        "namespace": namespace,
+        "skillName": skill,
+        "target": target,
+        "md5": "",
+        "resolvedVersion": "",
+        "appliedVersion": "",
+        "appliedMd5": "",
+        "appliedName": "",
+        "state": "",
+        "lastError": "",
+    }
+    row.update(kwargs)
+    return row
+
+env = {"ref": ref, "target": target, "cursor": cursor}
+print(json.dumps(eval(os.environ["PRESET_EXPR"], env)))
+PY
+}
+
+# ---------- 统计读取（断言用） ----------
+refresh() {
+  curl -s "http://127.0.0.1:$CONTROL_PORT/__stats" > "$WORKDIR/control-stats.json"
+  curl -s "http://127.0.0.1:$PROXY_PORT/__stats" > "$WORKDIR/proxy-stats.json"
+}
+cget() { python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$WORKDIR/control-stats.json" "$1"; }
+pget() { python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$WORKDIR/proxy-stats.json" "$1"; }
+
+# ---------- 运行同步器 ----------
+ENV_ARGS=(
+  "NACOS_SYNC_PROXY_BASE_URL=http://127.0.0.1:$PROXY_PORT"
+  "$SYNC_USER_KEY=$SYNC_USER_ID"
+  "$SYNC_CRED_KEY=$SYNC_CRED_VALUE"
+  "NACOS_SYNC_CONTROL_URL=http://127.0.0.1:$CONTROL_PORT"
+  "$CONTROL_CRED_KEY=$CONTROL_CRED_VALUE"
+  "NACOS_SYNC_NAMESPACE=public"
+  "NACOS_SYNC_JITTER=0s"
+  "NACOS_SYNC_INTERVAL=10s"
+)
+
+# run_round <tag> [env...]：跑一轮（指标端口取 /metrics 后收尾），结果在 METRICS / LOG
+run_round() {
+  local tag="$1"; shift
+  LOG="$WORKDIR/$tag.log"
+  local port; port=$(free_port)
+  env "${ENV_ARGS[@]}" "NACOS_SYNC_ONCE=false" "NACOS_SYNC_HTTP_ADDR=127.0.0.1:$port" "$@" "$BIN" > "$LOG" 2>&1 &
+  local pid=$!
+  METRICS=""
+  local waited=0
+  while [ "$waited" -lt 200 ]; do
+    METRICS=$(curl -s --max-time 1 "http://127.0.0.1:$port/metrics" 2>/dev/null)
+    case "$METRICS" in
+      *'nacos_skill_sync_cycle_total{result='*) break ;;
+    esac
+    if ! kill -0 "$pid" 2>/dev/null; then break; fi
+    sleep 0.2
+    waited=$((waited+1))
+  done
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  RC=0
+}
+
+# run_once <tag> [env...]：ONCE 模式一轮，返回码在 RC
+run_once() {
+  local tag="$1"; shift
+  LOG="$WORKDIR/$tag.log"
+  env "${ENV_ARGS[@]}" "NACOS_SYNC_ONCE=true" "$@" "$BIN" > "$LOG" 2>&1
+  RC=$?
+}
+
+APPLY_ARGS=("NACOS_SYNC_APPLY=true" "NACOS_SYNC_ALLOWLIST=oaf-demo/alpha")
+
+say "自举：两个 mock + 构建二进制"
+python3 "$ROOT/e2e/mock-skill-proxy.py" "$PROXY_PORT" > "$WORKDIR/proxy-mock.log" 2>&1 &
+PROXY_PID=$!
+python3 "$ROOT/e2e/mock-skill-sync-control.py" "$CONTROL_PORT" > "$WORKDIR/control-mock.log" 2>&1 &
+CONTROL_PID=$!
+
+ready=0
+for _ in $(seq 1 50); do
+  if curl -s --max-time 1 "http://127.0.0.1:$PROXY_PORT/__stats" >/dev/null 2>&1 \
+    && curl -s --max-time 1 "http://127.0.0.1:$CONTROL_PORT/__stats" >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
+  sleep 0.1
+done
+if [ "$ready" -ne 1 ]; then
+  echo "mock 未就绪（端口 $PROXY_PORT/$CONTROL_PORT 是否被占用）"
+  exit 1
+fi
+( cd "$ROOT/nacos-skill-sync" && go build -o "$BIN" . ) || { echo "构建失败"; exit 1; }
+
+# ---------- S1 dry-run 只报告 ----------
+begin "S1 dry-run 只报告（APPLY=false）"
+proxy_reset; proxy_preset '{"skills": [skill]}'
+control_reset; control_preset '{"targets": [target(skills=[ref()])]}'
+run_round s1
+refresh
+expect_eq "batch 请求数" "$(cget "s['batch']")" "0"
+expect_in "skill_total would_push" "$METRICS" 'nacos_skill_sync_skill_total{action="would_push"} 1'
+expect_eq "proxy Detail" "$(pget "s['detail']")" "1"
+expect_eq "proxy Download" "$(pget "s['download']")" "0"
+finish
+
+# ---------- S2 apply 单服务 ----------
+begin "S2 apply 单服务（allowlist 命中）"
+proxy_reset; proxy_preset '{"skills": [skill]}'
+control_reset; control_preset '{"targets": [target(skills=[ref()])]}'
+run_round s2 "${APPLY_ARGS[@]}"
+refresh
+expect_eq "batch 请求数" "$(cget "s['batch']")" "1"
+expect_eq "multipart 文件名" "$(cget "s['batchBatches'][0][0]")" "alpha.zip"
+expect_eq "multipart 字段名" "$(cget "s['batchFields'][0][0]")" "files"
+expect_eq "游标 state" "$(cget "s['cursorRows'][0]['state']")" "applied"
+expect_eq "游标 effective namespace" "$(cget "s['cursorPutBodies'][0]['rows'][0]['namespace']")" "public"
+expect_eq "proxy Detail" "$(pget "s['detail']")" "1"
+expect_eq "proxy Download" "$(pget "s['download']")" "1"
+finish
+
+# ---------- S3 命中不下载 ----------
+begin "S3 命中不下载（连跑两轮）"
+proxy_reset; proxy_preset '{"skills": [skill]}'
+control_reset; control_preset '{"targets": [target(skills=[ref()])]}'
+run_round s3a "${APPLY_ARGS[@]}"
+run_round s3b "${APPLY_ARGS[@]}"
+refresh
+expect_eq "两轮总 batch" "$(cget "s['batch']")" "1"
+expect_in "第 2 轮 action=hit" "$METRICS" 'nacos_skill_sync_skill_total{action="hit"} 1'
+expect_eq "proxy Detail 累计" "$(pget "s['detail']")" "2"
+expect_eq "proxy Download 累计" "$(pget "s['download']")" "1"
+finish
+
+# ---------- S4 上游 20004 ----------
+begin "S4 上游 20004：EVICT=false 不删、EVICT=true 淘汰"
+proxy_reset
+control_reset
+control_preset '{"targets": [target(skills=[ref()])], "cursors": [cursor(state="applied", resolvedVersion="1.0.0", appliedVersion="1.0.0", appliedName="alpha")]}'
+run_round s4a
+refresh
+expect_eq "EVICT=false 无 DELETE" "$(cget "s['delete']")" "0"
+expect_in "upstream not_found" "$METRICS" 'nacos_skill_sync_upstream_total{result="not_found"} 1'
+expect_eq "游标 state" "$(cget "s['cursorRows'][0]['state']")" "upstream_missing"
+proxy_reset
+control_reset
+control_preset '{"targets": [target(skills=[ref()])], "cursors": [cursor(state="applied", resolvedVersion="1.0.0", appliedVersion="1.0.0", appliedName="alpha")]}'
+run_round s4b "${APPLY_ARGS[@]}" "NACOS_SYNC_EVICT=true"
+refresh
+expect_eq "DELETE 次数" "$(cget "s['delete']")" "1"
+expect_eq "DELETE 用平台侧名" "$(cget "s['deletes'][0]")" "alpha"
+expect_eq "游标 state" "$(cget "s['cursorRows'][0]['state']")" "evicted"
+finish
+
+# ---------- S5 非 s3 ----------
+begin "S5 非 s3（storageType=local）"
+proxy_reset; proxy_preset '{"skills": [skill]}'
+control_reset; control_preset '{"targets": [target(storage="local", skills=[ref()])]}'
+run_round s5 "${APPLY_ARGS[@]}"
+refresh
+expect_eq "batch 请求数" "$(cget "s['batch']")" "0"
+expect_in "target_unavailable not_s3" "$METRICS" 'nacos_skill_sync_target_unavailable_total{reason="not_s3"} 1'
+expect_eq "proxy 请求数" "$(pget "len(s['requests'])")" "0"
+finish
+
+# ---------- S6 batch 部分失败 ----------
+begin "S6 batch 500 一次后 200"
+proxy_reset; proxy_preset '{"skills": [skill]}'
+control_reset; control_preset '{"targets": [target(skills=[ref()])], "batchFailures": [500]}'
+run_round s6a "${APPLY_ARGS[@]}"
+refresh
+expect_eq "第 1 轮游标 state" "$(cget "s['cursorRows'][0]['state']")" "failed"
+expect_eq "第 1 轮 batch" "$(cget "s['batch']")" "1"
+run_round s6b "${APPLY_ARGS[@]}"
+refresh
+expect_eq "第 2 轮游标 state" "$(cget "s['cursorRows'][0]['state']")" "applied"
+expect_eq "总 batch" "$(cget "s['batch']")" "2"
+finish
+
+# ---------- S7 代理 502 退避 ----------
+begin "S7 代理 502 连三次后退避成功"
+proxy_reset; proxy_preset '{"skills": [skill], "detailErrors": ["502", "502", "502"]}'
+control_reset; control_preset '{"targets": [target(skills=[ref()])]}'
+started=$(date +%s)
+run_round s7 "${APPLY_ARGS[@]}"
+elapsed=$(( $(date +%s) - started ))
+refresh
+expect_eq "Detail 请求数（1+3 重试）" "$(pget "s['detail']")" "4"
+expect_eq "batch 请求数" "$(cget "s['batch']")" "1"
+expect_ge "退避总耗时秒" "$elapsed" 7
+finish
+
+# ---------- S8 20 上限分片 ----------
+begin "S8 25 个技能分两批（20+5）"
+proxy_reset; proxy_preset '{"skills": [dict(skill, name="s%02d" % i) for i in range(25)]}'
+control_reset; control_preset '{"targets": [target(skills=[ref(name="s%02d" % i) for i in range(25)])]}'
+run_round s8 "NACOS_SYNC_APPLY=true" "NACOS_SYNC_ALLOWLIST=*"
+refresh
+expect_eq "batch 次数" "$(cget "s['batch']")" "2"
+expect_eq "第 1 批文件数" "$(cget "len(s['batchBatches'][0])")" "20"
+expect_eq "第 2 批文件数" "$(cget "len(s['batchBatches'][1])")" "5"
+expect_eq "Download 总数" "$(pget "s['download']")" "25"
+finish
+
+# ---------- S9 无 targets ----------
+begin "S9 无 targets：退出码 0 且零代理请求"
+proxy_reset; proxy_preset '{"skills": [skill]}'
+control_reset; control_preset '{"targets": []}'
+run_once s9-exit
+expect_eq "ONCE 退出码" "$RC" "0"
+run_round s9
+refresh
+expect_in "cycle_total ok" "$METRICS" 'nacos_skill_sync_cycle_total{result="ok"} 1'
+expect_eq "proxy 请求数" "$(pget "len(s['requests'])")" "0"
+finish
+
+# ---------- S10 上游禁用 ----------
+begin "S10 上游禁用：闸拦截且游标不变"
+proxy_reset; proxy_preset '{"skills": [dict(skill, enable=False)]}'
+control_reset
+control_preset '{"targets": [target(skills=[ref()])], "cursors": [cursor(state="applied", resolvedVersion="1.0.0", appliedVersion="1.0.0", appliedName="alpha")]}'
+run_round s10 "${APPLY_ARGS[@]}"
+refresh
+expect_in "skill_total blocked" "$METRICS" 'nacos_skill_sync_skill_total{action="blocked"} 1'
+expect_in "upstream disabled" "$METRICS" 'nacos_skill_sync_upstream_total{result="disabled"} 1'
+expect_eq "proxy Download" "$(pget "s['download']")" "0"
+expect_eq "游标零写入" "$(cget "s['cursorPut']")" "0"
+expect_eq "游标 state 未变" "$(cget "s['cursorRows'][0]['state']")" "applied"
+finish
+
+# ---------- S11 版本下线 ----------
+begin "S11 版本下线（status=reviewing）：闸拦截且游标不变"
+proxy_reset; proxy_preset '{"skills": [dict(skill, versions=[{"version": "1.0.0", "status": "reviewing"}])]}'
+control_reset
+control_preset '{"targets": [target(skills=[ref(version="", label="stable")])], "cursors": [cursor(state="applied", resolvedVersion="1.0.0", appliedVersion="1.0.0", appliedName="alpha")]}'
+run_round s11 "${APPLY_ARGS[@]}"
+refresh
+expect_in "skill_total blocked" "$METRICS" 'nacos_skill_sync_skill_total{action="blocked"} 1'
+expect_in "upstream version_not_online" "$METRICS" 'nacos_skill_sync_upstream_total{result="version_not_online"} 1'
+expect_eq "proxy Download" "$(pget "s['download']")" "0"
+expect_eq "游标零写入" "$(cget "s['cursorPut']")" "0"
+finish
+
+# ---------- S12 凭据只走 body ----------
+begin "S12 凭据只进 multipart body（query 无凭据字段）"
+proxy_reset; proxy_preset '{"skills": [skill]}'
+control_reset; control_preset '{"targets": [target(skills=[ref()])]}'
+run_round s12 "${APPLY_ARGS[@]}"
+refresh
+expect_eq "正常一轮 batch" "$(cget "s['batch']")" "1"
+expect_eq "proxy 违例数" "$(pget "len(s['violations'])")" "0"
+expect_eq "method" "$(pget "s['requests'][0]['method']")" "GET"
+expect_eq "query 无凭据字段" "$(pget "sorted(s['requests'][0]['query'].keys())")" "['namespaceId', 'skillName']"
+expect_eq "body 字段" "$(pget "s['requests'][0]['fields']")" "['password', 'username']"
+expect_eq "Content-Type" "$(pget "s['requests'][0]['contentType'].startswith('multipart/form-data')")" "True"
+finish
+
+# ---------- S13 下载返回 JSON ----------
+begin "S13 下载返回 JSON(20004)：不写 batch、记 upstream_missing"
+proxy_reset; proxy_preset '{"skills": [dict(skill, download={"mode": "json_20004"})]}'
+control_reset; control_preset '{"targets": [target(skills=[ref()])]}'
+run_round s13 "${APPLY_ARGS[@]}"
+refresh
+expect_eq "batch 请求数" "$(cget "s['batch']")" "0"
+expect_in "skill_total upstream_missing" "$METRICS" 'nacos_skill_sync_skill_total{action="upstream_missing"} 1'
+expect_in "upstream not_found" "$METRICS" 'nacos_skill_sync_upstream_total{result="not_found"} 1'
+expect_eq "游标 state" "$(cget "s['cursorRows'][0]['state']")" "upstream_missing"
+finish
+
+echo -e "\n\033[1;34m========== 结果 ===========\033[0m"
+echo -e "PASS: $PASS  FAIL: $FAIL"
+if [ "$FAIL" -gt 0 ]; then
+  printf 'FAILED: %s\n' "${FAILED_CASES[@]}"
+  exit 1
+fi

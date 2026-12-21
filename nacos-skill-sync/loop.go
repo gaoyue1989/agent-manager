@@ -1,0 +1,557 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"math/rand"
+	"sort"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	maxBackoffShift        = 4
+	maxBackoffFloor        = 5 * time.Minute
+	suspectedGetBodyReason = "suspected_get_body_not_forwarded"
+)
+
+type CycleReport struct {
+	Targets, Skills, Hits, Pushed, Failed, SkippedNotS3, UpstreamGone, WouldPush int
+	Blocked, BlockedDisabled, BlockedNotOnline, Conflicts                        int
+	Batches                                                                      int
+	Duration                                                                     time.Duration
+}
+
+type Syncer struct {
+	cfg      Config
+	proxy    ProxyClient
+	control  ControlClient
+	writer   BatchWriter
+	metrics  *Metrics
+	log      *log.Logger
+	running  atomic.Bool
+	failures int
+	cycle    int
+	round    func(context.Context) (CycleReport, error)
+	wait     func(context.Context, time.Duration)
+}
+
+func buildSyncer(cfg Config, metrics *Metrics, logger *log.Logger) *Syncer {
+	proxy := newProxyHTTPClient(cfg)
+	proxy.onRetry = func() { metrics.UpstreamTotal(upstreamResultRetry) }
+	return &Syncer{
+		cfg:     cfg,
+		proxy:   proxy,
+		control: newControlClient(cfg),
+		writer:  newBatchWriter(cfg),
+		metrics: metrics,
+		log:     logger,
+		wait:    sleepCtx,
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+func jitter(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	return time.Duration(rand.Int63n(int64(d)))
+}
+
+func backoff(base time.Duration, failures int) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	shift := failures
+	if shift < 1 {
+		shift = 1
+	}
+	if shift > maxBackoffShift {
+		shift = maxBackoffShift
+	}
+	wait := base << uint(shift)
+	ceiling := base << uint(maxBackoffShift)
+	if ceiling < maxBackoffFloor {
+		ceiling = maxBackoffFloor
+	}
+	if wait > ceiling {
+		return ceiling
+	}
+	return wait
+}
+
+func stamp() string {
+	return time.Now().UTC().Format(time.RFC3339)
+}
+
+func durationMillis(d time.Duration) string {
+	return strconv.FormatInt(d.Milliseconds(), 10)
+}
+
+func (s *Syncer) writeLog(entry logEntry) {
+	entry.cycle = s.cycle
+	entry.err = redactSecret(entry.err, s.cfg.ProxyPassword)
+	s.log.Print(entry.render())
+}
+
+func (s *Syncer) executeRound(ctx context.Context) (CycleReport, error) {
+	if s.round != nil {
+		return s.round(ctx)
+	}
+	return s.RunOnce(ctx)
+}
+
+func (s *Syncer) waitFor(ctx context.Context, d time.Duration) {
+	if s.wait != nil {
+		s.wait(ctx, d)
+		return
+	}
+	sleepCtx(ctx, d)
+}
+
+func (s *Syncer) Loop(ctx context.Context) {
+	for ctx.Err() == nil {
+		s.waitFor(ctx, jitter(s.cfg.Jitter))
+		if ctx.Err() != nil {
+			return
+		}
+		if !s.running.CompareAndSwap(false, true) {
+			s.waitFor(ctx, s.cfg.Interval)
+			continue
+		}
+		_, err := s.executeRound(ctx)
+		s.running.Store(false)
+		if err != nil {
+			s.failures++
+			wait := backoff(s.cfg.Interval, s.failures)
+			s.log.Printf("%s failures=%d backoff=%s", logEntry{
+				level: levelError,
+				err:   redactSecret(err.Error(), s.cfg.ProxyPassword),
+			}.render(), s.failures, wait)
+			s.waitFor(ctx, wait)
+			continue
+		}
+		s.failures = 0
+		s.waitFor(ctx, s.cfg.Interval)
+	}
+}
+
+func (s *Syncer) planOptions() PlanOptions {
+	return PlanOptions{Apply: s.cfg.Apply, Allowlist: s.cfg.Allowlist, Namespace: s.cfg.Namespace, Evict: s.cfg.Evict}
+}
+
+func (s *Syncer) finishCycle(report *CycleReport, started time.Time, result string, pending int) {
+	elapsed := time.Since(started)
+	report.Duration = elapsed
+	s.metrics.CycleTotal(result)
+	s.metrics.CycleDuration(elapsed)
+	s.metrics.Pending(pending)
+	if result == upstreamResultOK {
+		s.metrics.LastSuccess(time.Now().UTC())
+	}
+}
+
+func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
+	started := time.Now()
+	report := CycleReport{}
+	s.cycle++
+	roundCtx, cancel := context.WithTimeout(ctx, s.cfg.RoundTimeout)
+	defer cancel()
+	targetsResponse, err := s.control.Targets(roundCtx)
+	if err != nil {
+		s.finishCycle(&report, started, upstreamResultError, 0)
+		s.writeLog(logEntry{level: levelError, action: "targets", err: err.Error()})
+		return report, err
+	}
+	s.metrics.Targets(len(targetsResponse.Targets))
+	if len(targetsResponse.Targets) == 0 {
+		s.writeLog(logEntry{action: "targets_empty", durationMs: durationMillis(time.Since(started))})
+		s.finishCycle(&report, started, upstreamResultOK, 0)
+		return report, nil
+	}
+	report.Targets = len(targetsResponse.Targets)
+	cursors, err := s.control.Cursors(roundCtx, CursorFilter{})
+	if err != nil {
+		s.finishCycle(&report, started, upstreamResultError, 0)
+		s.writeLog(logEntry{level: levelError, action: "cursors", err: err.Error()})
+		return report, err
+	}
+	index := newCursorIndex(cursors)
+	changes := newCursorChanges()
+	ordered := make([]Target, len(targetsResponse.Targets))
+	copy(ordered, targetsResponse.Targets)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Service < ordered[j].Service })
+	for _, target := range ordered {
+		if err := s.syncTarget(roundCtx, target, index, changes, &report); err != nil {
+			s.finishCycle(&report, started, upstreamResultError, 0)
+			s.writeLog(logEntry{level: levelError, action: "round_aborted", service: target.Service, err: err.Error()})
+			return report, err
+		}
+	}
+	if roundCtx.Err() != nil {
+		s.finishCycle(&report, started, upstreamResultError, 0)
+		s.writeLog(logEntry{level: levelError, action: "round_aborted", err: roundCtx.Err().Error()})
+		return report, roundCtx.Err()
+	}
+	pending := countPending(index, changes)
+	if rows := changes.list(); len(rows) > 0 {
+		if _, err := s.control.UpsertCursors(roundCtx, rows); err != nil {
+			s.finishCycle(&report, started, upstreamResultError, pending)
+			s.writeLog(logEntry{level: levelError, action: "cursor_upsert", err: err.Error()})
+			return report, err
+		}
+	}
+	s.finishCycle(&report, started, upstreamResultOK, pending)
+	s.log.Printf("ts=%s level=%s cycle=%d action=round_summary targets=%d skills=%d hits=%d pushed=%d wouldPush=%d blocked=%d failed=%d skipped=%d batches=%d durationMs=%s",
+		stamp(), levelInfo, s.cycle, report.Targets, report.Skills, report.Hits, report.Pushed,
+		report.WouldPush, report.Blocked, report.Failed, report.SkippedNotS3, report.Batches,
+		durationMillis(report.Duration))
+	return report, nil
+}
+
+func sortedRefs(refs []SkillRef, globalNamespace string) []SkillRef {
+	ordered := make([]SkillRef, len(refs))
+	copy(ordered, refs)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		left := effectiveNamespace(ordered[i], globalNamespace) + "|" + ordered[i].Name
+		right := effectiveNamespace(ordered[j], globalNamespace) + "|" + ordered[j].Name
+		return left < right
+	})
+	return ordered
+}
+
+func pinValue(ref SkillRef) string {
+	if strings.TrimSpace(ref.Version) != "" {
+		return ref.Version
+	}
+	return ref.Label
+}
+
+func pinKind(ref SkillRef) string {
+	if strings.TrimSpace(ref.Version) != "" {
+		return "version"
+	}
+	return "label"
+}
+
+func observedVersions(detail SkillDetail) string {
+	parts := make([]string, 0, len(detail.Versions))
+	for _, info := range detail.Versions {
+		parts = append(parts, info.Version+":"+info.Status)
+	}
+	return strings.Join(parts, ",")
+}
+
+func abortReason(err error) string {
+	if strings.Contains(err.Error(), "缺少必填参数") {
+		return suspectedGetBodyReason
+	}
+	return ""
+}
+
+func (s *Syncer) syncTarget(ctx context.Context, target Target, index cursorIndex, changes *cursorChanges, report *CycleReport) error {
+	refs := sortedRefs(target.Skills, s.cfg.Namespace)
+	if target.StorageType != storageTypeS3 || !target.SyncEnabled {
+		reason := unavailableNotS3
+		if target.StorageType == storageTypeS3 {
+			reason = unavailableUnreach
+		}
+		s.metrics.TargetUnavailable(reason)
+		for _, ref := range refs {
+			report.Skills++
+			report.SkippedNotS3++
+			s.metrics.SkillTotal(string(ActionSkippedNotS3))
+			s.writeLog(logEntry{
+				action: string(ActionSkippedNotS3), service: target.Service, skill: ref.Name,
+				namespace: effectiveNamespace(ref, s.cfg.Namespace), gateReason: reason,
+			})
+		}
+		return nil
+	}
+	claims := newBindingClaims()
+	pending := []pendingSkill{}
+	for _, ref := range refs {
+		effective := effectiveNamespace(ref, s.cfg.Namespace)
+		key := cursorKey{Namespace: effective, SkillName: ref.Name, Target: target.Service}
+		current := index.get(key)
+		report.Skills++
+		if !claims.claim(effective, ref.Name) {
+			report.Blocked++
+			report.Conflicts++
+			s.metrics.SkillTotal(string(ActionBlocked))
+			s.metrics.UpstreamTotal(upstreamResultConfig)
+			s.writeLog(logEntry{
+				action: string(ActionBlocked), service: target.Service, skill: ref.Name,
+				namespace: effective, pin: pinValue(ref), pinKind: pinKind(ref), gateReason: gateReasonConflict,
+			})
+			continue
+		}
+		detail, detailErr := s.proxy.Detail(ctx, effective, ref.Name)
+		if detailErr != nil && !errors.Is(detailErr, ErrUpstreamNotFound) {
+			if errors.Is(detailErr, ErrProxyAuth) || errors.Is(detailErr, ErrProxyConfig) {
+				s.metrics.UpstreamTotal(upstreamResultForError(detailErr))
+				s.writeLog(logEntry{
+					level: levelError, action: "round_aborted", service: target.Service, skill: ref.Name,
+					namespace: effective, gateReason: abortReason(detailErr), err: detailErr.Error(),
+				})
+				return detailErr
+			}
+			report.Failed++
+			s.metrics.UpstreamTotal(upstreamResultError)
+			s.writeLog(logEntry{
+				level: levelWarn, action: string(ActionPushFailed), service: target.Service, skill: ref.Name,
+				namespace: effective, err: detailErr.Error(),
+			})
+			continue
+		}
+		decision := Decide(target, ref, detail, detailErr, current, s.planOptions())
+		switch decision.Action {
+		case ActionBlocked:
+			s.recordBlocked(target, ref, decision, detail, report)
+			continue
+		case ActionHit:
+			report.Hits++
+			s.metrics.SkillTotal(string(ActionHit))
+			s.metrics.UpstreamTotal(upstreamResultOK)
+			s.writeLog(logEntry{
+				action: string(ActionHit), service: target.Service, skill: ref.Name, namespace: effective,
+				pin: pinValue(ref), pinKind: pinKind(ref), resolvedVersion: decision.Resolved,
+				appliedVersion: current.AppliedVersion,
+			})
+			continue
+		case ActionUpstreamGone, ActionWouldEvict:
+			s.handleEvict(ctx, target, ref, key, current, decision, changes, report)
+			continue
+		}
+		if !decision.NeedPush {
+			report.WouldPush++
+			s.metrics.SkillTotal(string(ActionWouldPush))
+			s.metrics.UpstreamTotal(upstreamResultOK)
+			row := current
+			row.Namespace = key.Namespace
+			row.SkillName = key.SkillName
+			row.Target = key.Target
+			row.ResolvedVersion = decision.Resolved
+			row.State = statePending
+			row.LastError = ""
+			changes.set(key, row)
+			s.writeLog(logEntry{
+				action: string(ActionWouldPush), service: target.Service, skill: ref.Name, namespace: effective,
+				pin: pinValue(ref), pinKind: pinKind(ref), resolvedVersion: decision.Resolved,
+				gateReason: decision.Reason,
+			})
+			continue
+		}
+		s.metrics.UpstreamTotal(upstreamResultOK)
+		zipResult, downloadErr := s.proxy.Download(ctx, effective, ref.Name, decision.Resolved)
+		if downloadErr != nil {
+			if errors.Is(downloadErr, ErrUpstreamNotFound) {
+				s.handleEvict(ctx, target, ref, key, current, Decide(target, ref, SkillDetail{}, downloadErr, current, s.planOptions()), changes, report)
+				continue
+			}
+			if errors.Is(downloadErr, ErrProxyAuth) || errors.Is(downloadErr, ErrProxyConfig) {
+				s.metrics.UpstreamTotal(upstreamResultForError(downloadErr))
+				s.writeLog(logEntry{
+					level: levelError, action: "round_aborted", service: target.Service, skill: ref.Name,
+					namespace: effective, gateReason: abortReason(downloadErr), err: downloadErr.Error(),
+				})
+				return downloadErr
+			}
+			report.Failed++
+			s.metrics.UpstreamTotal(upstreamResultError)
+			s.writeLog(logEntry{
+				level: levelWarn, action: string(ActionPushFailed), service: target.Service, skill: ref.Name,
+				namespace: effective, err: downloadErr.Error(),
+			})
+			continue
+		}
+		s.metrics.UpstreamTotal(upstreamResultOK)
+		if zipResult.ResolvedVersion != decision.Resolved {
+			s.writeLog(logEntry{
+				level: levelWarn, action: "resolved_version_mismatch", service: target.Service, skill: ref.Name,
+				namespace: effective, resolvedVersion: zipResult.ResolvedVersion, observedVersion: decision.Resolved,
+			})
+		}
+		if err := checkZip(ref.Name, zipResult.Bytes, s.cfg.MaxZipBytes); err != nil {
+			report.Failed++
+			s.metrics.SkillTotal(string(ActionPushFailed))
+			row := current
+			row.Namespace = key.Namespace
+			row.SkillName = key.SkillName
+			row.Target = key.Target
+			row.ResolvedVersion = decision.Resolved
+			row.State = stateFailed
+			row.LastError = err.Error()
+			changes.set(key, row)
+			s.writeLog(logEntry{
+				level: levelWarn, action: string(ActionPushFailed), service: target.Service, skill: ref.Name,
+				namespace: effective, resolvedVersion: decision.Resolved, err: err.Error(),
+			})
+			continue
+		}
+		md5Source := md5SourceLocal
+		if zipResult.MD5FromHeader {
+			md5Source = md5SourceHeader
+		}
+		pending = append(pending, pendingSkill{
+			key:             key,
+			file:            ZipFile{Name: ref.Name, Body: zipResult.Bytes},
+			md5:             zipResult.MD5,
+			md5Source:       md5Source,
+			resolvedVersion: decision.Resolved,
+			appliedVersion:  zipResult.ResolvedVersion,
+			current:         current,
+		})
+	}
+	return s.pushPending(ctx, target, pending, changes, report)
+}
+
+func (s *Syncer) recordBlocked(target Target, ref SkillRef, decision Decision, detail SkillDetail, report *CycleReport) {
+	report.Blocked++
+	if decision.Reason == gateReasonDisabled {
+		report.BlockedDisabled++
+	}
+	if strings.HasPrefix(decision.Reason, gateReasonStatusPrefix) {
+		report.BlockedNotOnline++
+	}
+	s.metrics.SkillTotal(string(ActionBlocked))
+	s.metrics.UpstreamTotal(gateResultKey(decision.Reason))
+	s.writeLog(logEntry{
+		action: string(ActionBlocked), service: target.Service, skill: ref.Name, namespace: decision.EffectiveNS,
+		pin: pinValue(ref), pinKind: pinKind(ref), resolvedVersion: decision.Resolved,
+		observedVersion: observedVersions(detail), gateReason: decision.Reason,
+	})
+}
+
+func (s *Syncer) handleEvict(ctx context.Context, target Target, ref SkillRef, key cursorKey, current Cursor, decision Decision, changes *cursorChanges, report *CycleReport) {
+	report.UpstreamGone++
+	s.metrics.UpstreamTotal(upstreamResultMissing)
+	row := current
+	row.Namespace = key.Namespace
+	row.SkillName = key.SkillName
+	row.Target = key.Target
+	if !decision.NeedEvict {
+		row.State = stateUpstreamMissing
+		row.LastError = ""
+		changes.set(key, row)
+		s.metrics.SkillTotal(string(ActionUpstreamGone))
+		s.writeLog(logEntry{
+			action: string(ActionUpstreamGone), service: target.Service, skill: ref.Name, namespace: key.Namespace,
+			appliedVersion: current.AppliedVersion, gateReason: reasonNotFound,
+		})
+		return
+	}
+	if err := s.writer.DeleteSkill(ctx, target.BaseURL, current.AppliedName); err != nil {
+		row.State = stateUpstreamMissing
+		row.LastError = err.Error()
+		changes.set(key, row)
+		report.Failed++
+		s.metrics.SkillTotal(string(ActionUpstreamGone))
+		s.writeLog(logEntry{
+			level: levelWarn, action: string(ActionUpstreamGone), service: target.Service, skill: ref.Name,
+			namespace: key.Namespace, appliedVersion: current.AppliedVersion, err: err.Error(),
+		})
+		return
+	}
+	row.State = stateEvicted
+	row.LastError = ""
+	changes.set(key, row)
+	s.metrics.SkillTotal(string(ActionEvicted))
+	s.writeLog(logEntry{
+		action: string(ActionEvicted), service: target.Service, skill: ref.Name, namespace: key.Namespace,
+		appliedVersion: current.AppliedVersion, gateReason: reasonNotFound,
+	})
+}
+
+func (s *Syncer) pushPending(ctx context.Context, target Target, pending []pendingSkill, changes *cursorChanges, report *CycleReport) error {
+	for _, batch := range chunkZips(pending, s.cfg.MaxBatch, s.cfg.MaxBatchBytes) {
+		report.Batches++
+		zips := make([]ZipFile, 0, len(batch))
+		for _, item := range batch {
+			zips = append(zips, item.file)
+		}
+		result, err := s.writer.PushBatch(ctx, target.BaseURL, zips)
+		if err != nil {
+			s.metrics.BatchTotal(target.Service, "failed")
+			if errors.Is(err, ErrTargetReadOnly) {
+				s.metrics.TargetUnavailable(unavailableReadOnly)
+				for _, item := range batch {
+					row := item.current
+					row.Namespace = item.key.Namespace
+					row.SkillName = item.key.SkillName
+					row.Target = item.key.Target
+					row.State = stateSkippedNotS3
+					row.LastError = err.Error()
+					changes.set(item.key, row)
+					report.SkippedNotS3++
+					s.metrics.SkillTotal(string(ActionSkippedNotS3))
+					s.writeLog(logEntry{
+						action: string(ActionSkippedNotS3), service: target.Service, skill: item.file.Name,
+						namespace: item.key.Namespace, gateReason: unavailableReadOnly,
+					})
+				}
+				return nil
+			}
+			for _, item := range batch {
+				row := item.current
+				row.Namespace = item.key.Namespace
+				row.SkillName = item.key.SkillName
+				row.Target = item.key.Target
+				row.ResolvedVersion = item.resolvedVersion
+				row.State = stateFailed
+				row.LastError = err.Error()
+				changes.set(item.key, row)
+				report.Failed++
+				s.metrics.SkillTotal(string(ActionPushFailed))
+				s.writeLog(logEntry{
+					level: levelWarn, action: string(ActionPushFailed), service: target.Service,
+					skill: item.file.Name, namespace: item.key.Namespace, resolvedVersion: item.resolvedVersion,
+					batchSize: strconv.Itoa(len(batch)), err: err.Error(),
+				})
+			}
+			continue
+		}
+		s.metrics.BatchTotal(target.Service, upstreamResultOK)
+		for index, item := range batch {
+			appliedName := item.file.Name
+			if index < len(result.Names) && strings.TrimSpace(result.Names[index]) != "" {
+				appliedName = strings.TrimSpace(result.Names[index])
+			}
+			row := item.current
+			row.Namespace = item.key.Namespace
+			row.SkillName = item.key.SkillName
+			row.Target = item.key.Target
+			row.MD5 = item.md5
+			row.ResolvedVersion = item.resolvedVersion
+			row.AppliedVersion = item.appliedVersion
+			row.AppliedMD5 = item.md5
+			row.AppliedName = appliedName
+			row.State = stateApplied
+			row.LastError = ""
+			changes.set(item.key, row)
+			report.Pushed++
+			s.metrics.SkillTotal(string(ActionPushed))
+			s.writeLog(logEntry{
+				action: string(ActionPushed), service: target.Service, skill: item.file.Name,
+				namespace: item.key.Namespace, resolvedVersion: item.resolvedVersion,
+				appliedVersion: item.appliedVersion, md5: item.md5, md5Source: item.md5Source,
+				batchSize: strconv.Itoa(len(batch)), revision: strconv.FormatInt(result.Revision, 10),
+			})
+		}
+	}
+	return nil
+}
