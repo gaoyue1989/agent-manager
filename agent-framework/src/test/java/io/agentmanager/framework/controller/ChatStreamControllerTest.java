@@ -2491,4 +2491,23 @@ class ChatStreamControllerTest {
         assertEquals("gw-aabbccddeeff", capturedCtx.getSessionId());
         assertEquals(sessionId, capturedCtx.getUserId());
     }
+
+    @Test
+    void quotaPrecheckRejectDoesNotUpsertSessionUser() throws Exception {
+        var lifecycle = mock(io.agentmanager.framework.sandbox.opensandbox.SandboxLifecycleManager.class);
+        var reject = new io.agentmanager.framework.sandbox.opensandbox.UserQuotaExhaustedException(5, List.of());
+        when(lifecycle.precheck("alice", "sess-quota-reject")).thenReturn(reject);
+        var field = ChatStreamController.class.getDeclaredField("sandboxLifecycle");
+        field.setAccessible(true);
+        field.set(controller, lifecycle);
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+            io.agentmanager.framework.sandbox.opensandbox.UserQuotaExhaustedException.class,
+            () -> controller.chat(
+                new ChatStreamController.ChatRequest("hello", "alice", "sess-quota-reject",
+                    null, null, null, null, null, null, null),
+                null, null, null));
+
+        verify(sessionUserStore, never()).upsert(anyString(), anyString(), anyString());
+    }
 }

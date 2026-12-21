@@ -467,14 +467,6 @@ public class ChatStreamController {
             throw new ProtocolMismatchException(finalSessionId, SessionUserStore.PROTOCOL_AGUI);
         }
 
-        sessionUserStore.upsert(finalSessionId, finalUserId, SessionUserStore.PROTOCOL_NATIVE);
-
-        // 沙箱配额预检（sandbox-pool-opensandbox-design §4.3）：在 session_user.upsert 之后
-        // 取 userKey（finalUserId = 网关解析后的真实用户，与 binding.user_key 同源）。
-        // 该会话无存活绑定时执行 ②⑤ 的只读版本；配额满且全部绑定有执行中迹象 → 抛
-        // UserQuotaExhaustedException → GlobalExceptionHandler 转 HTTP 409 + 结构化载荷
-        // （前端配额错误卡）。预检 fail-open（存储异常放行）；绑定仍惰性（首次 exec 才
-        // create/复用），exec 时的全量裁决是最终裁决。
         if (sandboxLifecycle != null && presetTurn == null) {
             var quotaReject = sandboxLifecycle.precheck(finalUserId, finalSessionId);
             if (quotaReject != null) {
@@ -483,6 +475,8 @@ public class ChatStreamController {
                 throw quotaReject;
             }
         }
+
+        sessionUserStore.upsert(finalSessionId, finalUserId, SessionUserStore.PROTOCOL_NATIVE);
 
         // 会话模型绑定（在用户映射之后写：新会话不产生 user_id=unknown 的过渡行）
         if (modelProvided) {

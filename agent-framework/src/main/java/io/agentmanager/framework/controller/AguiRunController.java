@@ -284,8 +284,6 @@ public class AguiRunController {
             }
         }
 
-        sessionUserStore.upsert(threadId, userId, SessionUserStore.PROTOCOL_AGUI);
-
         if (sandboxLifecycle != null) {
             var quotaReject = sandboxLifecycle.precheck(userId, threadId);
             if (quotaReject != null) {
@@ -294,6 +292,8 @@ public class AguiRunController {
                 return Flux.just(runErrorSSE(threadId, runId, quotaReject.sseFrameJson()));
             }
         }
+
+        sessionUserStore.upsert(threadId, userId, SessionUserStore.PROTOCOL_AGUI);
 
         if (modelProvided) {
             sessionUserStore.upsertModel(threadId,
