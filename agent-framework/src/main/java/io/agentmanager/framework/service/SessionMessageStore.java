@@ -205,6 +205,67 @@ public class SessionMessageStore {
         }
     }
 
+    public List<ArchivedRow> exportAfter(String sessionKey, long afterId, int limit) {
+        var result = new ArrayList<ArchivedRow>();
+        if (sessionKey == null || sessionKey.isBlank() || limit <= 0) {
+            return result;
+        }
+        var sql = "SELECT id, msg_id, kind, role, reply_id, trace_id, msg_data, created_at FROM " + tableNames.sessionMessage() + " "
+            + "WHERE (session_id = ? "
+            +   "OR session_id LIKE CONCAT(?, ':%') ESCAPE '!' "
+            +   "OR session_id LIKE CONCAT(?, '!_!_%') ESCAPE '!' "
+            +   "OR session_id LIKE CONCAT('%:', ?) ESCAPE '!' "
+            +   "OR session_id LIKE CONCAT('%!_!_', ?) ESCAPE '!') "
+            + "AND id > ? ORDER BY id ASC LIMIT ?";
+        try (var conn = dataSource.getConnection();
+             var ps = conn.prepareStatement(sql)) {
+            var escaped = AgentStateReader.escapeLike(sessionKey);
+            ps.setString(1, sessionKey);
+            ps.setString(2, escaped);
+            ps.setString(3, escaped);
+            ps.setString(4, escaped);
+            ps.setString(5, escaped);
+            ps.setLong(6, Math.max(0L, afterId));
+            ps.setInt(7, Math.min(limit, 1000));
+            try (var rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(new ArchivedRow(rs.getLong("id"), rs.getString("msg_id"),
+                        rs.getString("kind"), rs.getString("role"), rs.getString("reply_id"),
+                        rs.getString("trace_id"), rs.getString("msg_data"), rs.getTimestamp("created_at")));
+                }
+            }
+        } catch (Exception e) {
+            log.warn("SessionMessageStore: exportAfter failed for {}: {}", sessionKey, e.getMessage());
+        }
+        return result;
+    }
+
+    public boolean existsForSession(String sessionKey) {
+        if (sessionKey == null || sessionKey.isBlank()) {
+            return false;
+        }
+        var sql = "SELECT 1 FROM " + tableNames.sessionMessage() + " WHERE (session_id = ? "
+            + "OR session_id LIKE CONCAT(?, ':%') ESCAPE '!' "
+            + "OR session_id LIKE CONCAT(?, '!_!_%') ESCAPE '!' "
+            + "OR session_id LIKE CONCAT('%:', ?) ESCAPE '!' "
+            + "OR session_id LIKE CONCAT('%!_!_', ?) ESCAPE '!') LIMIT 1";
+        try (var conn = dataSource.getConnection();
+             var ps = conn.prepareStatement(sql)) {
+            var escaped = AgentStateReader.escapeLike(sessionKey);
+            ps.setString(1, sessionKey);
+            ps.setString(2, escaped);
+            ps.setString(3, escaped);
+            ps.setString(4, escaped);
+            ps.setString(5, escaped);
+            try (var rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (Exception e) {
+            log.warn("SessionMessageStore: existsForSession failed for {}: {}", sessionKey, e.getMessage());
+            return false;
+        }
+    }
+
     /**
      * 查询会话归档消息：id 小于 beforeId（null = 最新页）中最新的至多 limit 条，按 id 升序返回。
      *

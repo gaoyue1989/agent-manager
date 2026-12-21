@@ -16,6 +16,11 @@ import org.junit.jupiter.api.Test;
 
 import io.agentmanager.framework.config.AgentManagerProperties;
 import io.agentmanager.framework.config.SandboxConfig;
+import io.agentmanager.framework.connector.ConnectorDefinition;
+import io.agentmanager.framework.connector.ConnectorMaterial;
+import io.agentmanager.framework.connector.ConnectorSpec;
+import io.agentmanager.framework.connector.DynamicConnectorService;
+import io.agentmanager.framework.service.ConnectorToolFilterMiddleware;
 import io.agentmanager.framework.service.AgentRuntimeService;
 import io.agentmanager.framework.service.McpToolRegistrar;
 import io.agentmanager.framework.service.ModelCatalog;
@@ -2491,4 +2496,47 @@ class ChatStreamControllerTest {
         assertEquals("gw-aabbccddeeff", capturedCtx.getSessionId());
         assertEquals(sessionId, capturedCtx.getUserId());
     }
+    @Test
+    void chatShouldRegisterConnectorsAndAttachMetadata() {
+        var sessionId = "test-user-connectors";
+        var connectorService = mock(DynamicConnectorService.class);
+        var specs = List.of(new ConnectorSpec("jira", "1.2.0"));
+        var material = new ConnectorMaterial(
+            new ConnectorDefinition("jira", "1.2.0", "sha", List.of()), Map.of());
+        when(connectorService.resolve(specs)).thenReturn(List.of(material));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+            controller, "dynamicConnectorService", connectorService);
+        when(turnLeaseStore.tryAcquire(sessionId)).thenReturn("tok-conn");
+        when(chatChannel.dispatchStream(any(InboundMessage.class)))
+            .thenReturn(Flux.just((AgentEvent) new AgentEndEvent("reply-conn")));
+
+        var frames = controller.chat(
+                new ChatStreamController.ChatRequest("hello", "alice", sessionId, null, null,
+                    null, null, null, null, null, specs),
+                null, null, null)
+            .collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(frames);
+        var captor = org.mockito.ArgumentCaptor.forClass(InboundMessage.class);
+        verify(chatChannel).dispatchStream(captor.capture());
+        assertEquals(specs, captor.getValue().messages().get(0).getMetadata()
+            .get(ConnectorToolFilterMiddleware.METADATA_CONNECTORS_KEY));
+        verify(connectorService).resolve(specs);
+        verify(connectorService).ensureRegistered(any(), eq(List.of(material)));
+    }
+
+    @Test
+    void chatShouldRejectInvalidConnectorsBeforeDispatch() {
+        var frames = controller.chat(
+                new ChatStreamController.ChatRequest("hello", "alice", "test-bad-connectors", null, null,
+                    null, null, null, null, null, List.of(new ConnectorSpec("Bad Key", "1.2.0"))),
+                null, null, null)
+            .collectList().block(Duration.ofSeconds(5));
+
+        assertNotNull(frames);
+        assertTrue(frames.stream().anyMatch(f -> f.data() != null
+            && f.data().contains("invalid_connectors: connectorKey 不合法")));
+        verify(chatChannel, never()).dispatchStream(any(InboundMessage.class));
+    }
+
 }

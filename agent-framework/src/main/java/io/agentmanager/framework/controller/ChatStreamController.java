@@ -20,6 +20,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import io.agentmanager.framework.config.AgentManagerProperties;
+import io.agentmanager.framework.connector.ConnectorException;
+import io.agentmanager.framework.connector.ConnectorMaterial;
+import io.agentmanager.framework.connector.ConnectorSpec;
+import io.agentmanager.framework.connector.ConnectorSpecs;
+import io.agentmanager.framework.connector.DynamicConnectorService;
+import io.agentmanager.framework.service.ConnectorToolFilterMiddleware;
 import io.agentmanager.framework.config.ChatUiChannelProvider;
 import io.agentmanager.framework.service.AgentRuntimeService;
 import io.agentmanager.framework.service.McpToolRegistrar;
@@ -124,6 +130,9 @@ public class ChatStreamController {
     private final SkillInjectionService skillInjectionService;
     private final io.agentmanager.framework.service.FileAssetStore fileAssetStore;
     private final McpToolRegistrar mcpToolRegistrar;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DynamicConnectorService dynamicConnectorService;
     private final ModelCatalog modelCatalog;
     private final SessionTitleService sessionTitleService;
 
@@ -394,6 +403,13 @@ public class ChatStreamController {
             effectiveSystemPrompt = null;
         }
 
+        final List<ConnectorSpec> connectorSpecs;
+        try {
+            connectorSpecs = ConnectorSpecs.validate(body.connectors());
+        } catch (ConnectorException e) {
+            return Flux.just(errorSSE(sessionId, e.errorMessage()));
+        }
+
         // 网关 Header 优先 > 请求体 userId > 默认 debug-user
         var rawUserId = (headerUserId != null && !headerUserId.isBlank())
             ? headerUserId
@@ -428,7 +444,7 @@ public class ChatStreamController {
         // MCP 请求级透传头（mcp-chat-header-forward-design §6.2）：配置驱动捕获（未声明不捕获），
         // 入口解析一次经闭包随行；名单来自 registrar 内存缓存（reload 语义=下一轮对话），
         // registrar 为 null（单测桩）时按空名单
-        var forwardHeaders = io.agentmanager.framework.mcp.ChatRequestHeaders.capture(
+        var staticForwardHeaders = io.agentmanager.framework.mcp.ChatRequestHeaders.capture(
             requestHeaders, mcpToolRegistrar != null ? mcpToolRegistrar.getForwardHeaderNames() : null);
 
         // 新会话的首帧 session_created（issue #87 二级症状兜底）：不再在 create 回调里发——
@@ -466,6 +482,27 @@ public class ChatStreamController {
                 sessionUserStore.findProtocolBySession(finalSessionId))) {
             throw new ProtocolMismatchException(finalSessionId, SessionUserStore.PROTOCOL_AGUI);
         }
+
+        List<ConnectorMaterial> resolvedConnectorMaterials = List.of();
+        if (connectorSpecs != null && !connectorSpecs.isEmpty()) {
+            try {
+                resolvedConnectorMaterials = resolveConnectorMaterials(connectorSpecs);
+                registerConnectors(finalSessionId, resolvedConnectorMaterials);
+            } catch (ConnectorException e) {
+                return Flux.just(errorSSE(finalSessionId, e.errorMessage()));
+            }
+        }
+        var mergedForwardHeaders = staticForwardHeaders;
+        if (!resolvedConnectorMaterials.isEmpty() && dynamicConnectorService != null) {
+            var extra = io.agentmanager.framework.mcp.ChatRequestHeaders.capture(
+                requestHeaders, dynamicConnectorService.forwardHeaderNames(resolvedConnectorMaterials));
+            if (!extra.headers().isEmpty()) {
+                var merged = new java.util.LinkedHashMap<String, String>(staticForwardHeaders.headers());
+                merged.putAll(extra.headers());
+                mergedForwardHeaders = new io.agentmanager.framework.mcp.ChatRequestHeaders(Map.copyOf(merged));
+            }
+        }
+        final var forwardHeaders = mergedForwardHeaders;
 
         sessionUserStore.upsert(finalSessionId, finalUserId, SessionUserStore.PROTOCOL_NATIVE);
 
@@ -760,6 +797,9 @@ public class ChatStreamController {
                     msgMeta.put(io.agentmanager.framework.service.ToolFilterMiddleware.METADATA_TOOLS_KEY,
                         body.tools());
                 }
+                if (presetTurn == null && connectorSpecs != null) {
+                    msgMeta.put(ConnectorToolFilterMiddleware.METADATA_CONNECTORS_KEY, connectorSpecs);
+                }
                 if (presetTurn == null && effectiveSystemPrompt != null) {
                     msgMeta.put(io.agentmanager.framework.service.TurnSystemPromptMiddleware.METADATA_SYSTEM_PROMPT_KEY,
                         effectiveSystemPrompt);
@@ -872,7 +912,7 @@ public class ChatStreamController {
                         event -> handleEventAndEmit(event, finalSessionId, replyId, lease,
                             finalUserId, sink, turnEnded, turnStartedAt, sandboxRebuildNotified,
                             turnBucketKeys, emittedFileIds, toolSummary, forwardedPrefix, body.skills(),
-                            effectiveSystemPrompt, usage, directReturnSignal, directReturnJoiner, stageProgress,
+                            effectiveSystemPrompt, connectorSpecs, usage, directReturnSignal, directReturnJoiner, stageProgress,
                             outputSchema != null ? outputSchema.toString() : null),
                         e -> {
                             log.warn("session chat stream error (sid={}): {}", finalSessionId, e.getMessage());
@@ -982,6 +1022,23 @@ public class ChatStreamController {
         return null;
     }
 
+    private List<ConnectorMaterial> resolveConnectorMaterials(List<ConnectorSpec> specs) {
+        if (dynamicConnectorService == null) {
+            throw new ConnectorException("connector_registry_disabled", "连接器注册中心未启用");
+        }
+        return dynamicConnectorService.resolve(specs);
+    }
+
+    private void registerConnectors(String sessionId, List<ConnectorMaterial> materials) {
+        if (materials == null || materials.isEmpty()) {
+            return;
+        }
+        if (dynamicConnectorService == null) {
+            throw new ConnectorException("connector_registry_disabled", "连接器注册中心未启用");
+        }
+        dynamicConnectorService.ensureRegistered(runtimeService.getAgent(sessionId), materials);
+    }
+
     private void handleEventAndEmit(AgentEvent event, String sessionId,
                                     String replyId, TurnLeaseGuard lease, String userId,
                                     FluxSink<ServerSentEvent<String>> sink,
@@ -994,6 +1051,7 @@ public class ChatStreamController {
                                     String forwardedPrefix,
                                     java.util.List<String> turnSkills,
                                     String turnSystemPrompt,
+                                    java.util.List<ConnectorSpec> turnConnectors,
                                     io.agentmanager.framework.service.TurnUsageTracker usage,
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
                                     io.agentmanager.framework.service.DirectReturnDeltaJoiner directReturnJoiner,
@@ -1110,7 +1168,10 @@ public class ChatStreamController {
             log.info("[chat] HITL permission_ask: sessionId={}, tools={}", sessionId,
                 ((RequireUserConfirmEvent) event).getToolCalls().stream()
                     .map(tc -> tc.getName()).toList());
-            if (outputSchemaJson != null && !outputSchemaJson.isBlank()) {
+            if (turnConnectors != null && !turnConnectors.isEmpty()) {
+                runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt,
+                    outputSchemaJson, turnConnectors);
+            } else if (outputSchemaJson != null && !outputSchemaJson.isBlank()) {
                 runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt, outputSchemaJson);
             } else if (turnSystemPrompt != null && !turnSystemPrompt.isBlank()) {
                 runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt);
@@ -1606,18 +1667,27 @@ public class ChatStreamController {
     public record ChatRequest(String message, String userId, String sessionId, List<String> fileIds,
                               String model, List<String> skills, List<String> tools,
                               PresetTurn presetTurn, String systemPrompt,
-                              com.fasterxml.jackson.databind.JsonNode outputSchema) {
+                              com.fasterxml.jackson.databind.JsonNode outputSchema,
+                              List<ConnectorSpec> connectors) {
 
         public ChatRequest(String message, String userId, String sessionId, List<String> fileIds,
                            String model, List<String> skills, List<String> tools,
                            PresetTurn presetTurn, String systemPrompt) {
-            this(message, userId, sessionId, fileIds, model, skills, tools, presetTurn, systemPrompt, null);
+            this(message, userId, sessionId, fileIds, model, skills, tools, presetTurn, systemPrompt, null, null);
+        }
+
+        public ChatRequest(String message, String userId, String sessionId, List<String> fileIds,
+                           String model, List<String> skills, List<String> tools,
+                           PresetTurn presetTurn, String systemPrompt,
+                           com.fasterxml.jackson.databind.JsonNode outputSchema) {
+            this(message, userId, sessionId, fileIds, model, skills, tools, presetTurn, systemPrompt,
+                outputSchema, null);
         }
 
         public ChatRequest(String message, String userId, String sessionId, List<String> fileIds,
                            String model, List<String> skills, List<String> tools,
                            PresetTurn presetTurn) {
-            this(message, userId, sessionId, fileIds, model, skills, tools, presetTurn, null, null);
+            this(message, userId, sessionId, fileIds, model, skills, tools, presetTurn, null, null, null);
         }
 
         public record PresetTurn(String question, String answer) {

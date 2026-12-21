@@ -361,6 +361,7 @@ public class HarnessAgentFactory {
                 // 业务工具调用；未传 tools 时零开销直通。三分类/名单解析统一走
                 // SessionToolScopeService（与 /tools 查询接口同源）
                 .middleware(new ToolFilterMiddleware(sessionToolScopeService))
+                .middleware(new ConnectorToolFilterMiddleware(mcpToolRegistrar))
                 // 远程子 agent 动态 DENY（travel-fulfillment F16/§6.1）：协议任务携带的
                 // context.deny_rules 按工具名拦截执行；非协议轮次无该 RuntimeContext 属性，
                 // 零开销直通

@@ -51,8 +51,8 @@ public class SessionContextStore {
         var su = this.tableNames.sessionUser();
         var sc = this.tableNames.sessionContext();
         this.claimSessionSql = """
-            INSERT INTO __SU__ (session_id, user_id, created_at, updated_at)
-            VALUES (?, ?, NOW(3), NOW(3))
+            INSERT INTO __SU__ (session_id, user_id, protocol, created_at, updated_at)
+            VALUES (?, ?, ?, NOW(3), NOW(3))
             ON DUPLICATE KEY UPDATE updated_at = NOW(3)
             """.replace("__SU__", su);
         this.existsAsUserIdSql = "SELECT 1 FROM " + su + " WHERE user_id = ? LIMIT 1";
@@ -131,7 +131,14 @@ public class SessionContextStore {
     }
 
     public UpsertOutcome upsert(String sessionId, String requester, String key, String title, String content) {
+        return upsert(sessionId, requester, key, title, content, SessionUserStore.PROTOCOL_NATIVE);
+    }
+
+    public UpsertOutcome upsert(String sessionId, String requester, String key, String title, String content,
+                                String protocol) {
         validate(sessionId, requester, key, title, content);
+        var effectiveProtocol = (protocol == null || protocol.isBlank())
+            ? SessionUserStore.PROTOCOL_NATIVE : protocol;
         if (SessionKeyNamespace.isReservedSessionId(sessionId)) {
             return new UpsertOutcome.NotOwned();
         }
@@ -144,6 +151,7 @@ public class SessionContextStore {
             try (var claim = conn.prepareStatement(claimSessionSql)) {
                 claim.setString(1, sessionId);
                 claim.setString(2, requester);
+                claim.setString(3, effectiveProtocol);
                 claim.executeUpdate();
             }
             var owner = lockOwner(conn, sessionId);
