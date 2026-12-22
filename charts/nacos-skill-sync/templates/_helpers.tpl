@@ -38,9 +38,6 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if gt (int .Values.replicas) 1 -}}
 {{- fail "replicas must be 1 (single writer: cursor has no CAS)" -}}
 {{- end -}}
-{{- if and (not .Values.proxy.baseUrl) (not .Values.proxy.existingSecret) -}}
-{{- fail "proxy.baseUrl is required" -}}
-{{- end -}}
 {{- if not .Values.control.url -}}
 {{- fail "control.url is required" -}}
 {{- end -}}
@@ -64,8 +61,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- $proxySeconds := regexReplaceAll "[^0-9].*$" (.Values.proxy.timeout | toString) "" | atoi -}}
 {{- if and $proxySeconds (le $proxySeconds 20) -}}
-{{- $warnings = append $warnings "proxy.timeout must be greater than 20s: syncer will refuse to start" -}}
+{{- $warnings = append $warnings "proxy.timeout must be greater than 20s: it only applies when the env fallback is used, the page config takes precedence" -}}
 {{- end -}}
+{{- $warnings = append $warnings "proxy.* is fallback only: it is ignored as soon as the page config (/admin/skill-sync) exists" -}}
 {{- join "; " $warnings -}}
 {{- end -}}
 

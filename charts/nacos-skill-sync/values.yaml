@@ -13,6 +13,8 @@ imagePullSecrets: []
 
 syncNamespace: public
 
+# proxy.* is the env fallback only: the page config in /admin/skill-sync takes precedence once saved.
+# baseUrl may stay empty: the syncer then waits for the page config and idles until it exists.
 proxy:
   baseUrl: ""
   timeout: 30s

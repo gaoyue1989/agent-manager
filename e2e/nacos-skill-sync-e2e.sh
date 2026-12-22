@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # E2E：nacos-skill-sync（独立 Go 同步器，零第三方依赖）
-# 场景 S1–S13：
-#   S1  dry-run 只报告            S8  20 上限分片（25 个技能）
-#   S2  apply 单服务              S9  无 targets（退出码 0）
-#   S3  命中不下载（连跑两轮）    S10 上游禁用（闸拦截，游标不变）
-#   S4  上游 20004 淘汰两档       S11 版本下线（闸拦截，游标不变）
-#   S5  非 s3 跳过                S12 凭据只走 multipart body
-#   S6  batch 部分失败 → 重试     S13 下载返回 JSON(20004)
-#   S7  代理 502 退避重试
+# 场景 S1–S19：
+#   S1  dry-run 只报告            S11 版本下线（闸拦截，游标不变）
+#   S2  apply 单服务              S12 凭据只走 multipart body
+#   S3  命中不下载（连跑两轮）    S13 下载返回 JSON(20004)
+#   S4  上游 20004 淘汰两档       S14 页面配置覆盖 env
+#   S5  非 s3 跳过                S15 页面配置 + 无 env 兜底
+#   S6  batch 部分失败 → 重试     S16 无页面配置 + 无 env → idle
+#   S7  代理 502 退避重试         S17 页面配置非法 → fail-closed
+#   S8  20 上限分片（25 个技能）  S18 runtime 404 → 回退 env
+#   S9  无 targets（退出码 0）    S19 runtime 500 → fail-closed
+#   S10 上游禁用（闸拦截，游标不变）
 # 前置：go 1.26+、python3（两个 mock 与统计断言）；不依赖 K8s 集群（进程内自举）
 # 用法：bash e2e/nacos-skill-sync-e2e.sh
 set -u
@@ -157,11 +160,23 @@ ENV_ARGS=(
 )
 
 # run_round <tag> [env...]：跑一轮（指标端口取 /metrics 后收尾），结果在 METRICS / LOG
-run_round() {
-  local tag="$1"; shift
+run_round_with() {
+  local mode="$1" tag="$2"; shift 2
   LOG="$WORKDIR/$tag.log"
   local port; port=$(free_port)
-  env "${ENV_ARGS[@]}" "NACOS_SYNC_ONCE=false" "NACOS_SYNC_HTTP_ADDR=127.0.0.1:$port" "$@" "$BIN" > "$LOG" 2>&1 &
+  local -a base
+  if [ "$mode" == "bare" ]; then
+    base=(
+      "NACOS_SYNC_CONTROL_URL=http://127.0.0.1:$CONTROL_PORT"
+      "$CONTROL_CRED_KEY=$CONTROL_CRED_VALUE"
+      "NACOS_SYNC_NAMESPACE=public"
+      "NACOS_SYNC_JITTER=0s"
+      "NACOS_SYNC_INTERVAL=10s"
+    )
+  else
+    base=("${ENV_ARGS[@]}")
+  fi
+  env "${base[@]}" "NACOS_SYNC_ONCE=false" "NACOS_SYNC_HTTP_ADDR=127.0.0.1:$port" "$@" "$BIN" > "$LOG" 2>&1 &
   local pid=$!
   METRICS=""
   local waited=0
@@ -179,13 +194,31 @@ run_round() {
   RC=0
 }
 
+run_round() { local tag="$1"; shift; run_round_with full "$tag" "$@"; }
+run_round_bare() { local tag="$1"; shift; run_round_with bare "$tag" "$@"; }
+
 # run_once <tag> [env...]：ONCE 模式一轮，返回码在 RC
-run_once() {
-  local tag="$1"; shift
+run_once_with() {
+  local mode="$1" tag="$2"; shift 2
   LOG="$WORKDIR/$tag.log"
-  env "${ENV_ARGS[@]}" "NACOS_SYNC_ONCE=true" "$@" "$BIN" > "$LOG" 2>&1
+  local -a base
+  if [ "$mode" == "bare" ]; then
+    base=(
+      "NACOS_SYNC_CONTROL_URL=http://127.0.0.1:$CONTROL_PORT"
+      "$CONTROL_CRED_KEY=$CONTROL_CRED_VALUE"
+      "NACOS_SYNC_NAMESPACE=public"
+      "NACOS_SYNC_JITTER=0s"
+      "NACOS_SYNC_INTERVAL=10s"
+    )
+  else
+    base=("${ENV_ARGS[@]}")
+  fi
+  env "${base[@]}" "NACOS_SYNC_ONCE=true" "$@" "$BIN" > "$LOG" 2>&1
   RC=$?
 }
+
+run_once() { local tag="$1"; shift; run_once_with full "$tag" "$@"; }
+run_once_bare() { local tag="$1"; shift; run_once_with bare "$tag" "$@"; }
 
 APPLY_ARGS=("NACOS_SYNC_APPLY=true" "NACOS_SYNC_ALLOWLIST=oaf-demo/alpha")
 
@@ -383,6 +416,79 @@ expect_eq "batch 请求数" "$(cget "s['batch']")" "0"
 expect_in "skill_total upstream_missing" "$METRICS" 'nacos_skill_sync_skill_total{action="upstream_missing"} 1'
 expect_in "upstream not_found" "$METRICS" 'nacos_skill_sync_upstream_total{result="not_found"} 1'
 expect_eq "游标 state" "$(cget "s['cursorRows'][0]['state']")" "upstream_missing"
+finish
+
+# ---------- S14 页面配置覆盖 env ----------
+begin "S14 页面配置覆盖 env（namespace=team-b）"
+PAGE_PW="$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
+proxy_reset; proxy_preset '{"skills": [skill]}'
+control_reset
+control_preset '{"runtime": {"proxyBaseUrl": "http://127.0.0.1:'"$PROXY_PORT"'", "namespace": "team-b", "username": "page-u", "password": "'"$PAGE_PW"'", "proxyTimeout": "30s"}, "targets": [target(skills=[ref()])]}'
+run_round s14 "${APPLY_ARGS[@]}"
+refresh
+expect_eq "proxy namespace" "$(pget "s['namespaces'][-1]")" "team-b"
+expect_eq "游标 namespace" "$(cget "s['cursorPutBodies'][-1]['rows'][0]['namespace']")" "team-b"
+expect_eq "日志不含页面密码" "$(grep -c -- "$PAGE_PW" "$LOG")" "0"
+finish
+
+# ---------- S15 页面配置 + 无 env 兜底 ----------
+begin "S15 页面配置 + 无 env 兜底：不依赖 env 完成同步"
+proxy_reset; proxy_preset '{"skills": [dict(skill, namespace="team-b")]}'
+control_reset
+control_preset '{"runtime": {"proxyBaseUrl": "http://127.0.0.1:'"$PROXY_PORT"'", "namespace": "team-b", "username": "page-u", "password": "'"$PAGE_PW"'", "proxyTimeout": "30s"}, "targets": [target(skills=[ref()])]}'
+run_round_bare s15 "${APPLY_ARGS[@]}"
+refresh
+expect_eq "proxy Detail" "$(pget "s['detail']")" "1"
+expect_eq "batch 请求数" "$(cget "s['batch']")" "1"
+expect_eq "游标 state" "$(cget "s['cursorRows'][0]['state']")" "applied"
+finish
+
+# ---------- S16 无页面配置 + 无 env → idle ----------
+begin "S16 无页面配置 + 无 env：idle 轮零代理零游标"
+proxy_reset; proxy_preset '{"skills": [skill]}'
+control_reset; control_preset '{"targets": [target(skills=[ref()])]}'
+run_once_bare s16-once
+expect_eq "ONCE 退出码" "$RC" "0"
+run_round_bare s16
+refresh
+expect_eq "proxy 请求数" "$(pget "len(s['requests'])")" "0"
+expect_eq "游标零写入" "$(cget "s['cursorPut']")" "0"
+expect_in "cycle_total idle" "$METRICS" 'nacos_skill_sync_cycle_total{result="idle"} 1'
+expect_eq "日志含 config_missing" "$(grep -c 'action=config_missing' "$LOG")" "1"
+finish
+
+# ---------- S17 页面配置非法 → fail-closed ----------
+begin "S17 页面配置非法（timeout=10s）：fail-closed 不回落 env"
+proxy_reset; proxy_preset '{"skills": [skill]}'
+control_reset
+control_preset '{"runtime": {"proxyBaseUrl": "http://127.0.0.1:'"$PROXY_PORT"'", "namespace": "public", "username": "page-u", "password": "'"$PAGE_PW"'", "proxyTimeout": "10s"}, "targets": [target(skills=[ref()])]}'
+run_once s17 "${APPLY_ARGS[@]}"
+expect_eq "ONCE 退出码" "$RC" "1"
+refresh
+expect_eq "proxy 请求数" "$(pget "len(s['requests'])")" "0"
+expect_eq "游标零写入" "$(cget "s['cursorPut']")" "0"
+expect_eq "日志含 config_invalid" "$(grep -c 'action=config_invalid' "$LOG")" "1"
+finish
+
+# ---------- S18 runtime 404 → 回退 env ----------
+begin "S18 runtime 404：回退 env 正常同步"
+proxy_reset; proxy_preset '{"skills": [skill]}'
+control_reset; control_preset '{"runtimeStatus": 404, "targets": [target(skills=[ref()])]}'
+run_round s18 "${APPLY_ARGS[@]}"
+refresh
+expect_eq "batch 请求数" "$(cget "s['batch']")" "1"
+expect_eq "游标 state" "$(cget "s['cursorRows'][0]['state']")" "applied"
+finish
+
+# ---------- S19 runtime 500 → fail-closed ----------
+begin "S19 runtime 500：本轮中止零代理零游标"
+proxy_reset; proxy_preset '{"skills": [skill]}'
+control_reset; control_preset '{"runtimeStatus": 500, "targets": [target(skills=[ref()])]}'
+run_once s19 "${APPLY_ARGS[@]}"
+expect_eq "ONCE 退出码" "$RC" "1"
+refresh
+expect_eq "proxy 请求数" "$(pget "len(s['requests'])")" "0"
+expect_eq "游标零写入" "$(cget "s['cursorPut']")" "0"
 finish
 
 echo -e "\n\033[1;34m========== 结果 ===========\033[0m"
