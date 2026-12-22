@@ -132,7 +132,7 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 - 游标主键扩为 `(source_id, namespace, skill_name, target_service)`，`source_id` 默认 1；旧 174 行全部归 `source_id=1`。
 - `backend/internal/store/migrate_skill_sync_source.go`：
   - `reshapeSkillSyncCursorKey` 在 `AutoMigrate` 前执行 7 步状态机（已有 `source_id` → 清理残留 legacy 表；仅 legacy 表 → 改回原名；两表并存 → 删 legacy；否则改名 legacy → sqlite 额外 `DROP INDEX IF EXISTS idx_cursor_state` → 按新模型建表 → `INSERT ... SELECT 1, ...` 拷贝 → 删 legacy 表），幂等且可从崩溃残留恢复；
-  - `importLegacySkillSyncSource` 挂在 Backfill 第 10 步：源表为空且配置行 `id=1` 的 url / username / 密文均非空时，导入为 `id=1, sort_order=0` 的同步源。
+  - `importLegacySkillSyncSource` 挂在 Backfill 末尾（既有历史回填之后）：源表为空且配置行 `id=1` 的 url / username / 密文均非空时，导入为 `id=1, sort_order=0` 的同步源。
 
 ### 6.2 管理端点契约（`0b1d4719`，均在 `/api/v1/admin/skill-sync`，`RequireAdmin`）
 
