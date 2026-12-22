@@ -34,6 +34,8 @@
 
 ## 2. 总体架构
 
+### 2.1 组件与链路
+
 ```
 /admin/skill-sync（控制台管理页）
   │ GET/PUT /config、GET /runtime、POST /verify、GET /targets、GET /cursor
@@ -65,6 +67,148 @@ nacos-skill-proxy → Nacos AI skills
 | 管理页 | `frontend/src/app/(admin)/admin/skill-sync/page.tsx`、`src/lib/skill-sync.ts`、`src/lib/api.ts` | 同步源卡片、每源验证、目标服务多选、游标表（含源列） |
 | 控制台展示 | `frontend/src/app/(console)/console/agents/[id]/page.tsx`、`src/lib/agent-skills.ts`、`src/proxy.ts` | 技能 tab 包级区块调运行时 `GET /skills` |
 | 测试 | `e2e/nacos-skill-sync-e2e.sh`、`e2e/mock-skill-proxy.py`、`e2e/mock-skill-sync-control.py` | 双 mock 自举 30 场景（S1–S29 + S11b） |
+
+### 2.2 nacos-skill-proxy 接口详情
+
+平台访问 Nacos AI skills 的唯一通道是 `nacos-skill-proxy`（集群内默认地址 `http://nacos-skill-proxy.agent-platform.svc.cluster.local:18080`，由同步源 `proxyBaseUrl` 或 env `NACOS_SYNC_PROXY_BASE_URL` 配置）。代理只暴露只读 GET 接口，平台使用其中 3 个：列表、详情、下载。同步器 `nacos-skill-sync/proxy_client.go` 是唯一完整调用方（`List` / `Detail` / `Download`），backend 的 `POST /verify` 只调用列表（`skillsync_verify.go`）。代理本身不做调用方鉴权，网络层隔离是唯一防线。
+
+#### 2.2.1 通用约定
+
+| 项 | 约定 |
+|---|---|
+| 方法与路径 | 仅 `GET`；代理对 `POST` 返回 `{"code":"405","message":"不支持的请求方法: POST"}` |
+| 凭据 | `Content-Type: multipart/form-data; boundary=...`，请求体只含 `username`、`password` 两个表单字段；query 不含任何凭据，日志与错误信息也不得出现凭据 |
+| 业务参数 | 全部通过 query string 传递 |
+| 响应信封 | `{"code":"0","message":"...","data":...}`，`code` 为字符串；业务成功/失败通常由 HTTP 200 + `code` 表达 |
+| 非 2xx HTTP | 视为传输异常：同步器按 transient 重试（最多重试 3 次，退避 1s/2s/4s、单次封顶 30s）；verify 不重试，HTTP 状态进 `httpStatus`，响应非 JSON 信封时归 `upstream_error` |
+| 单请求超时 | 同步器 = 源 `proxyTimeout`（必须 >20s，默认 30s）；verify = `min(proxyTimeout, 10s)` 且不低于 2s |
+| 响应体上限 | 同步器 2xx 最多读 64 MiB；非 2xx 丢弃上限 1 MiB；verify 最多读 1 MiB |
+
+#### 2.2.2 列表 `GET /api/nacos/ai/skills/list`
+
+请求 query：
+
+| 参数 | 必填 | 说明 |
+|---|---|---|
+| `namespaceId` | 是 | 同步源的 namespace（配置为空时归一为 `public`） |
+| `pageNo` | 是 | 正整数，从 1 开始；`0` 返回 `code=20002`（parameter validate error） |
+| `pageSize` | 否 | 代理默认 10 且不设上限；同步器固定 100，verify 传 1（只取 `total`） |
+
+响应 `data`（示例值仅示意）：
+
+```json
+{
+  "total": 174,
+  "pageNo": 1,
+  "pageSize": 100,
+  "skills": [
+    {
+      "namespaceId": "public",
+      "name": "brand-guidelines",
+      "description": "brand guidelines skill",
+      "updateTime": 1766000000000,
+      "owner": "admin",
+      "enable": true,
+      "bizTags": [],
+      "from": "local",
+      "scope": "public",
+      "labels": { "latest": "1.2.0" },
+      "editingVersion": null,
+      "reviewingVersion": null,
+      "onlineCnt": 2,
+      "downloadCount": 8
+    }
+  ]
+}
+```
+
+- 列表项字段共 14 个：`namespaceId`、`name`、`description`、`updateTime`、`owner`、`enable`、`bizTags`、`from`、`scope`、`labels`、`editingVersion`、`reviewingVersion`、`onlineCnt`、`downloadCount`；**不含 `versions`**（需要版本清单时调详情）。
+- 不存在的 namespace 返回合法空集：`code="0"`、`data.total=0`、`skills=[]`。
+- 超出末页（如 `pageNo=99`）返回 `code="0"`、`data.total` 仍为真实值、`skills=[]`，因此不能用空 `skills` 推断 `total=0`。
+- `enable` 与 `labels.latest` 是版本闸和快速路径的输入：列表项 `enable=false` 直接判 `disabled`；`enable=true` + `labels.latest` 非空 + 游标 `state=applied` 且 `resolvedVersion==latest` 可直接 `hit`（不调详情）。
+- 分页完整性（`total` 各页一致、`pageNo` 回显、无重名、未收满 `total` 却出现空页、条目数越界等）由同步器 `discover.go` 在消费侧做 fail-closed 校验，见 §5.4；代理本身不做一致性保证。
+- 实测 public namespace 全量 174 个技能：`enable=true` 100%、`labels` 仅 `latest` 键且全部有值、无重名；`pageSize=100` 时单页约 30–60 KB。
+
+#### 2.2.3 详情 `GET /api/nacos/ai/skills`
+
+请求 query：`namespaceId`（必填）、`skillName`（必填）；**不传 `version`**。
+
+响应 `data`（`SkillDetail`，示例值仅示意）：
+
+```json
+{
+  "namespaceId": "public",
+  "name": "brand-guidelines",
+  "description": "brand guidelines skill",
+  "updateTime": 1766000000000,
+  "owner": "admin",
+  "enable": true,
+  "bizTags": [],
+  "from": "local",
+  "scope": "public",
+  "labels": { "latest": "1.2.0" },
+  "editingVersion": null,
+  "reviewingVersion": null,
+  "onlineCnt": 2,
+  "downloadCount": 8,
+  "versions": [
+    {
+      "version": "1.1.0",
+      "status": "online",
+      "author": "admin",
+      "commitMsg": "fix",
+      "createTime": 1765900000000,
+      "updateTime": 1765900000000,
+      "downloadCount": 3
+    },
+    {
+      "version": "1.2.0",
+      "status": "online",
+      "author": "admin",
+      "commitMsg": "feat",
+      "createTime": 1766000000000,
+      "updateTime": 1766000000000,
+      "downloadCount": 5
+    }
+  ]
+}
+```
+
+- `versions[]` 元素字段：`version`、`status`、`author`、`commitMsg`、`createTime`、`updateTime`、`downloadCount`。
+- 版本解析输入：`enable`、`labels.latest` 与 `versions[].status`（仅 `online` 可用；`labels.latest` 必须命中 `versions[].version`；无 `latest` 时回退最高 online 版本），见 §5.4。
+- 技能不存在返回 `code="20004"`；列表中存在但详情返回 `20004` 视为上游竞态（单技能失败、不淘汰、不写游标，下轮重试）。
+- 同一源同一轮内详情结果按 `namespace|name` 缓存，供多个 target 复用（详情 HTTP 次数与 target 数解耦）。
+
+#### 2.2.4 下载 `GET /api/nacos/ai/skills/version/download`
+
+请求 query：`namespaceId`、`skillName`、`version`（必填，通常取版本解析结果）。
+
+成功响应（HTTP 200，`Content-Type` 以 `application/zip` 开头）：body 为技能 zip 字节；响应头：
+
+| 响应头 | 说明 |
+|---|---|
+| `X-Nacos-Skill-Md5` | 32 位十六进制 MD5；缺失或格式非法时同步器对响应字节自行计算并记 `md5Source=local`，命中响应头时记 `md5Source=header` |
+| `X-Nacos-Skill-Resolved-Version` | 实际解析到的版本；缺失时回退为请求的 `version` |
+
+- 非 zip 响应（`Content-Type` 不以 `application/zip` 开头）按 JSON 信封解析：`20004` → 上游不存在（走淘汰判定）、`401/403` → 鉴权失败、`400/404/405` → 配置/请求错误、其他 `code` → transient；信封 `code="0"` 却非 zip → transient `not_zip`。
+- 下载成功后进入 `zipcheck` 闸：`SKILL.md` 存在、名称口径校验、拒绝路径穿越与符号链接、包大小 ≤ `NACOS_SYNC_MAX_ZIP_BYTES`（默认 20 MiB）。
+- 通过校验的 zip 经目标服务 `POST /skills/batch` 写入（multipart 字段 `files`，文件名 `<skill>.zip`；单批 ≤20 个且 ≤ `NACOS_SYNC_MAX_BATCH_BYTES` 默认 32 MiB）；淘汰走 `DELETE /skills/{name}`。
+
+#### 2.2.5 错误码与平台处理
+
+| 代理观测 | 同步器错误 | 同步器处理 | verify 的 `status` |
+|---|---|---|---|
+| `code="0"` + 合法 data/zip | 成功 | 正常推进 | `ok` |
+| `code="20004"` | `ErrUpstreamNotFound` | 详情：单技能 `push_failed`、不写游标、不淘汰；下载：游标记 `upstream_missing`，仅当 `EVICT && APPLY && allowlisted` 且有 `appliedName` 才 `DELETE /skills/{name}` | `not_found` |
+| `code="401"` / `"403"` | `ErrProxyAuth` | 不重试；该源本轮 abort（零推送、零删除、零游标写），`upstream_total{result="auth"}` | `auth_failed` |
+| `code="400"` / `"404"` / `"405"` | `ErrProxyConfig` | 不重试；该源本轮 abort，`upstream_total{result="config"}`；404/405 绝不触发淘汰 | `config_error` |
+| 其他 `code`（如 `"500"`、`"502"`、`"20002"`）、`code` 非字符串、JSON 解析失败、响应体读取失败 | `TransientError` | 重试 3 次（退避 1s/2s/4s）后该源本轮 abort，重试期间记 `upstream_total{result="retry"}`，耗尽记 `error` | `upstream_error` |
+| 非 2xx HTTP、连接拒绝、DNS 失败、超时 | `TransientError{Code:"net"}` / 超时 | 同上；verify 区分 `timeout` 与 `network_error` | `timeout` / `network_error` |
+| 下载 HTTP 200 但 `Content-Type` 非 zip 且信封 `code="0"` | `TransientError{Code:"not_zip"}` | 同 transient | —（verify 仅调用列表） |
+
+- 同步器列表、详情、下载共用同一套信封分类与重试策略；列表失败或列表不完整只中止「该源」本轮（其余源继续，整轮记 `partial`），见 §5.3 与 §5.4。
+- verify 只调用列表接口（`pageNo=1&pageSize=1`），不重试、不缓存；上游 HTTP 401/403 但响应体不是可解析 JSON 信封时按 `upstream_error` 处理（已知 Low 项，见 §10 R14）。
+- `e2e/mock-skill-proxy.py` 额外提供 `/__stats`、`/__preset`、`/__reset` 供测试控制，不属于真实代理契约；本地 e2e 还断言请求方法为 GET、`Content-Type` 为 multipart、请求体含 `username`/`password` 且 query 不含凭据。
 
 ## 3. 数据模型与迁移
 
