@@ -148,4 +148,5 @@ CI（GitHub Actions）按改动目录过滤触发五个工作流（backend / fro
 - MCP server 不可达默认不阻断业务启动；必需依赖在包内声明 `startup.required: true`
 - 技能（Skill）与工具（MCP 连接器）为工作空间级资产：创建/编辑 Agent 时勾选注入生成包（版本快照语义，资产后续发版不影响已发布 Agent）
 - 发布新服务时平台自动派生 per-service checkpoint 库与 Redis 前缀（服务间数据隔离，issue #142）；存量服务 env 已固化，收敛需显式改 env 后 republish
+- `nacos-skill-sync` 全量发现：同步源配置保存后会自动同步该 namespace 全部技能并跟随 `latest` 追新，写入仍受部署 env `NACOS_SYNC_APPLY` / `NACOS_SYNC_ALLOWLIST`（支持 `服务/*`）/ `NACOS_SYNC_EVICT` 控制；首次全量已预置 `roundTimeout=600s` 与 `interval=300s`，推平后把 `NACOS_SYNC_INTERVAL` 调回 `60s`，先 dry-run 再白名单开写、`EVICT` 最后开（详见 `nacos-skill-sync/README.md`）
 - 敏感配置在 `.env.secrets`（gitignored）；MySQL 凭据见 `manifests/platform.yaml`

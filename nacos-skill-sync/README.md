@@ -140,7 +140,7 @@ bash e2e/nacos-skill-sync-e2e.sh
 ## 运维：上线与灰度
 
 1. 建 Secret（上节），起 Deployment 时 `NACOS_SYNC_APPLY=false`（默认）——纯 dry-run，只报告。
-2. **首次全量**：先把轮次预算放大 `NACOS_SYNC_ROUND_TIMEOUT=600s`、`NACOS_SYNC_INTERVAL=300s`（全量 174 个技能是 174 次 Detail + 174 次 Download + 9 个 batch；默认 120s 可能被 `round_ctx` 掐断导致每轮都超时）。dry-run 观察一轮：
+2. **首次全量**：`manifests/nacos-skill-sync-deployment.yaml` 与 chart 已预置 `NACOS_SYNC_ROUND_TIMEOUT=600s`、`NACOS_SYNC_INTERVAL=300s`（全量 174 个技能是 174 次 Detail + 174 次 Download + 9 个 batch；默认 120s 可能被 `round_ctx` 掐断导致每轮都超时）。dry-run 观察一轮：
    - 日志 `action=skills_discovered namespace=public count=174 pages=2`；
    - `/metrics`：`nacos_skill_sync_discovered 174`、`skill_total{action="would_push"} 174`、`cycle_total{result="ok"} 1`、`cycle_duration_seconds < roundTimeout`；
    - 目标服务零写入（`nacos_skill_sync_batch_total` 无新增）。
