@@ -24,7 +24,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: nacos-skill-sync
-          image: gaoyue1989/nacos-skill-sync:0.1.0
+          image: gaoyue1989/nacos-skill-sync:0.1.1
           imagePullPolicy: IfNotPresent
           ports:
             - name: metrics
