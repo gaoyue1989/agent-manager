@@ -1,0 +1,203 @@
+# Nacos 作为技能源（nacos-skill-sync）全部变更记录（2026-12-21 ~ 2026-12-22）
+
+- 文档状态：前四期已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期（多同步源 + 每源验证）三端实现与 4 个提交已完成，位于分支 `nacos-skill-sync-multi-source`，**尚未合并与部署**
+- 关联模块：`backend`、`nacos-skill-sync`、`frontend`、`charts/nacos-skill-sync`、`manifests`、`e2e`
+- 运维与排障手册：[../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)（环境变量、指标、告警、回滚与故障处置以该文档为事实源）
+
+## 1. 背景与范围
+
+Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy` 的只读接口（`skills/list` 列表、`skills` 详情、`version/download` 下载）发现并拉取 Nacos AI skills，再经目标服务既有的 `POST /skills/batch` 写入口注入 S3 技能托管链路。同步状态由控制面表 `nacos_skill_cursor` 持有，同步动作由独立单副本 Deployment `nacos-skill-sync` 执行，写开关（`APPLY` / `ALLOWLIST` / `EVICT`）只由部署环境变量控制。
+
+本记录按时间顺序汇总围绕「Nacos 作为技能源」的全部改动，覆盖数据模型、后端管理端点、同步器、前端页面、控制台展示、部署物与测试。
+
+### 1.1 变更阶段总览
+
+| 阶段 | 日期 | 分支 / 合并提交 | 提交 | 核心内容 | 部署状态 |
+|---|---|---|---|---|---|
+| 一、初始落地 | 2026-12-21 | `nacos-skill-sync` / 合并 `819ebc27` | `88c8d1be` `dc42883c` `49efdde6` `5e04ad09` `9380bd83` | 同步器组件、proxy/control 客户端、绑定表与游标、4 个管理端点、e2e 13 场景与双 mock | 已部署 |
+| 二、页面化配置 | 2026-12-22 | `nacos-skill-sync-page-config` / 合并 `b422716c` | `6abaad17` `d5341b8b` `62763cab` `21856fe1` `8e748afc`，chore `6a90fd03` | 配置表 + 口令 AES-256-GCM 加密、`/config` `/runtime`、同步器每轮拉取运行时配置并热重建客户端、`/admin/skill-sync` 页面、e2e 19 场景 | 已部署 |
+| 三、全量自动发现 | 2026-12-22 | `nacos-skill-sync-auto-discover` / 合并 `cc011061` | `05a13ddf` `056aabe5` `8031f1e3` `c589f221` `be1f01d7` `e1b54564` `21e8c546`，chore `3aefdeee` | 去绑定表、`target_services`、发现全量 namespace 技能并跟随 `latest` 追新、allowlist 服务通配、指标扩至 11 项、e2e 30 场景 | 已部署 |
+| 四、控制台技能展示 | 2026-12-22 | `agent-skills-tab` / 合并 `b7f2d496` | `e492013b`，chore `ec5874cc` | 控制台技能 tab 包级区块改调运行时 `GET /skills`，同步技能可见；`frontend:v10` | 已部署 |
+| 五、多同步源 + 每源验证 | 2026-12-22 | `nacos-skill-sync-multi-source`（未合并） | `ac9c8443` `0b1d4719` `c1e700e9` `f1825f1b` | 新表 `nacos_skill_sync_source`、游标主键加 `source_id`、`/runtime` schemaVersion 3、同名冲突策略、`POST /verify`、页面源卡片列表与验证按钮 | 未合并 / 未部署（目标镜像 backend v7 / syncer 0.1.2 / frontend v11） |
+
+## 2. 阶段一：初始落地（2026-12-21）
+
+### 2.1 数据模型与后端管理端点
+
+- 新增两张表（`backend/internal/store/model.go`、`db.go` AutoMigrate）：
+  - `nacos_skill_cursor`：同步游标（原始主键 `(namespace, skill_name, target_service)`），记录 `md5/resolved_version/applied_version/applied_md5/applied_name/state/last_error/updated_at`。
+  - `service_skill_bindings`：技能与服务绑定（`service_k8s_name/skill_namespace/skill_name/version_pin/label_pin/mode/enabled/note`），用于初始的「按绑定条目同步」模式。
+- `backend/internal/handler/skillsync.go` 注册 `/api/v1/admin/skill-sync`（`RequireAdmin`）：
+  - `GET /targets`：目标服务列表；
+  - `GET /cursor`、`PUT /cursor`：游标查询与批量写入；
+  - `GET /bindings`、`PUT /bindings`：绑定表查询与整体替换。
+- 服务层 `backend/internal/service/skillsync.go`：目标服务组装（仅 s3 + running + 有 baseUrl 的服务可同步）、游标输入校验、批量 upsert。
+
+### 2.2 同步器组件 `nacos-skill-sync/`
+
+- 独立 Go 模块，仅用标准库、零第三方依赖；独立镜像与单副本 Deployment（`manifests/nacos-skill-sync-deployment.yaml`、`charts/nacos-skill-sync`）；`Makefile` 新增构建目标。
+- 核心组成：
+  - `proxy_client.go`：代理只读接口客户端，凭据只放 `multipart/form-data` 请求体，不进日志与 query；
+  - `gate.go`：版本闸（按 pin 解析目标版本，未上线/被禁用拦截）；
+  - `zipcheck.go`：技能包 zip 校验与大小上限闸；
+  - `control.go`：控制面客户端（拉配置、目标、读写游标）；
+  - `plan.go`、`loop.go`、`push.go`、`cursor.go`、`main.go`：单轮同步流程、判定、批量推送与游标收敛；
+  - `metrics.go`：`/metrics` 与 `/healthz`（`:9090`）。
+- `9380bd83` 修复 chart 数值型环境变量按 64 位整数渲染，并补轮次超时中止语义（`round_ctx` 超时按失败处理）。
+
+### 2.3 e2e 与文档
+
+- `e2e/mock-skill-proxy.py`（代理 mock）、`e2e/mock-skill-sync-control.py`（控制面 mock）、`e2e/nacos-skill-sync-e2e.sh`（13 场景 S1–S13，进程内自举，不依赖集群）；`nacos-skill-sync/README.md` 初版运维说明。
+
+## 3. 阶段二：页面化配置（2026-12-22）
+
+### 3.1 配置表与密钥加密
+
+- 新表 `nacos_skill_sync_config`（单行 `id=1`）：`proxy_base_url`、`namespace`、`username`、`password_cipher`、`proxy_timeout`、`version`、`updated_by`、`updated_at`。
+- `backend/internal/service/skillsync_crypto.go`：口令使用 AES-256-GCM 加密存储，密钥材料为密钥字符串的 SHA-256，密文格式 `v1:base64(nonce||ciphertext)`；密钥回退链 `SKILL_SYNC_SECRET_KEY` → `AUTH_TOKEN` → `JWT_SECRET`（只在 `cmd/server/main.go` 展开）；`ErrSkillSyncKeyUnavailable` / `ErrSkillSyncConfigUnreadable` 两类错误显式区分。
+- 只读视图 `GET /config` 永不返回口令，仅返回 `passwordConfigured`；明文只出现在 `GET /runtime`（唯一供同步器消费的端点）。
+
+### 3.2 管理端点扩展
+
+- 新增 `GET /config`、`PUT /config`（`version` 乐观锁，冲突返回 409）、`GET /runtime`。
+- `/runtime` 返回 `schemaVersion`、`generatedAt`、`configVersion`、`config`（连接四元组 + 超时明文）与 `targets`（仅 `syncEnabled=true` 的目标）。
+- `GET /bindings` 与既有 `/targets`、`/cursor` 保持原契约。
+
+### 3.3 同步器运行时配置
+
+- 每轮开头拉取 `GET /runtime`（新增 `runtime_config.go`）：
+  - 优先级：页面配置 > env 兜底 > idle；不做逐字段混用；
+  - 按源指纹（baseUrl / username / password / namespace / timeout 的哈希）变化才重建代理客户端，日志 `action=config_applied`；
+  - runtime 拉取失败（网络 / 5xx / 解码）本轮中止并退避，不沿用上一轮配置；
+  - runtime 404/405 视为控制面不提供页面配置，回退 env 兜底（并回落 `GET /targets`），保证升级窗口可用；
+  - 页面配置字段非法 → fail-closed，不回落 env；无配置且无 env → idle 轮（零代理调用、零游标写入、进程不退出）；
+  - 写开关与调度参数仍只由 env 决定，页面不可写。
+- 指标新增 `nacos_skill_sync_config_version`（共 10 项）。
+
+### 3.4 前端页面
+
+- 新增 `/admin/skill-sync` 页面（`frontend/src/app/(admin)/admin/skill-sync/page.tsx`）与运维侧导航入口：同步源配置表单、绑定管理表、生效目标与游标只读区块。
+- `frontend/src/lib/api.ts` 扩展配置/运行时/目标/游标/绑定接口类型；`frontend/src/lib/skill-sync.ts` 承载可单测的纯函数（`skill-sync.test.mjs`）。
+
+### 3.5 e2e 与 QA 修复
+
+- e2e 扩至 19 场景（S1–S19），新增页面配置覆盖 env、页面配置无 env 兜底、无配置 idle、配置非法 fail-closed、runtime 404 回退 env、runtime 500 fail-closed（S14–S19）。
+- `8e748afc` 修复 QA 缺陷 D1–D4（chart secret 模板、runtime 配置分支与测试补充）。
+
+## 4. 阶段三：全量自动发现（2026-12-22）
+
+### 4.1 去绑定表，目标服务下沉到配置
+
+- `GET/PUT /bindings` 端点与绑定表写入路径移除；`service_skill_bindings` 表与模型保留用于一次性迁移回填。
+- `nacos_skill_sync_config` 新增 `target_services` 列；`PUT /config` 接收 `targetServices`（1..20 个、去重、必须存在，服务名校验）。同一份目标列表对所有源生效。
+- `backend/internal/store/migrate.go` 的 Backfill 增加 `backfillSkillSyncTargetServices`：先检查配置表是否存在（`e1b54564` 修），再把旧 `service_skill_bindings` 中各服务名去重排序、最多截取 20 个回填进配置行 `id=1`。
+
+### 4.2 同步器全量发现与追新
+
+- 新增 `discover.go`：每轮在任何写动作前分页调用 `GET /api/nacos/ai/skills/list` 枚举该 namespace 全部技能（`pageSize=100`、最多 200 页、最多 20000 个）；完整性校验（`total` 一致、`pageNo` 回显、空页提前、重名、越界等任一违例 → `ErrListIncomplete` → 中止该源/本轮，绝不淘汰）；结果按名称排序后交给目标同步。
+- `gate.go` 的 `ResolveLatest`：`enable=false` 直接 `blocked(disabled)` 且不调 Detail；有 `labels.latest` 时必须命中且该版本 `online`；缺失时取最高 online 版本（`x.y.z` 数值比较）；无 online 版本 `no_online_version`。
+- 快速路径（D8）：列表项 `enable=true` + `labels.latest` 非空 + 游标 `state=applied` 且 `resolvedVersion==latest` → 直接 `hit`，不调 Detail（稳态轮 Detail=0）。
+- `plan.go`：allowlist 支持 `service/*` 与整体 `*`；删除 `pin` / `pinKind` 语义。
+- 淘汰规则：仅当技能从**完整**列表中消失、游标属于该源该 namespace、有 `appliedName` 且非 `evicted` 时，才按 `EVICT&&APPLY&&allowlisted` 执行 `DELETE /skills/{name}`；同一目标单轮消失候选 > 50 触发 burst 保险丝整源拒绝删除。
+- 列表失败分类与边界（`21e8c546`）：
+  - 401/403 立即失败（`upstream_total{result="auth"}`）；400/404/405 立即失败（`config`）；5xx/网络重试 3 次后放弃；
+  - 列表调用失败或列表不完整 → 中止本轮（零推送、零删除、零游标写），`upstream_total` 分别记 `auth` / `config` / `error`；
+  - 每轮开始 `discovered` 指标清零，失败/空轮为 0。
+- 指标由 10 项扩至 11 项（新增 `nacos_skill_sync_discovered`，去掉 `pin` 相关语义）。
+
+### 4.3 前端与部署
+
+- `/admin/skill-sync` 页面改为「同步源配置 + 目标服务多选」，移除绑定表区块；`be1f01d7` 去掉提示文案里的反引号。
+- `c589f221` 预置首次全量参数：chart 与 `manifests/nacos-skill-sync-deployment.yaml` 默认 `NACOS_SYNC_ROUND_TIMEOUT=600s`、`NACOS_SYNC_INTERVAL=300s`；`README.md` 补充全量发现注意事项。
+- e2e：`mock-skill-proxy.py` 对齐真实 `skills/list` 契约，场景扩至 30 个（S1–S19 + S11b + S20–S29，其中 S20 分页、S21 列表 500 重试耗尽、S22 列表 401 立即中止、S23 列表截断 fail-closed、S24 latest 追新、S25 latest 缺失回退最高 online、S26 无 online、S27 多 target 复用列表与 Detail 缓存、S28 allowlist 服务通配、S29 namespace 隔离）。
+
+## 5. 阶段四：控制台技能展示（2026-12-22）
+
+- 问题：`verify-agent` 同步成功但控制台「技能」tab 看不到更新，原因是包级区块读取 `services.skills_json` 旧数据。
+- 修复（分支 `agent-skills-tab`，`e492013b`，合并 `b7f2d496`）：
+  - 新增 `frontend/src/lib/agent-skills.ts`：`normalizeRuntimeSkills(raw)` 归一运行时返回（非数组 → `[]`、跳过非对象与空 name、字段缺省空串、`enabled` 非布尔归一为 true、保序），配 8 个单测；
+  - `frontend/src/app/(console)/console/agents/[id]/page.tsx` 的 `SkillsTab` 改为拉取 `/agent/{shortName}/skills`（带 `cancelled` 标记防切换串号），展示技能 / 来源（原始 `source`）/ 状态（启用 / 停用徽标），补错误行、空态与口径说明；
+  - `frontend/src/proxy.ts` 把 `/agent/{short}/*` 反代到对应服务 `http://oaf-{short}-svc.agent-platform.svc.cluster.local:8100` 并注入 `X-User-Id`；
+  - L4 用户技能区块不变，`ServiceDetail.skillsJson` 类型保留；backend 零改动。
+- `/skills` 由 agent-framework 提供（`ToolController` → `SkillCatalogService.list()`），实时扫描 `/config/skills` ∪ frontmatter 声明，过滤禁用项，`source=local-dynamic`，返回 `name/description/displayName/version/source/required/dynamic/declaredButMissing/enabled`。
+- 沙箱口径：`/skills` 是宿主 L2 目录视图，不含 L4；沙箱模式下的技能变更在下次沙箱启动/换代才生效；`SANDBOX_PROJECTION_ENABLED=false` 或 `SANDBOX_SKILLS_SHARED_STORE=off` 时可能出现假阳性；回写 L4 时同步技能属包基线，被 `SANDBOX_SYNC_SKIP_PACKAGE_BASELINE` 跳过。
+- 部署验证：`platform-frontend:v10` 滚动升级；实测 `/agent/verify-agent/skills` 返回 170 条（含 `local-dynamic` / `teach-impeccable`），页面 chunk 命中新逻辑，`/login` 200；manifest chore `ec5874cc`。
+
+## 6. 阶段五：多同步源 + 每源验证（分支 `nacos-skill-sync-multi-source`）
+
+### 6.1 数据模型与迁移（`ac9c8443`）
+
+- 新表 `nacos_skill_sync_source`：`id`、`sort_order`（即优先级，索引 `idx_source_sort`）、`proxy_base_url`、`namespace`、`username`、`password_cipher`、`proxy_timeout`、`created_at`、`updated_at`；页面支持 1–10 个源。
+- 父表 `nacos_skill_sync_config`（`id=1`）保留 `version/updated_by/updated_at/target_services`，并镜像源[0]的旧 5 列以兼容旧同步器。
+- 游标主键扩为 `(source_id, namespace, skill_name, target_service)`，`source_id` 默认 1；旧 174 行全部归 `source_id=1`。
+- `backend/internal/store/migrate_skill_sync_source.go`：
+  - `reshapeSkillSyncCursorKey` 在 `AutoMigrate` 前执行 7 步状态机（已有 `source_id` → 清理残留 legacy 表；仅 legacy 表 → 改回原名；两表并存 → 删 legacy；否则改名 legacy → sqlite 额外 `DROP INDEX IF EXISTS idx_cursor_state` → 按新模型建表 → `INSERT ... SELECT 1, ...` 拷贝 → 删 legacy 表），幂等且可从崩溃残留恢复；
+  - `importLegacySkillSyncSource` 挂在 Backfill 第 10 步：源表为空且配置行 `id=1` 的 url / username / 密文均非空时，导入为 `id=1, sort_order=0` 的同步源。
+
+### 6.2 管理端点契约（`0b1d4719`，均在 `/api/v1/admin/skill-sync`，`RequireAdmin`）
+
+| 端点 | 变更 |
+|---|---|
+| `GET /config` | 返回 `configured`、`sources[]`（`id/proxyBaseUrl/namespace/username/passwordConfigured/proxyTimeout/sortOrder`）、兼容镜像字段（`proxyBaseUrl/namespace/username/passwordConfigured/proxyTimeout`）、`targetServices`、`version`、`updatedBy`、`updatedAt`；永不返回口令 |
+| `PUT /config` | 支持 `sources[]` 整表替换：数组顺序 = 优先级（落 `sort_order`）、无 `id` 视为新增、缺失的旧源即删除、新源必填口令、旧源空口令沿用已存密文、`(proxyBaseUrl, namespace)` 去重；请求无 `sources` 且现有源 ≥2 → 400；请求无 `sources` 且现有源 ≤1 走旧单源兼容输入；`version` 冲突 409 |
+| `GET /runtime` | 升 `schemaVersion: 3`：新增 `sources[]` 明文（`id/proxyBaseUrl/namespace/username/password/proxyTimeout`），`config` 保持为源[0]镜像以兼容旧客户端与旧后端；任一源密文不可读 → fail-closed（500） |
+| `GET /targets` | 保持 `schemaVersion: 2`，仅返回 `syncEnabled=true` 的目标；`includeDisabled=1` 仍可见全部用于页面展示 |
+| `GET /cursor` | `schemaVersion: 2`，行带 `source` 字段，支持 `?source=<非负整数>` 过滤（非法值 400） |
+| `PUT /cursor` | 行带 `source`（缺省或 0 兜底第一源）、四列归并 upsert、行上限 200 → 500、`state` 白名单新增 `blocked_conflict` |
+| `POST /verify` | 新增：真实校验单个同步源配置（见 §6.4） |
+
+### 6.3 同步器多源循环与同名冲突（`c1e700e9`）
+
+- 源解析优先级：页面 `sources[]` > 旧后端 `config` 单源（`id=1`） > env 兜底单源（`id=1`） > idle；不做逐字段混用。
+- 非法源处理：单个源字段校验失败 → 跳过该源（`action=source_invalid`、`source_invalid_total{reason="config_invalid"}`、`cycle_total{result="partial"}`），其余源继续；全部源非法 → 整轮 fail-closed（不调代理、不写游标、不回落 env），`cycle_total{result="error"}`。
+- 每源单独失败域：源轮内 `ErrProxyAuth` / `ErrProxyConfig` / 列表失败 / 列表不完整 / 轮超时只 abort 该源，该源本轮游标变更整体丢弃；每源结束独立 `PUT /cursor`（分片 500 行）；轮预算 `NACOS_SYNC_ROUND_TIMEOUT` 仍是整轮上限，每个后续源开始前剩余 < 10s 则该源跳过（`budget_exhausted`），已完成源游标已落盘。
+- 客户端缓存按源指纹维护，runtime 消失的源同步清理缓存。
+- 同名冲突（跨源、同 target）：
+  - 按源顺序裁决，先声明者胜；抢占集是「该源本轮在自身 namespace 列表中发现的技能名」，与版本闸结论无关（先源同名技能即使 `disabled`/未上线，名字仍归先源）；
+  - 后源游标写 `state=blocked_conflict`、`lastError=name_conflict: owned by source <N>`，不下载、不推送、不淘汰，日志 `action=blocked gateReason=name_conflict source=<id>`；
+  - 稳态零写放大（状态与 `lastError` 未变不重写游标）；先源移除该技能后下一轮自愈；源重排后新胜出源接管；删除源不回收已下发技能，其游标行惰性残留；
+  - 淘汰仅在当前源名下匹配游标（`key.source == 当前源` 且 namespace 一致），burst 保险丝按「源 + 目标」单轮计数。
+- 指标扩至 15 项：新增 `nacos_skill_sync_sources`、`nacos_skill_sync_source_rounds_total{result}`（`ok/list_failed/round_aborted/budget_exhausted/cursor_upsert_failed/config_invalid`）、`nacos_skill_sync_source_invalid_total{reason}`、`nacos_skill_sync_conflict_total`；`cycle_total` 新增 `partial`（计入 `last_success`）；`upstream_total` 新增 `name_conflict`。
+- 日志每行新增 `source=<id>`（单源 env/旧后端场景可缺省），`round_summary` 追加 `sources` / `sourcesInvalid` / `conflict`，所有源口令统一脱敏 `***`。
+
+### 6.4 每源验证接口（`0b1d4719` 后端、`f1825f1b` 前端）
+
+- `POST /api/v1/admin/skill-sync/verify`（`RequireAdmin`），输入 `sourceId?/proxyBaseUrl/namespace/username/password/proxyTimeout`：
+  - 使用表单当前值发一次真实 `GET {baseUrl}/api/nacos/ai/skills/list?namespaceId=<ns>&pageNo=1&pageSize=1`，凭据仍只放在 multipart body；
+  - 超时 `min(proxyTimeout, 10s)`（实现另有 2s 下限），无重试，不缓存；
+  - 密码为空时仅允许 `sourceId` 对应已存源且 `baseUrl + username` 与存储逐字符相等，此时复用已存密文；
+  - 结果字段 `ok/status/message/skillCount/durationMs/httpStatus/upstreamCode/checkedAt`，`status` 枚举 `ok/auth_failed/config_error/not_found/timeout/network_error/upstream_error`；`message` 脱敏并截断至 160 字符；
+  - 仅参数非法返回 400；其余校验失败也以 HTTP 200 + `ok=false` + 枚举状态返回；该接口只是配置体检，不经同步器、不改变同步状态。
+- 前端（`frontend/src/app/(admin)/admin/skill-sync/page.tsx`、`src/lib/skill-sync.ts`、`src/lib/api.ts`）：
+  - 页面由单表单改为源卡片列表：每卡独立编辑 baseUrl / namespace / username / password / proxyTimeout，提供 `+ 添加同步源`（上限 10）与每源「验证」按钮，卡内显示验证结果条；
+  - 新增纯函数：`SKILL_SYNC_SOURCE_LIMIT`、`blankSource`、`sourceKey`、`sourcesFromView`、`savedSourcesFromView`、`savedSourceFor`、`validateSource`、`sourcesUniqueError`、`buildVerifyPayload`、`canVerifySource`、`verifyPrecheckError`、`verifyStatusLabel`、`verifyBadge`、`verifyResultText`、`verifyStateText`、`verifyStateTone` 等；`skill-sync.test.mjs` 扩至 35 例；
+  - 新 testid：`sync-source-card`、`sync-source-verify`、`sync-source-add`、`sync-source-verify-result`、`sync-cursor-source`（旧 `sync-proxy-base-url` 等已替换）；游标查询增加按源过滤。
+
+### 6.5 兼容、发布顺序与回滚
+
+- 推荐发布顺序：backend v7 → syncer 0.1.2 → frontend v11。
+- 旧同步器 0.1.1 跑在 v7 上只读 `/runtime.config`（源[0]镜像）→ 只同步最高优先级源；新同步器 0.1.2 可先于 v7 部署（`/runtime` 无 `sources` 时按单源 `id=1`，游标多带 `source:1` 被 v6 忽略，单源模式不会产出 `blocked_conflict`）。
+- 回滚：同步器回 0.1.1 → `source_id>1` 与 `blocked_conflict` 游标行变惰性残留；后端回 v6 → 旧写路径仍用旧三元组主键，`source_id` 默认 1，不会产生重复行，回滚窗口内不要编辑同步源配置。
+
+### 6.6 验证与后续项
+
+- 已通过本机终端脚本（`.tmp/run-multisource-verify.sh`）完成三端定向验证：backend `gofmt`/`go build`、store / service / handler 定向与全包单测；同步器 `gofmt`/`go build`/`go vet`/`go test ./...`（含新增 `multi_source_test.go`）；前端 `node --test src/lib/skill-sync.test.mjs`、`npm test`、`tsc --noEmit` 与隔离构建/兼容检查；e2e 控制面 mock 已对齐多源契约。
+- 尚未完成：
+  - 独立 QA 验收与多源 e2e 场景（设计为 S30–S39）因代理额度受限中断，e2e 脚本只补了 mock 夹具（`source()` 与游标 `source` 字段），场景本身未写入；当前脚本仍为 30 场景；
+  - 本分支 4 个提交尚未合并 master，也未构建/导入/部署 backend v7、syncer 0.1.2、frontend v11（截至本文编制时集群仍为 backend v6 / syncer 0.1.1 / frontend v10）；合并部署后需校验 MySQL 游标 `source_id` 列与 174 行归 1、源表导入、首轮同步日志 `sources=1`、页面验证按钮与「+ 添加同步源」；
+  - 已知 Low 项（未修）：verify 上游返回 HTTP 401/403 但响应体非 JSON 信封时归为 `upstream_error` 而非 `auth_failed`；verify 成功文案中 `namespace` 带反引号；多源 e2e 场景缺失。
+- 已按默认值实现、待用户最终确认的取舍：源上限 10；不提供 0 源停用（0 源不可保存，需通过删除源/配置最小源数约束）；同名冲突先声明者胜；删除源不回收已下发技能；页面不提供上下移动按钮（顺序由数组保存顺序决定）；`partial` 计入 `last_success`。
+
+## 7. 文件变更清单（按模块）
+
+| 模块 | 文件 | 说明 |
+|---|---|---|
+| backend store | `internal/store/model.go`、`db.go`、`migrate.go`、`migrate_skill_sync_source.go`、`migrate_skill_sync_source_test.go`、`migrate_skillsync_test.go` | 技能同步 3 张表 + 旧绑定表；游标重塑状态机、目标服务回填、旧配置导入源[0] |
+| backend service | `internal/service/skillsync.go`、`skillsync_config.go`、`skillsync_crypto.go`、`skillsync_verify.go` 及对应 `_test.go`、`testkit_test.go`、`publish.go` | 目标/游标服务、配置读写与加解密、运行时视图、verify 校验 |
+| backend handler | `internal/handler/skillsync.go` 及 `_test.go`、`router.go`、`router_test.go`、`authhelpers_test.go`、`respond.go` | `/api/v1/admin/skill-sync` 端点与鉴权挂载 |
+| backend cmd/config | `cmd/server/main.go`、`config/config.go` | 密钥回退链展开与配置项 |
+| 同步器 | `nacos-skill-sync/*.go`（`main/loop/control/cursor/proxy_client/gate/plan/push/zipcheck/discover/runtime_config/metrics` 及测试，新增 `multi_source_test.go`）、`README.md`、`Dockerfile` | 全量发现、运行时配置热重建、多源循环、同名冲突、15 项指标 |
+| 前端 | `src/app/(admin)/admin/skill-sync/page.tsx`、`src/app/(console)/console/agents/[id]/page.tsx`、`src/app/(admin)/layout.tsx`、`src/lib/api.ts`、`src/lib/skill-sync.ts`、`src/lib/skill-sync.test.mjs`、`src/lib/agent-skills.ts`、`src/lib/agent-skills.test.mjs`、`src/proxy.ts` | 管理页多源卡片 + 验证按钮；控制台技能 tab 改调运行时 `/skills` |
+| 部署物 | `manifests/nacos-skill-sync-deployment.yaml`、`charts/nacos-skill-sync/**`、`Makefile`、`manifests/platform.yaml`、`manifests/frontend.yaml` | Deployment/chart/构建目标/镜像标签 |
+| e2e | `e2e/mock-skill-proxy.py`、`e2e/mock-skill-sync-control.py`、`e2e/nacos-skill-sync-e2e.sh`、`e2e/AGENTS.md` | 双 mock 与场景脚本（30 场景；多源场景待补） |
+| 文档 | `README.md`、`nacos-skill-sync/README.md`、`docs/design/README.md`、本文件 | 根 README 注意事项、同步器运维手册、设计归档索引 |
