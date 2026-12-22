@@ -216,6 +216,9 @@ func Backfill(db *gorm.DB, adminUser, adminPassword string) error {
 }
 
 func backfillSkillSyncTargetServices(tx *gorm.DB) error {
+	if !tx.Migrator().HasTable(&NacosSkillSyncConfig{}) {
+		return nil
+	}
 	if err := tx.Model(&NacosSkillSyncConfig{}).
 		Where("target_services IS NULL").
 		UpdateColumn("target_services", "").Error; err != nil {

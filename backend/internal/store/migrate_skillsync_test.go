@@ -159,3 +159,25 @@ func TestBackfillSkillSyncTargetServicesNoopWithoutBindings(t *testing.T) {
 		t.Fatalf("NULL target_services rows = %d, want normalized to empty string", nullCount)
 	}
 }
+
+func TestBackfillSkillSyncTargetServicesSkipsMissingConfigTable(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	if err := db.AutoMigrate(&ServiceEntity{}); err != nil {
+		t.Fatal(err)
+	}
+	if db.Migrator().HasTable(&NacosSkillSyncConfig{}) {
+		t.Fatal("fixture must not create nacos_skill_sync_config")
+	}
+	if err := backfillSkillSyncTargetServices(db); err != nil {
+		t.Fatalf("backfill helper: %v", err)
+	}
+	if db.Migrator().HasTable(&NacosSkillSyncConfig{}) {
+		t.Fatal("backfill helper must not create nacos_skill_sync_config")
+	}
+}
