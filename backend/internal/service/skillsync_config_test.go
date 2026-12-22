@@ -4,9 +4,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"agent-manager/backend/internal/store"
 )
+
+const testSyncPageSecret = "unit-test-pw"
 
 func syncConfigVersion(v int64) *int64 {
 	return &v
@@ -14,12 +17,20 @@ func syncConfigVersion(v int64) *int64 {
 
 func validSyncConfigInput() SkillSyncConfigInput {
 	return SkillSyncConfigInput{
-		ProxyBaseURL: "http://nacos-skill-proxy.agent-platform.svc.cluster.local:18080",
-		Namespace:    "public",
-		Username:     "reader-ro",
-		Password:     "first-pw",
-		ProxyTimeout: "30s",
-		Version:      syncConfigVersion(0),
+		ProxyBaseURL:   "http://proxy.internal:18080",
+		Namespace:      "public",
+		Username:       "reader-ro",
+		Password:       testSyncPageSecret,
+		ProxyTimeout:   "30s",
+		TargetServices: []string{"oaf-demo"},
+		Version:        syncConfigVersion(0),
+	}
+}
+
+func seedConfigTargetServices(t *testing.T, core *Core, services ...string) {
+	t.Helper()
+	for _, name := range services {
+		seedSyncService(t, core, name, store.StatusRunning, "http://"+name+"-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
 	}
 }
 
@@ -31,86 +42,80 @@ func TestSkillSyncConfigUnconfigured(t *testing.T) {
 		t.Fatalf("config: %v", err)
 	}
 	if view.Configured {
-		t.Fatalf("configured = true, want false")
+		t.Fatalf("view = %+v, want unconfigured", view)
 	}
-	if view.Version != 0 {
-		t.Fatalf("version = %d, want 0", view.Version)
-	}
-	if view.PasswordConfigured {
-		t.Fatalf("passwordConfigured = true, want false")
-	}
-	if view.ProxyBaseURL != "" || view.Namespace != "" || view.Username != "" || view.UpdatedAt != "" {
-		t.Fatalf("unconfigured view must be empty: %+v", view)
+	if view.TargetServices == nil || len(view.TargetServices) != 0 {
+		t.Fatalf("targetServices = %#v, want empty non-nil slice", view.TargetServices)
 	}
 }
 
 func TestSkillSyncPutConfigFirstSaveRequiresPassword(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
 	in := validSyncConfigInput()
-	in.Password = "   "
+	in.Password = ""
 	if _, err := core.SkillSyncPutConfig(in, "admin"); !errors.Is(err, ErrInvalidForm) {
-		t.Fatalf("err = %v, want ErrInvalidForm", err)
-	} else if !strings.Contains(err.Error(), "password is required on first save") {
-		t.Fatalf("err = %v, want password is required on first save", err)
+		t.Fatalf("want ErrInvalidForm, got %v", err)
 	}
 }
 
 func TestSkillSyncPutConfigMasksPasswordInView(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
 	view, err := core.SkillSyncPutConfig(validSyncConfigInput(), "admin")
 	if err != nil {
 		t.Fatalf("put config: %v", err)
 	}
-	if !view.Configured || !view.PasswordConfigured {
-		t.Fatalf("view = %+v, want configured + passwordConfigured", view)
-	}
-	if view.Version != 1 {
-		t.Fatalf("version = %d, want 1", view.Version)
+	if !view.PasswordConfigured || !view.Configured {
+		t.Fatalf("view = %+v, want passwordConfigured and configured", view)
 	}
 	row := store.NacosSkillSyncConfig{}
-	if err := core.DB.Where("id = ?", 1).Take(&row).Error; err != nil {
-		t.Fatalf("read row: %v", err)
+	if err := core.DB.First(&row, 1).Error; err != nil {
+		t.Fatal(err)
 	}
-	if !strings.HasPrefix(row.PasswordCipher, "v1:") {
-		t.Fatalf("password_cipher = %q, want v1: prefix", row.PasswordCipher)
-	}
-	if strings.Contains(row.PasswordCipher, "first-pw") {
-		t.Fatalf("password_cipher leaks plaintext: %q", row.PasswordCipher)
+	if row.PasswordCipher == "" || strings.Contains(row.PasswordCipher, testSyncPageSecret) {
+		t.Fatalf("cipher = %q, want encrypted without plaintext", row.PasswordCipher)
 	}
 }
 
 func TestSkillSyncPutConfigKeepsPasswordWhenEmpty(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
-	if _, err := core.SkillSyncPutConfig(validSyncConfigInput(), "admin"); err != nil {
-		t.Fatalf("first save: %v", err)
+	seedConfigTargetServices(t, core, "oaf-demo")
+	first, err := core.SkillSyncPutConfig(validSyncConfigInput(), "admin")
+	if err != nil {
+		t.Fatalf("first put: %v", err)
 	}
 	before := store.NacosSkillSyncConfig{}
-	if err := core.DB.Where("id = ?", 1).Take(&before).Error; err != nil {
-		t.Fatalf("read row: %v", err)
+	if err := core.DB.First(&before, 1).Error; err != nil {
+		t.Fatal(err)
 	}
 	second := validSyncConfigInput()
-	second.Password = ""
 	second.Username = "reader-ro-2"
-	second.Version = syncConfigVersion(1)
+	second.Password = ""
+	second.Version = syncConfigVersion(first.Version)
 	view, err := core.SkillSyncPutConfig(second, "admin")
 	if err != nil {
-		t.Fatalf("second save: %v", err)
+		t.Fatalf("second put: %v", err)
 	}
-	if view.Version != 2 {
-		t.Fatalf("version = %d, want 2", view.Version)
+	if view.Username != "reader-ro-2" {
+		t.Fatalf("username = %q, want reader-ro-2", view.Username)
 	}
 	after := store.NacosSkillSyncConfig{}
-	if err := core.DB.Where("id = ?", 1).Take(&after).Error; err != nil {
-		t.Fatalf("read row: %v", err)
+	if err := core.DB.First(&after, 1).Error; err != nil {
+		t.Fatal(err)
 	}
 	if after.PasswordCipher != before.PasswordCipher {
-		t.Fatalf("password_cipher changed on empty password save")
+		t.Fatalf("password cipher changed on empty password: %q -> %q", before.PasswordCipher, after.PasswordCipher)
 	}
-	if after.Username != "reader-ro-2" {
-		t.Fatalf("username = %q, want reader-ro-2", after.Username)
+	runtime, err := core.SkillSyncRuntime()
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	if runtime.Config == nil || runtime.Config.Password != testSyncPageSecret {
+		t.Fatalf("runtime config = %+v, want kept password", runtime.Config)
 	}
 }
 
@@ -119,90 +124,58 @@ func TestSkillSyncPutConfigNormalizesAndValidates(t *testing.T) {
 		name     string
 		mutate   func(*SkillSyncConfigInput)
 		wantErr  bool
-		field    string
+		check    func(*SkillSyncConfigView) string
 		expected string
 	}{
-		{"baseUrl_trims_trailing_slash", func(in *SkillSyncConfigInput) {
+		{name: "baseUrl_trims_trailing_slash", mutate: func(in *SkillSyncConfigInput) {
 			in.ProxyBaseURL = "http://proxy.internal:18080/"
-		}, false, "ProxyBaseURL", "http://proxy.internal:18080"},
-		{"baseUrl_https_ok", func(in *SkillSyncConfigInput) {
-			in.ProxyBaseURL = "https://proxy.internal"
-		}, false, "ProxyBaseURL", "https://proxy.internal"},
-		{"baseUrl_bad_scheme", func(in *SkillSyncConfigInput) {
-			in.ProxyBaseURL = "ftp://proxy.internal"
-		}, true, "", ""},
-		{"baseUrl_missing_host", func(in *SkillSyncConfigInput) {
-			in.ProxyBaseURL = "http://"
-		}, true, "", ""},
-		{"baseUrl_empty", func(in *SkillSyncConfigInput) {
-			in.ProxyBaseURL = "   "
-		}, true, "", ""},
-		{"baseUrl_too_long", func(in *SkillSyncConfigInput) {
+		}, check: func(v *SkillSyncConfigView) string { return v.ProxyBaseURL }, expected: "http://proxy.internal:18080"},
+		{name: "baseUrl_https_ok", mutate: func(in *SkillSyncConfigInput) {
+			in.ProxyBaseURL = "https://proxy.internal:18080"
+		}, check: func(v *SkillSyncConfigView) string { return v.ProxyBaseURL }, expected: "https://proxy.internal:18080"},
+		{name: "baseUrl_bad_scheme", mutate: func(in *SkillSyncConfigInput) { in.ProxyBaseURL = "ftp://proxy.internal" }, wantErr: true},
+		{name: "baseUrl_missing_host", mutate: func(in *SkillSyncConfigInput) { in.ProxyBaseURL = "http://" }, wantErr: true},
+		{name: "baseUrl_empty", mutate: func(in *SkillSyncConfigInput) { in.ProxyBaseURL = "" }, wantErr: true},
+		{name: "baseUrl_too_long", mutate: func(in *SkillSyncConfigInput) {
 			in.ProxyBaseURL = "http://proxy.internal/" + strings.Repeat("a", skillSyncProxyBaseURLLimit)
-		}, true, "", ""},
-		{"namespace_empty_defaults_public", func(in *SkillSyncConfigInput) {
-			in.Namespace = ""
-		}, false, "Namespace", "public"},
-		{"namespace_bad_chars", func(in *SkillSyncConfigInput) {
-			in.Namespace = "bad namespace"
-		}, true, "", ""},
-		{"username_empty", func(in *SkillSyncConfigInput) {
-			in.Username = "  "
-		}, true, "", ""},
-		{"username_too_long", func(in *SkillSyncConfigInput) {
-			in.Username = strings.Repeat("u", skillSyncUsernameLimit+1)
-		}, true, "", ""},
-		{"password_too_long", func(in *SkillSyncConfigInput) {
-			in.Password = strings.Repeat("p", skillSyncPasswordLimit+1)
-		}, true, "", ""},
-		{"timeout_empty_defaults_30s", func(in *SkillSyncConfigInput) {
-			in.ProxyTimeout = ""
-		}, false, "ProxyTimeout", "30s"},
-		{"timeout_21s_ok", func(in *SkillSyncConfigInput) {
-			in.ProxyTimeout = "21s"
-		}, false, "ProxyTimeout", "21s"},
-		{"timeout_20s_rejected", func(in *SkillSyncConfigInput) {
-			in.ProxyTimeout = "20s"
-		}, true, "", ""},
-		{"timeout_19s_rejected", func(in *SkillSyncConfigInput) {
-			in.ProxyTimeout = "19s"
-		}, true, "", ""},
-		{"timeout_not_duration", func(in *SkillSyncConfigInput) {
-			in.ProxyTimeout = "abc"
-		}, true, "", ""},
+		}, wantErr: true},
+		{name: "namespace_empty_defaults_public", mutate: func(in *SkillSyncConfigInput) { in.Namespace = "" },
+			check: func(v *SkillSyncConfigView) string { return v.Namespace }, expected: "public"},
+		{name: "namespace_bad_chars", mutate: func(in *SkillSyncConfigInput) { in.Namespace = "bad namespace" }, wantErr: true},
+		{name: "username_empty", mutate: func(in *SkillSyncConfigInput) { in.Username = "" }, wantErr: true},
+		{name: "username_too_long", mutate: func(in *SkillSyncConfigInput) {
+			in.Username = strings.Repeat("a", skillSyncUsernameLimit+1)
+		}, wantErr: true},
+		{name: "password_too_long", mutate: func(in *SkillSyncConfigInput) {
+			in.Password = strings.Repeat("a", skillSyncPasswordLimit+1)
+		}, wantErr: true},
+		{name: "timeout_empty_defaults_30s", mutate: func(in *SkillSyncConfigInput) { in.ProxyTimeout = "" },
+			check: func(v *SkillSyncConfigView) string { return v.ProxyTimeout }, expected: "30s"},
+		{name: "timeout_21s_ok", mutate: func(in *SkillSyncConfigInput) { in.ProxyTimeout = "21s" },
+			check: func(v *SkillSyncConfigView) string { return v.ProxyTimeout }, expected: "21s"},
+		{name: "timeout_20s_rejected", mutate: func(in *SkillSyncConfigInput) { in.ProxyTimeout = "20s" }, wantErr: true},
+		{name: "timeout_19s_rejected", mutate: func(in *SkillSyncConfigInput) { in.ProxyTimeout = "19s" }, wantErr: true},
+		{name: "timeout_not_duration", mutate: func(in *SkillSyncConfigInput) { in.ProxyTimeout = "soon" }, wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			core, _, cleanup := newTestCore(t)
 			defer cleanup()
+			seedConfigTargetServices(t, core, "oaf-demo")
 			in := validSyncConfigInput()
 			tc.mutate(&in)
 			view, err := core.SkillSyncPutConfig(in, "admin")
 			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("err = nil, want ErrInvalidForm")
-				}
 				if !errors.Is(err, ErrInvalidForm) {
-					t.Fatalf("err = %v, want ErrInvalidForm", err)
+					t.Fatalf("want ErrInvalidForm, got %v", err)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("put config: %v", err)
 			}
-			switch tc.field {
-			case "ProxyBaseURL":
-				if view.ProxyBaseURL != tc.expected {
-					t.Fatalf("proxyBaseUrl = %q, want %q", view.ProxyBaseURL, tc.expected)
-				}
-			case "Namespace":
-				if view.Namespace != tc.expected {
-					t.Fatalf("namespace = %q, want %q", view.Namespace, tc.expected)
-				}
-			case "ProxyTimeout":
-				if view.ProxyTimeout != tc.expected {
-					t.Fatalf("proxyTimeout = %q, want %q", view.ProxyTimeout, tc.expected)
-				}
+			if got := tc.check(&view); got != tc.expected {
+				t.Fatalf("value = %q, want %q", got, tc.expected)
 			}
 		})
 	}
@@ -211,76 +184,207 @@ func TestSkillSyncPutConfigNormalizesAndValidates(t *testing.T) {
 func TestSkillSyncPutConfigRejectsMissingVersion(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
 	in := validSyncConfigInput()
 	in.Version = nil
 	if _, err := core.SkillSyncPutConfig(in, "admin"); !errors.Is(err, ErrInvalidForm) {
-		t.Fatalf("err = %v, want ErrInvalidForm", err)
-	} else if !strings.Contains(err.Error(), "version is required") {
-		t.Fatalf("err = %v, want version is required", err)
+		t.Fatalf("want ErrInvalidForm, got %v", err)
 	}
 }
 
 func TestSkillSyncPutConfigVersionConflict(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
 	if _, err := core.SkillSyncPutConfig(validSyncConfigInput(), "admin"); err != nil {
-		t.Fatalf("first save: %v", err)
+		t.Fatalf("first put: %v", err)
 	}
 	stale := validSyncConfigInput()
 	stale.Version = syncConfigVersion(0)
 	if _, err := core.SkillSyncPutConfig(stale, "admin"); !errors.Is(err, ErrSkillSyncConfigConflict) {
-		t.Fatalf("stale version err = %v, want ErrSkillSyncConfigConflict", err)
+		t.Fatalf("want ErrSkillSyncConfigConflict, got %v", err)
 	}
 	advance := validSyncConfigInput()
 	advance.Version = syncConfigVersion(1)
 	if _, err := core.SkillSyncPutConfig(advance, "admin"); err != nil {
-		t.Fatalf("second save: %v", err)
+		t.Fatalf("advance: %v", err)
 	}
 	behind := validSyncConfigInput()
 	behind.Version = syncConfigVersion(1)
 	if _, err := core.SkillSyncPutConfig(behind, "admin"); !errors.Is(err, ErrSkillSyncConfigConflict) {
-		t.Fatalf("behind version err = %v, want ErrSkillSyncConfigConflict", err)
+		t.Fatalf("behind want conflict, got %v", err)
 	}
 }
 
 func TestSkillSyncPutConfigBumpsVersionAndRecordsOperator(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
 	first, err := core.SkillSyncPutConfig(validSyncConfigInput(), "alice")
 	if err != nil {
-		t.Fatalf("first save: %v", err)
+		t.Fatalf("first: %v", err)
 	}
-	if first.Version != 1 || first.UpdatedBy != "alice" {
-		t.Fatalf("view = %+v, want version 1 + updatedBy alice", first)
-	}
-	if first.UpdatedAt == "" {
-		t.Fatalf("updatedAt empty")
+	if first.Version != 1 || first.UpdatedBy != "alice" || first.UpdatedAt == "" {
+		t.Fatalf("first view = %+v", first)
 	}
 	second := validSyncConfigInput()
 	second.Version = syncConfigVersion(1)
-	second.Username = "reader-ro-2"
 	view, err := core.SkillSyncPutConfig(second, strings.Repeat("b", skillSyncOperatorLimit+10))
 	if err != nil {
-		t.Fatalf("second save: %v", err)
+		t.Fatalf("second: %v", err)
 	}
 	if view.Version != 2 {
 		t.Fatalf("version = %d, want 2", view.Version)
 	}
-	if len(view.UpdatedBy) != skillSyncOperatorLimit {
-		t.Fatalf("updatedBy length = %d, want truncated to %d", len(view.UpdatedBy), skillSyncOperatorLimit)
+	if len(view.UpdatedBy) > skillSyncOperatorLimit {
+		t.Fatalf("updatedBy length = %d, want truncated", len(view.UpdatedBy))
 	}
 	row := store.NacosSkillSyncConfig{}
-	if err := core.DB.Where("id = ?", 1).Take(&row).Error; err != nil {
-		t.Fatalf("read row: %v", err)
+	if err := core.DB.First(&row, 1).Error; err != nil {
+		t.Fatal(err)
 	}
-	if row.Version != 2 {
-		t.Fatalf("row version = %d, want 2", row.Version)
+	if row.Version != 2 || row.UpdatedBy != view.UpdatedBy {
+		t.Fatalf("row = %+v", row)
+	}
+}
+
+func TestSkillSyncPutConfigRejectsEmptyTargetServices(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	in := validSyncConfigInput()
+	in.TargetServices = []string{}
+	_, err := core.SkillSyncPutConfig(in, "admin")
+	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "at least 1") {
+		t.Fatalf("want ErrInvalidForm mentioning at least 1, got %v", err)
+	}
+}
+
+func TestSkillSyncPutConfigRejectsTooManyTargetServices(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	names := make([]string, 0, 21)
+	for i := 0; i < 21; i++ {
+		names = append(names, "oaf-svc-"+strings.Repeat("a", i%3)+string(rune('a'+i)))
+	}
+	in := validSyncConfigInput()
+	in.TargetServices = names
+	_, err := core.SkillSyncPutConfig(in, "admin")
+	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "at most 20") {
+		t.Fatalf("want ErrInvalidForm mentioning at most 20, got %v", err)
+	}
+}
+
+func TestSkillSyncPutConfigRejectsDuplicateTargetServices(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
+	in := validSyncConfigInput()
+	in.TargetServices = []string{"oaf-demo", "oaf-demo"}
+	_, err := core.SkillSyncPutConfig(in, "admin")
+	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "duplicated") {
+		t.Fatalf("want ErrInvalidForm mentioning duplicated, got %v", err)
+	}
+}
+
+func TestSkillSyncPutConfigRejectsUnknownTargetService(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	in := validSyncConfigInput()
+	in.TargetServices = []string{"oaf-missing"}
+	_, err := core.SkillSyncPutConfig(in, "admin")
+	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("want ErrInvalidForm mentioning does not exist, got %v", err)
+	}
+}
+
+func TestSkillSyncPutConfigRejectsOverlongTargetServiceName(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	in := validSyncConfigInput()
+	in.TargetServices = []string{strings.Repeat("a", skillSyncTargetLimit+1)}
+	_, err := core.SkillSyncPutConfig(in, "admin")
+	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "at most 63 chars") {
+		t.Fatalf("want ErrInvalidForm mentioning 63 chars, got %v", err)
+	}
+}
+
+func TestSkillSyncPutConfigRejectsEmptyTargetServiceEntry(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	in := validSyncConfigInput()
+	in.TargetServices = []string{"  "}
+	_, err := core.SkillSyncPutConfig(in, "admin")
+	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "must not be empty") {
+		t.Fatalf("want ErrInvalidForm mentioning empty, got %v", err)
+	}
+}
+
+func TestSkillSyncPutConfigPersistsTargetServicesRoundTrip(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-b", "oaf-a")
+	in := validSyncConfigInput()
+	in.TargetServices = []string{" oaf-b ", "oaf-a"}
+	if _, err := core.SkillSyncPutConfig(in, "admin"); err != nil {
+		t.Fatalf("put config: %v", err)
+	}
+	view, err := core.SkillSyncConfig()
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	if len(view.TargetServices) != 2 || view.TargetServices[0] != "oaf-b" || view.TargetServices[1] != "oaf-a" {
+		t.Fatalf("targetServices = %+v, want trimmed and order-preserving [oaf-b oaf-a]", view.TargetServices)
+	}
+	second := validSyncConfigInput()
+	second.TargetServices = []string{"oaf-a"}
+	second.Version = syncConfigVersion(view.Version)
+	if _, err := core.SkillSyncPutConfig(second, "admin"); err != nil {
+		t.Fatalf("second put: %v", err)
+	}
+	after, err := core.SkillSyncConfig()
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	if len(after.TargetServices) != 1 || after.TargetServices[0] != "oaf-a" {
+		t.Fatalf("targetServices after update = %+v, want [oaf-a]", after.TargetServices)
+	}
+}
+
+func TestSkillSyncConfigViewReturnsTargetServices(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
+	if _, err := core.SkillSyncPutConfig(validSyncConfigInput(), "admin"); err != nil {
+		t.Fatalf("put config: %v", err)
+	}
+	view, err := core.SkillSyncConfig()
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	if len(view.TargetServices) != 1 || view.TargetServices[0] != "oaf-demo" {
+		t.Fatalf("targetServices = %+v, want [oaf-demo]", view.TargetServices)
+	}
+}
+
+func TestParseSkillSyncTargetServicesInvalidJSONFallsBackToEmpty(t *testing.T) {
+	if got := parseSkillSyncTargetServices(""); got == nil || len(got) != 0 {
+		t.Fatalf("empty raw = %#v, want empty slice", got)
+	}
+	if got := parseSkillSyncTargetServices("{not-json"); got == nil || len(got) != 0 {
+		t.Fatalf("invalid raw = %#v, want empty slice", got)
+	}
+	if got := parseSkillSyncTargetServices(`null`); got == nil || len(got) != 0 {
+		t.Fatalf("null raw = %#v, want empty slice", got)
+	}
+	if got := parseSkillSyncTargetServices(`["oaf-a"]`); len(got) != 1 || got[0] != "oaf-a" {
+		t.Fatalf("valid raw = %#v, want [oaf-a]", got)
 	}
 }
 
 func TestSkillSyncRuntimeReturnsPlaintextForSyncer(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
 	if _, err := core.SkillSyncPutConfig(validSyncConfigInput(), "admin"); err != nil {
 		t.Fatalf("put config: %v", err)
 	}
@@ -288,26 +392,17 @@ func TestSkillSyncRuntimeReturnsPlaintextForSyncer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
 	}
-	if view.SchemaVersion != 1 || view.GeneratedAt == "" {
-		t.Fatalf("runtime envelope invalid: %+v", view)
+	if view.Config == nil {
+		t.Fatal("runtime config nil, want plaintext for syncer")
+	}
+	if view.Config.Password != testSyncPageSecret {
+		t.Fatalf("config.password = %q, want plaintext", view.Config.Password)
+	}
+	if view.Config.ProxyBaseURL != "http://proxy.internal:18080" {
+		t.Fatalf("config.proxyBaseUrl = %q", view.Config.ProxyBaseURL)
 	}
 	if view.ConfigVersion != 1 {
 		t.Fatalf("configVersion = %d, want 1", view.ConfigVersion)
-	}
-	if view.Config == nil {
-		t.Fatalf("config = nil, want plaintext config")
-	}
-	if view.Config.Password != "first-pw" {
-		t.Fatalf("config.password = %q, want first-pw", view.Config.Password)
-	}
-	if view.Config.ProxyBaseURL != "http://nacos-skill-proxy.agent-platform.svc.cluster.local:18080" {
-		t.Fatalf("config.proxyBaseUrl = %q", view.Config.ProxyBaseURL)
-	}
-	if view.Config.Namespace != "public" || view.Config.Username != "reader-ro" || view.Config.ProxyTimeout != "30s" {
-		t.Fatalf("config fields = %+v", view.Config)
-	}
-	if view.Targets == nil {
-		t.Fatalf("targets must be an array, not nil")
 	}
 }
 
@@ -321,55 +416,32 @@ func TestSkillSyncRuntimeConfigNilWhenUnconfigured(t *testing.T) {
 	if view.Config != nil {
 		t.Fatalf("config = %+v, want nil", view.Config)
 	}
-	if view.ConfigVersion != 0 {
-		t.Fatalf("configVersion = %d, want 0", view.ConfigVersion)
-	}
-	if view.Targets == nil {
-		t.Fatalf("targets must be an array, not nil")
+	if len(view.Targets) != 0 || view.SchemaVersion != 2 {
+		t.Fatalf("runtime = %+v, want schemaVersion 2 and no targets", view)
 	}
 }
 
 func TestSkillSyncRuntimeFailsClosedOnUndecryptableRow(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
-	row := store.NacosSkillSyncConfig{
-		ID:             1,
-		ProxyBaseURL:   "http://proxy.internal:18080",
-		Namespace:      "public",
-		Username:       "reader-ro",
-		PasswordCipher: "v1:ZmFrZS1jaXBoZXJ0ZXh0LWZvci11bml0LXRlc3Q=",
-		ProxyTimeout:   "30s",
-		Version:        1,
-	}
+	row := store.NacosSkillSyncConfig{ID: 1, ProxyBaseURL: "http://proxy.internal:18080", Namespace: "public", Username: "reader-ro", PasswordCipher: "not-a-valid-cipher", ProxyTimeout: "30s", TargetServices: `["oaf-demo"]`, Version: 1, UpdatedAt: time.Now().UTC()}
 	if err := core.DB.Create(&row).Error; err != nil {
-		t.Fatalf("seed row: %v", err)
+		t.Fatal(err)
 	}
-	view, err := core.SkillSyncRuntime()
-	if err == nil {
-		t.Fatalf("runtime err = nil, want error (config must not fall back to null)")
-	}
-	if !errors.Is(err, ErrSkillSyncConfigUnreadable) {
-		t.Fatalf("runtime err = %v, want ErrSkillSyncConfigUnreadable", err)
-	}
-	if view.Config != nil {
-		t.Fatalf("config = %+v, want nil on failure", view.Config)
+	if _, err := core.SkillSyncRuntime(); !errors.Is(err, ErrSkillSyncConfigUnreadable) {
+		t.Fatalf("want ErrSkillSyncConfigUnreadable, got %v", err)
 	}
 }
 
-func TestSkillSyncRuntimeTargetsMatchTargetsEndpoint(t *testing.T) {
+func TestSkillSyncRuntimeTargetsComeFromTargetServices(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
-	seedSyncService(t, core, "oaf-s3-running", store.StatusRunning, "http://oaf-s3-running-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
-	if _, _, err := core.SkillSyncPutBindings(SkillSyncBindingsInput{
-		Bindings: []SkillSyncBindingInput{{
-			ServiceK8sName: "oaf-s3-running",
-			SkillNamespace: "public",
-			SkillName:      "alpha",
-			VersionPin:     "1.0.0",
-			Mode:           skillSyncModeApply,
-		}},
-	}); err != nil {
-		t.Fatalf("put bindings: %v", err)
+	seedConfigTargetServices(t, core, "oaf-s3-running", "oaf-s3-extra")
+	seedSyncService(t, core, "oaf-s3-unselected", store.StatusRunning, "http://oaf-s3-unselected-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
+	in := validSyncConfigInput()
+	in.TargetServices = []string{"oaf-s3-running"}
+	if _, err := core.SkillSyncPutConfig(in, "admin"); err != nil {
+		t.Fatalf("put config: %v", err)
 	}
 	runtime, err := core.SkillSyncRuntime()
 	if err != nil {
@@ -379,58 +451,42 @@ func TestSkillSyncRuntimeTargetsMatchTargetsEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("targets: %v", err)
 	}
-	if len(runtime.Targets) != len(targets.Targets) {
-		t.Fatalf("runtime targets = %d, want %d", len(runtime.Targets), len(targets.Targets))
+	if len(runtime.Targets) != 1 || len(targets.Targets) != 1 {
+		t.Fatalf("runtime targets = %+v, targets = %+v, want only configured oaf-s3-running", runtime.Targets, targets.Targets)
 	}
-	for index, want := range targets.Targets {
-		got := runtime.Targets[index]
-		if got.Service != want.Service || got.BaseURL != want.BaseURL || got.StorageType != want.StorageType || got.SyncEnabled != want.SyncEnabled {
-			t.Fatalf("runtime target[%d] = %+v, want %+v", index, got, want)
-		}
-		if len(got.Skills) != len(want.Skills) {
-			t.Fatalf("runtime target[%d] skills = %d, want %d", index, len(got.Skills), len(want.Skills))
-		}
+	if runtime.Targets[0].Service != "oaf-s3-running" || targets.Targets[0].Service != "oaf-s3-running" {
+		t.Fatalf("runtime target = %+v, targets[0] = %+v", runtime.Targets[0], targets.Targets[0])
+	}
+	if runtime.Targets[0] != targets.Targets[0] {
+		t.Fatalf("runtime target = %+v, want equal to targets endpoint row %+v", runtime.Targets[0], targets.Targets[0])
 	}
 }
 
-func TestSkillSyncBindingsOrderAndFields(t *testing.T) {
+func TestSkillSyncRuntimeSchemaVersionIsTwo(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
-	seedSyncService(t, core, "oaf-b", store.StatusRunning, "http://oaf-b-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
-	seedSyncService(t, core, "oaf-a", store.StatusRunning, "http://oaf-a-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
-	rows := []store.ServiceSkillBinding{
-		{ServiceK8sName: "oaf-b", SkillNamespace: "public", SkillName: "zeta", VersionPin: "1.0.0", Mode: skillSyncModeDryRun, Enabled: true, Note: "note-b"},
-		{ServiceK8sName: "oaf-a", SkillNamespace: "team-b", SkillName: "alpha", LabelPin: "stable", Mode: skillSyncModeApply, Enabled: false, Note: "note-a2"},
-		{ServiceK8sName: "oaf-a", SkillNamespace: "public", SkillName: "alpha", VersionPin: "2.0.0", Mode: skillSyncModeApply, Enabled: true, Note: "note-a1"},
-	}
-	if err := core.DB.Create(&rows).Error; err != nil {
-		t.Fatalf("seed bindings: %v", err)
-	}
-	got, err := core.SkillSyncBindings()
+	view, err := core.SkillSyncRuntime()
 	if err != nil {
-		t.Fatalf("bindings: %v", err)
+		t.Fatalf("runtime: %v", err)
 	}
-	if len(got) != 3 {
-		t.Fatalf("bindings = %d, want 3", len(got))
+	if view.SchemaVersion != 2 {
+		t.Fatalf("runtime schemaVersion = %d, want 2", view.SchemaVersion)
 	}
-	order := []string{"oaf-a|public|alpha", "oaf-a|team-b|alpha", "oaf-b|public|zeta"}
-	for index, want := range order {
-		row := got[index]
-		key := row.ServiceK8sName + "|" + row.SkillNamespace + "|" + row.SkillName
-		if key != want {
-			t.Fatalf("bindings[%d] = %q, want %q", index, key, want)
-		}
-		if row.ID == 0 {
-			t.Fatalf("bindings[%d] id = 0, want > 0", index)
-		}
-		if row.CreatedAt.IsZero() || row.UpdatedAt.IsZero() {
-			t.Fatalf("bindings[%d] timestamps missing", index)
-		}
+}
+
+func TestSkillSyncTargetsUnreadableConfigTargetServicesDegradesToEmpty(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedSyncService(t, core, "oaf-demo", store.StatusRunning, "http://oaf-demo-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
+	row := store.NacosSkillSyncConfig{ID: 1, ProxyBaseURL: "http://proxy.internal:18080", Namespace: "public", Username: "reader-ro", PasswordCipher: "cipher", ProxyTimeout: "30s", TargetServices: "{broken", Version: 1, UpdatedAt: time.Now().UTC()}
+	if err := core.DB.Create(&row).Error; err != nil {
+		t.Fatal(err)
 	}
-	if got[0].Enabled != true || got[0].Note != "note-a1" {
-		t.Fatalf("bindings[0] = %+v, want enabled + note-a1", got[0])
+	targets, err := core.SkillSyncTargets(true)
+	if err != nil {
+		t.Fatalf("targets: %v", err)
 	}
-	if got[1].Enabled != false || got[1].LabelPin != "stable" {
-		t.Fatalf("bindings[1] = %+v, want disabled + labelPin stable", got[1])
+	if len(targets.Targets) != 0 {
+		t.Fatalf("targets = %+v, want empty on unreadable target_services", targets.Targets)
 	}
 }

@@ -516,14 +516,15 @@ type ServiceSkillBinding struct {
 func (ServiceSkillBinding) TableName() string { return "service_skill_bindings" }
 
 type NacosSkillSyncConfig struct {
-	ID             uint      `gorm:"primaryKey"`
-	ProxyBaseURL   string    `gorm:"size:512"`
-	Namespace      string    `gorm:"size:128"`
-	Username       string    `gorm:"size:128"`
-	PasswordCipher string    `gorm:"size:512"`
-	ProxyTimeout   string    `gorm:"size:16"`
+	ID             uint   `gorm:"primaryKey"`
+	ProxyBaseURL   string `gorm:"size:512"`
+	Namespace      string `gorm:"size:128"`
+	Username       string `gorm:"size:128"`
+	PasswordCipher string `gorm:"size:512"`
+	ProxyTimeout   string `gorm:"size:16"`
+	TargetServices string `gorm:"size:4096"`
 	Version        int64
-	UpdatedBy      string    `gorm:"size:64"`
+	UpdatedBy      string `gorm:"size:64"`
 	UpdatedAt      time.Time
 }
 

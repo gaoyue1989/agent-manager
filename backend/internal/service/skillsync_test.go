@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -23,6 +24,29 @@ func seedSyncService(t *testing.T, core *Core, k8sName, status, clusterURL, envJ
 	}
 }
 
+func seedSkillSyncConfigTargets(t *testing.T, core *Core, targets ...string) {
+	t.Helper()
+	raw, err := json.Marshal(targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := store.NacosSkillSyncConfig{
+		ID:             1,
+		ProxyBaseURL:   "http://proxy.internal:18080",
+		Namespace:      "public",
+		Username:       "reader-ro",
+		PasswordCipher: "cipher",
+		ProxyTimeout:   "30s",
+		TargetServices: string(raw),
+		Version:        1,
+		UpdatedBy:      "admin",
+		UpdatedAt:      time.Now().UTC(),
+	}
+	if err := core.DB.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func findTarget(targets SkillSyncTargets, service string) (SkillSyncTarget, bool) {
 	for _, target := range targets.Targets {
 		if target.Service == service {
@@ -38,11 +62,12 @@ func TestSkillSyncTargetsStorageTypeAndSyncEnabled(t *testing.T) {
 	seedSyncService(t, core, "oaf-s3-running", store.StatusRunning, "http://oaf-s3-running-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
 	seedSyncService(t, core, "oaf-local-running", store.StatusRunning, "http://oaf-local-running-svc.test.svc.cluster.local:8100", `{}`)
 	seedSyncService(t, core, "oaf-s3-stopped", store.StatusStopped, "http://oaf-s3-stopped-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
+	seedSkillSyncConfigTargets(t, core, "oaf-s3-running", "oaf-local-running", "oaf-s3-stopped")
 	targets, err := core.SkillSyncTargets(true)
 	if err != nil {
 		t.Fatalf("targets: %v", err)
 	}
-	if targets.SchemaVersion != 1 || targets.GeneratedAt == "" {
+	if targets.SchemaVersion != 2 || targets.GeneratedAt == "" {
 		t.Fatalf("targets envelope invalid: %+v", targets)
 	}
 	cases := []struct {
@@ -76,6 +101,7 @@ func TestSkillSyncTargetsDefaultsToSyncEnabledOnly(t *testing.T) {
 	defer cleanup()
 	seedSyncService(t, core, "oaf-s3-running", store.StatusRunning, "http://oaf-s3-running-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
 	seedSyncService(t, core, "oaf-local-running", store.StatusRunning, "http://oaf-local-running-svc.test.svc.cluster.local:8100", `{}`)
+	seedSkillSyncConfigTargets(t, core, "oaf-s3-running", "oaf-local-running")
 	targets, err := core.SkillSyncTargets(false)
 	if err != nil {
 		t.Fatalf("targets: %v", err)
@@ -89,6 +115,7 @@ func TestSkillSyncTargetsPrefersClusterURL(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
 	seedSyncService(t, core, "oaf-custom", store.StatusRunning, "http://10.0.0.9:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
+	seedSkillSyncConfigTargets(t, core, "oaf-custom")
 	targets, err := core.SkillSyncTargets(false)
 	if err != nil {
 		t.Fatalf("targets: %v", err)
@@ -102,6 +129,7 @@ func TestSkillSyncTargetsDerivesBaseURLWhenClusterURLEmpty(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
 	seedSyncService(t, core, "oaf-demo", store.StatusRunning, "", `{"SKILL_STORAGE_TYPE":"s3"}`)
+	seedSkillSyncConfigTargets(t, core, "oaf-demo")
 	targets, err := core.SkillSyncTargets(false)
 	if err != nil {
 		t.Fatalf("targets: %v", err)
@@ -122,6 +150,7 @@ func TestSkillSyncTargetsInvalidEnvJSONDoesNotFail(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
 	seedSyncService(t, core, "oaf-broken", store.StatusRunning, "http://oaf-broken-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":`)
+	seedSkillSyncConfigTargets(t, core, "oaf-broken")
 	targets, err := core.SkillSyncTargets(true)
 	if err != nil {
 		t.Fatalf("targets must not fail on bad env json: %v", err)
@@ -135,222 +164,109 @@ func TestSkillSyncTargetsInvalidEnvJSONDoesNotFail(t *testing.T) {
 	}
 }
 
-func TestSkillSyncTargetsExposesSkillNamespaceLiteral(t *testing.T) {
+func TestSkillSyncTargetsSelectsOnlyConfiguredServices(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
-	seedSyncService(t, core, "oaf-demo", store.StatusRunning, "http://oaf-demo-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
-	bindings := []store.ServiceSkillBinding{
-		{ServiceK8sName: "oaf-demo", SkillNamespace: "", SkillName: "alpha", VersionPin: "1.0.0", Mode: "dry-run", Enabled: true},
-		{ServiceK8sName: "oaf-demo", SkillNamespace: "team-a", SkillName: "beta", LabelPin: "stable", Mode: "apply", Enabled: true},
-	}
-	if err := core.DB.Create(&bindings).Error; err != nil {
-		t.Fatal(err)
-	}
+	seedSyncService(t, core, "oaf-a", store.StatusRunning, "http://oaf-a-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
+	seedSyncService(t, core, "oaf-b", store.StatusRunning, "http://oaf-b-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
+	seedSyncService(t, core, "oaf-c", store.StatusRunning, "http://oaf-c-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
+	seedSkillSyncConfigTargets(t, core, "oaf-c", "oaf-a")
 	targets, err := core.SkillSyncTargets(false)
 	if err != nil {
 		t.Fatalf("targets: %v", err)
 	}
-	if len(targets.Targets) != 1 || len(targets.Targets[0].Skills) != 2 {
-		t.Fatalf("targets = %+v, want one target with two skills", targets.Targets)
+	if len(targets.Targets) != 2 {
+		t.Fatalf("targets = %+v, want 2", targets.Targets)
 	}
-	skills := targets.Targets[0].Skills
-	if skills[0].Namespace != "" || skills[0].Name != "alpha" || skills[0].Version != "1.0.0" || skills[0].Mode != "dry-run" {
-		t.Fatalf("skills[0] = %+v, want empty namespace literal and version pin", skills[0])
-	}
-	if skills[1].Namespace != "team-a" || skills[1].Label != "stable" || skills[1].Mode != "apply" {
-		t.Fatalf("skills[1] = %+v, want team-a label pin", skills[1])
+	if targets.Targets[0].Service != "oaf-a" || targets.Targets[1].Service != "oaf-c" {
+		t.Fatalf("targets = %+v, want oaf-a then oaf-c in k8s_name order", targets.Targets)
 	}
 }
 
-func bindingInput(service, namespace, skill string) SkillSyncBindingInput {
-	return SkillSyncBindingInput{
-		ServiceK8sName: service,
-		SkillNamespace: namespace,
-		SkillName:      skill,
-		VersionPin:     "1.0.0",
-		Mode:           "apply",
+func TestSkillSyncTargetsSkipsUnreadyUnlessIncludeDisabled(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedSyncService(t, core, "oaf-stopped", store.StatusStopped, "http://oaf-stopped-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
+	seedSkillSyncConfigTargets(t, core, "oaf-stopped")
+	enabledOnly, err := core.SkillSyncTargets(false)
+	if err != nil {
+		t.Fatalf("targets: %v", err)
+	}
+	if len(enabledOnly.Targets) != 0 {
+		t.Fatalf("enabled-only targets = %+v, want empty", enabledOnly.Targets)
+	}
+	withDisabled, err := core.SkillSyncTargets(true)
+	if err != nil {
+		t.Fatalf("targets: %v", err)
+	}
+	if len(withDisabled.Targets) != 1 || withDisabled.Targets[0].SyncEnabled {
+		t.Fatalf("includeDisabled targets = %+v, want one unsynced row", withDisabled.Targets)
 	}
 }
 
-func TestSkillSyncPutBindingsRejectsInvalidInput(t *testing.T) {
-	cases := []struct {
-		name     string
-		build    func() []SkillSyncBindingInput
-		contains string
-	}{
-		{
-			name: "both_pins_empty",
-			build: func() []SkillSyncBindingInput {
-				input := bindingInput("oaf-demo", "", "alpha")
-				input.VersionPin = ""
-				return []SkillSyncBindingInput{input}
-			},
-			contains: "versionPin",
-		},
-		{
-			name: "both_pins_set",
-			build: func() []SkillSyncBindingInput {
-				input := bindingInput("oaf-demo", "", "alpha")
-				input.LabelPin = "stable"
-				return []SkillSyncBindingInput{input}
-			},
-			contains: "versionPin",
-		},
-		{
-			name: "version_pin_not_semver",
-			build: func() []SkillSyncBindingInput {
-				input := bindingInput("oaf-demo", "", "alpha")
-				input.VersionPin = "1.2"
-				return []SkillSyncBindingInput{input}
-			},
-			contains: "versionPin",
-		},
-		{
-			name: "mode_invalid",
-			build: func() []SkillSyncBindingInput {
-				input := bindingInput("oaf-demo", "", "alpha")
-				input.Mode = "force"
-				return []SkillSyncBindingInput{input}
-			},
-			contains: "mode",
-		},
-		{
-			name: "unknown_service",
-			build: func() []SkillSyncBindingInput {
-				return []SkillSyncBindingInput{bindingInput("oaf-missing", "", "alpha")}
-			},
-			contains: "does not exist",
-		},
-		{
-			name: "duplicate_binding",
-			build: func() []SkillSyncBindingInput {
-				return []SkillSyncBindingInput{
-					bindingInput("oaf-demo", "team-a", "alpha"),
-					bindingInput("oaf-demo", "team-a", "alpha"),
-				}
-			},
-			contains: "duplicate",
-		},
-		{
-			name: "skill_namespace_invalid",
-			build: func() []SkillSyncBindingInput {
-				return []SkillSyncBindingInput{bindingInput("oaf-demo", "team a", "alpha")}
-			},
-			contains: "skillNamespace",
-		},
-		{
-			name: "skill_name_invalid",
-			build: func() []SkillSyncBindingInput {
-				return []SkillSyncBindingInput{bindingInput("oaf-demo", "", "Bad_Name")}
-			},
-			contains: "skill name",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			core, _, cleanup := newTestCore(t)
-			defer cleanup()
-			seedSyncService(t, core, "oaf-demo", store.StatusRunning, "http://oaf-demo-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
-			_, _, err := core.SkillSyncPutBindings(SkillSyncBindingsInput{Bindings: tc.build()})
-			if !errors.Is(err, ErrInvalidForm) {
-				t.Fatalf("want ErrInvalidForm, got %v", err)
-			}
-			if !strings.Contains(err.Error(), tc.contains) {
-				t.Fatalf("error %q does not mention %q", err.Error(), tc.contains)
-			}
-			count := int64(0)
-			if err := core.DB.Model(&store.ServiceSkillBinding{}).Count(&count).Error; err != nil {
-				t.Fatal(err)
-			}
-			if count != 0 {
-				t.Fatalf("invalid input must not persist rows, got %d", count)
-			}
-		})
-	}
-}
-
-func TestSkillSyncPutBindingsAcceptsLabelPinAndEmptyNamespace(t *testing.T) {
+func TestSkillSyncTargetsEmptyWhenUnconfigured(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
 	seedSyncService(t, core, "oaf-demo", store.StatusRunning, "http://oaf-demo-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
-	input := bindingInput("oaf-demo", "", "alpha")
-	input.VersionPin = ""
-	input.LabelPin = "stable"
-	input.Mode = ""
-	count, targets, err := core.SkillSyncPutBindings(SkillSyncBindingsInput{Bindings: []SkillSyncBindingInput{input}})
+	targets, err := core.SkillSyncTargets(true)
 	if err != nil {
-		t.Fatalf("put bindings: %v", err)
+		t.Fatalf("targets: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("count = %d, want 1", count)
-	}
-	if len(targets.Targets) != 1 || len(targets.Targets[0].Skills) != 1 {
-		t.Fatalf("targets = %+v, want one skill", targets.Targets)
-	}
-	if targets.Targets[0].Skills[0].Label != "stable" || targets.Targets[0].Skills[0].Mode != "dry-run" {
-		t.Fatalf("skill ref = %+v, want label pin and dry-run default mode", targets.Targets[0].Skills[0])
-	}
-	stored := store.ServiceSkillBinding{}
-	if err := core.DB.First(&stored).Error; err != nil {
-		t.Fatal(err)
-	}
-	if !stored.Enabled || stored.SkillNamespace != "" || stored.Mode != "dry-run" {
-		t.Fatalf("stored binding = %+v, want enabled with empty namespace and dry-run mode", stored)
+	if len(targets.Targets) != 0 || targets.SchemaVersion != 2 {
+		t.Fatalf("targets = %+v, want empty list and schemaVersion 2", targets)
 	}
 }
 
-func TestSkillSyncPutBindingsReplacesWholeTable(t *testing.T) {
+func TestSkillSyncTargetsIgnoresMissingService(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
-	seedSyncService(t, core, "oaf-demo", store.StatusRunning, "http://oaf-demo-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
-	first := []SkillSyncBindingInput{bindingInput("oaf-demo", "", "alpha"), bindingInput("oaf-demo", "team-a", "beta")}
-	if _, _, err := core.SkillSyncPutBindings(SkillSyncBindingsInput{Bindings: first}); err != nil {
-		t.Fatalf("first put: %v", err)
-	}
-	second := []SkillSyncBindingInput{bindingInput("oaf-demo", "", "gamma")}
-	count, targets, err := core.SkillSyncPutBindings(SkillSyncBindingsInput{Bindings: second})
+	seedSyncService(t, core, "oaf-a", store.StatusRunning, "http://oaf-a-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
+	seedSkillSyncConfigTargets(t, core, "oaf-a", "oaf-missing")
+	targets, err := core.SkillSyncTargets(true)
 	if err != nil {
-		t.Fatalf("second put: %v", err)
+		t.Fatalf("targets: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("count = %d, want 1", count)
-	}
-	rows := []store.ServiceSkillBinding{}
-	if err := core.DB.Find(&rows).Error; err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 || rows[0].SkillName != "gamma" {
-		t.Fatalf("rows = %+v, want only gamma after replacement", rows)
-	}
-	if len(targets.Targets) != 1 || len(targets.Targets[0].Skills) != 1 || targets.Targets[0].Skills[0].Name != "gamma" {
-		t.Fatalf("targets after replacement = %+v, want gamma only", targets.Targets)
+	if len(targets.Targets) != 1 || targets.Targets[0].Service != "oaf-a" {
+		t.Fatalf("targets = %+v, want only oaf-a", targets.Targets)
 	}
 }
 
-func TestSkillSyncPutBindingsDryRunDoesNotPersist(t *testing.T) {
+func TestSkillSyncTargetsMarksNotS3AsIncludeDisabledRow(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedSyncService(t, core, "oaf-local", store.StatusRunning, "http://oaf-local-svc.test.svc.cluster.local:8100", `{}`)
+	seedSkillSyncConfigTargets(t, core, "oaf-local")
+	enabledOnly, err := core.SkillSyncTargets(false)
+	if err != nil {
+		t.Fatalf("targets: %v", err)
+	}
+	if len(enabledOnly.Targets) != 0 {
+		t.Fatalf("enabled-only targets = %+v, want empty", enabledOnly.Targets)
+	}
+	withDisabled, err := core.SkillSyncTargets(true)
+	if err != nil {
+		t.Fatalf("targets: %v", err)
+	}
+	if len(withDisabled.Targets) != 1 {
+		t.Fatalf("targets = %+v, want one row", withDisabled.Targets)
+	}
+	target := withDisabled.Targets[0]
+	if target.Service != "oaf-local" || target.StorageType != "local" || target.SyncEnabled {
+		t.Fatalf("target = %+v, want local/unsynced row", target)
+	}
+}
+
+func TestSkillSyncTargetsSchemaVersionIsTwo(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
 	seedSyncService(t, core, "oaf-demo", store.StatusRunning, "http://oaf-demo-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
-	existing := store.ServiceSkillBinding{ServiceK8sName: "oaf-demo", SkillNamespace: "", SkillName: "keep", VersionPin: "9.9.9", Mode: "apply", Enabled: true}
-	if err := core.DB.Create(&existing).Error; err != nil {
-		t.Fatal(err)
-	}
-	count, _, err := core.SkillSyncPutBindings(SkillSyncBindingsInput{
-		Bindings: []SkillSyncBindingInput{bindingInput("oaf-demo", "", "alpha")},
-		DryRun:   true,
-	})
+	seedSkillSyncConfigTargets(t, core, "oaf-demo")
+	targets, err := core.SkillSyncTargets(false)
 	if err != nil {
-		t.Fatalf("dry run: %v", err)
+		t.Fatalf("targets: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("dry run count = %d, want 1", count)
-	}
-	rows := []store.ServiceSkillBinding{}
-	if err := core.DB.Find(&rows).Error; err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 || rows[0].SkillName != "keep" {
-		t.Fatalf("dry run must not touch table, got %+v", rows)
+	if targets.SchemaVersion != 2 {
+		t.Fatalf("schemaVersion = %d, want 2", targets.SchemaVersion)
 	}
 }
 

@@ -1,11 +1,14 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -16,24 +19,26 @@ import (
 var ErrSkillSyncConfigConflict = errors.New("skill-sync config version conflict (concurrent save)")
 
 type SkillSyncConfigView struct {
-	Configured         bool   `json:"configured"`
-	ProxyBaseURL       string `json:"proxyBaseUrl"`
-	Namespace          string `json:"namespace"`
-	Username           string `json:"username"`
-	PasswordConfigured bool   `json:"passwordConfigured"`
-	ProxyTimeout       string `json:"proxyTimeout"`
-	Version            int64  `json:"version"`
-	UpdatedBy          string `json:"updatedBy"`
-	UpdatedAt          string `json:"updatedAt"`
+	Configured         bool     `json:"configured"`
+	ProxyBaseURL       string   `json:"proxyBaseUrl"`
+	Namespace          string   `json:"namespace"`
+	Username           string   `json:"username"`
+	PasswordConfigured bool     `json:"passwordConfigured"`
+	ProxyTimeout       string   `json:"proxyTimeout"`
+	TargetServices     []string `json:"targetServices"`
+	Version            int64    `json:"version"`
+	UpdatedBy          string   `json:"updatedBy"`
+	UpdatedAt          string   `json:"updatedAt"`
 }
 
 type SkillSyncConfigInput struct {
-	ProxyBaseURL string `json:"proxyBaseUrl"`
-	Namespace    string `json:"namespace"`
-	Username     string `json:"username"`
-	Password     string `json:"password"`
-	ProxyTimeout string `json:"proxyTimeout"`
-	Version      *int64 `json:"version"`
+	ProxyBaseURL   string   `json:"proxyBaseUrl"`
+	Namespace      string   `json:"namespace"`
+	Username       string   `json:"username"`
+	Password       string   `json:"password"`
+	ProxyTimeout   string   `json:"proxyTimeout"`
+	TargetServices []string `json:"targetServices"`
+	Version        *int64   `json:"version"`
 }
 
 type SkillSyncRuntimeConfig struct {
@@ -72,6 +77,22 @@ func (c *Core) skillSyncConfigRow(db *gorm.DB, forUpdate bool) (store.NacosSkill
 	return store.NacosSkillSyncConfig{}, false, err
 }
 
+func parseSkillSyncTargetServices(raw string) []string {
+	out := []string{}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return out
+	}
+	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
+		log.Printf("skill sync config: target_services json invalid: %v", err)
+		return []string{}
+	}
+	if out == nil {
+		return []string{}
+	}
+	return out
+}
+
 func skillSyncConfigView(row store.NacosSkillSyncConfig) SkillSyncConfigView {
 	return SkillSyncConfigView{
 		Configured:         true,
@@ -80,6 +101,7 @@ func skillSyncConfigView(row store.NacosSkillSyncConfig) SkillSyncConfigView {
 		Username:           row.Username,
 		PasswordConfigured: row.PasswordCipher != "",
 		ProxyTimeout:       row.ProxyTimeout,
+		TargetServices:     parseSkillSyncTargetServices(row.TargetServices),
 		Version:            row.Version,
 		UpdatedBy:          row.UpdatedBy,
 		UpdatedAt:          row.UpdatedAt.UTC().Format(time.RFC3339),
@@ -87,7 +109,7 @@ func skillSyncConfigView(row store.NacosSkillSyncConfig) SkillSyncConfigView {
 }
 
 func (c *Core) SkillSyncConfig() (SkillSyncConfigView, error) {
-	view := SkillSyncConfigView{}
+	view := SkillSyncConfigView{TargetServices: []string{}}
 	row, found, err := c.skillSyncConfigRow(c.DB, false)
 	if err != nil {
 		return view, err
@@ -105,6 +127,9 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 	}
 	normalized, err := validateSkillSyncConfigInput(in)
 	if err != nil {
+		return view, err
+	}
+	if err := c.validateSkillSyncTargetServices(normalized.TargetServices); err != nil {
 		return view, err
 	}
 	key, err := c.skillSyncKey()
@@ -143,6 +168,7 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 			Username:       normalized.Username,
 			PasswordCipher: cipher,
 			ProxyTimeout:   normalized.ProxyTimeout,
+			TargetServices: mustJSON(normalized.TargetServices),
 			Version:        currentVersion + 1,
 			UpdatedBy:      truncateToBytes(operator, skillSyncOperatorLimit),
 			UpdatedAt:      time.Now().UTC(),
@@ -162,6 +188,7 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 				"username":        next.Username,
 				"password_cipher": next.PasswordCipher,
 				"proxy_timeout":   next.ProxyTimeout,
+				"target_services": next.TargetServices,
 				"version":         next.Version,
 				"updated_by":      next.UpdatedBy,
 				"updated_at":      next.UpdatedAt,
@@ -217,7 +244,55 @@ func validateSkillSyncConfigInput(in SkillSyncConfigInput) (SkillSyncConfigInput
 		return out, fmt.Errorf("%w: %v", ErrInvalidForm, err)
 	}
 	out.ProxyTimeout = timeout
+	targetServices, err := normalizeSkillSyncTargetServices(in.TargetServices)
+	if err != nil {
+		return out, fmt.Errorf("%w: %v", ErrInvalidForm, err)
+	}
+	out.TargetServices = targetServices
 	return out, nil
+}
+
+func normalizeSkillSyncTargetServices(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, errors.New("targetServices must contain at least 1 service")
+	}
+	if len(raw) > skillSyncTargetServiceLimit {
+		return nil, fmt.Errorf("targetServices must be at most %d services", skillSyncTargetServiceLimit)
+	}
+	names := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for index, item := range raw {
+		name := strings.TrimSpace(item)
+		if name == "" {
+			return nil, fmt.Errorf("targetServices[%d] must not be empty", index)
+		}
+		if utf8.RuneCountInString(name) > skillSyncTargetLimit {
+			return nil, fmt.Errorf("targetServices[%d] must be at most %d chars", index, skillSyncTargetLimit)
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("targetServices[%d] %q is duplicated", index, name)
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+func (c *Core) validateSkillSyncTargetServices(names []string) error {
+	known := []string{}
+	if err := c.DB.Model(&store.ServiceEntity{}).Pluck("k8s_name", &known).Error; err != nil {
+		return err
+	}
+	exists := make(map[string]bool, len(known))
+	for _, name := range known {
+		exists[name] = true
+	}
+	for index, name := range names {
+		if !exists[name] {
+			return fmt.Errorf("%w: targetServices[%d]: service %q does not exist", ErrInvalidForm, index, name)
+		}
+	}
+	return nil
 }
 
 func normalizeSkillSyncBaseURL(raw string) (string, error) {
