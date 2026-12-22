@@ -484,6 +484,7 @@ type SandboxPoolConfigEntity struct {
 func (SandboxPoolConfigEntity) TableName() string { return "sandbox_pool_configs" }
 
 type NacosSkillCursor struct {
+	SourceID        uint      `gorm:"primaryKey;column:source_id;default:1" json:"source"`
 	Namespace       string    `gorm:"primaryKey;size:128" json:"namespace"`
 	SkillName       string    `gorm:"primaryKey;size:64" json:"skillName"`
 	TargetService   string    `gorm:"primaryKey;size:63" json:"target"`
@@ -529,3 +530,17 @@ type NacosSkillSyncConfig struct {
 }
 
 func (NacosSkillSyncConfig) TableName() string { return "nacos_skill_sync_config" }
+
+type NacosSkillSyncSource struct {
+	ID             uint      `gorm:"primaryKey" json:"id"`
+	SortOrder      int       `gorm:"index:idx_source_sort" json:"sortOrder"`
+	ProxyBaseURL   string    `gorm:"size:512" json:"proxyBaseUrl"`
+	Namespace      string    `gorm:"size:128" json:"namespace"`
+	Username       string    `gorm:"size:128" json:"username"`
+	PasswordCipher string    `gorm:"size:512" json:"-"`
+	ProxyTimeout   string    `gorm:"size:16" json:"proxyTimeout"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+func (NacosSkillSyncSource) TableName() string { return "nacos_skill_sync_source" }

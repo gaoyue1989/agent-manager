@@ -45,6 +45,9 @@ func Open(dsn string) (*gorm.DB, error) {
 	if err := dedupPackageVersions(db); err != nil {
 		return nil, fmt.Errorf("dedup package versions: %w", err)
 	}
+	if err := reshapeSkillSyncCursorKey(db); err != nil {
+		return nil, fmt.Errorf("reshape skill sync cursor key: %w", err)
+	}
 	if err := db.AutoMigrate(&OafPackage{}, &ServiceEntity{}, &ServiceEvent{},
 		&PlatformConfigEntity{}, &PlatformConfigEvent{},
 		&User{}, &Workspace{}, &WorkspaceMember{}, &ApiKey{},
@@ -52,7 +55,7 @@ func Open(dsn string) (*gorm.DB, error) {
 		&Skill{}, &SkillVersion{}, &SkillRelease{}, &SkillMarketSource{}, &SkillMarketItem{},
 		&ExportOrderEntity{}, &ExportPackageMarkEntity{}, &WorkspaceRuntimeDefaultEntity{},
 		&SandboxPoolConfigEntity{}, &NacosSkillCursor{}, &ServiceSkillBinding{},
-		&NacosSkillSyncConfig{}); err != nil {
+		&NacosSkillSyncConfig{}, &NacosSkillSyncSource{}); err != nil {
 		return nil, err
 	}
 	return db, nil

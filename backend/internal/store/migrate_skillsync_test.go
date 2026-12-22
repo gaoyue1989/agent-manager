@@ -23,7 +23,7 @@ func newSkillSyncMigrateDB(t *testing.T) *gorm.DB {
 		&ModelConnection{}, &ModelDelivery{},
 		&Skill{}, &SkillVersion{}, &SkillRelease{}, &SkillMarketSource{}, &SkillMarketItem{},
 		&ExportOrderEntity{}, &ExportPackageMarkEntity{}, &WorkspaceRuntimeDefaultEntity{},
-		&NacosSkillSyncConfig{}, &ServiceSkillBinding{}); err != nil {
+		&NacosSkillSyncConfig{}, &NacosSkillSyncSource{}, &NacosSkillCursor{}, &ServiceSkillBinding{}); err != nil {
 		t.Fatal(err)
 	}
 	return db
