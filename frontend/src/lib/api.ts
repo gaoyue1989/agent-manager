@@ -302,6 +302,30 @@ export interface ExportOrderListItem {
 // hasValue 标记是否已配置——三态保存与「已配置」占位以此为准）
 export interface RuntimeDefaultEntry { value?: string; hasValue?: boolean; sensitive: boolean; category: string; }
 
+export interface SkillSyncConfigView {
+  configured: boolean; proxyBaseUrl: string; namespace: string; username: string;
+  passwordConfigured: boolean; proxyTimeout: string; version: number;
+  updatedBy?: string; updatedAt?: string;
+}
+export interface SkillSyncConfigInput {
+  proxyBaseUrl: string; namespace: string; username: string;
+  password: string; proxyTimeout: string; version: number;
+}
+export interface SkillSyncBindingRow {
+  id: number; serviceK8sName: string; skillNamespace: string; skillName: string;
+  versionPin: string; labelPin: string; mode: string; enabled: boolean; note: string;
+  createdAt: string; updatedAt: string;
+}
+export interface SkillSyncTargetsView {
+  schemaVersion: number; generatedAt: string;
+  targets: { service: string; shortName: string; baseUrl: string; storageType: string; syncEnabled: boolean;
+             skills: { namespace: string; name: string; version: string; label: string; mode: string }[] }[];
+}
+export interface SkillSyncCursorRow {
+  namespace: string; skillName: string; target: string; state: string;
+  resolvedVersion: string; appliedVersion: string; appliedName: string; updatedAt: string;
+}
+
 export const api = {
   // 包
   listPackages: (keyword = "", slug = "") =>
@@ -631,6 +655,17 @@ export const api = {
       listSandboxes: (state = "", page = 1, pageSize = 20) =>
         request<SandboxListPage>(`/admin/sandboxes?state=${encodeURIComponent(state)}&page=${page}&pageSize=${pageSize}`),
       deleteSandbox: (id: string) => request(`/admin/sandboxes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    },
+    skillSync: {
+      getConfig: () => request<SkillSyncConfigView>(`/admin/skill-sync/config`),
+      saveConfig: (body: SkillSyncConfigInput) =>
+        request<SkillSyncConfigView>(`/admin/skill-sync/config`, { method: "PUT", body: JSON.stringify(body) }),
+      bindings: () => request<{ schemaVersion: number; bindings: SkillSyncBindingRow[] }>(`/admin/skill-sync/bindings`),
+      saveBindings: (bindings: object[]) =>
+        request<{ count: number; targets: SkillSyncTargetsView }>(`/admin/skill-sync/bindings`,
+          { method: "PUT", body: JSON.stringify({ bindings }) }),
+      targets: () => request<SkillSyncTargetsView>(`/admin/skill-sync/targets`),
+      cursors: () => request<{ schemaVersion: number; rows: SkillSyncCursorRow[] }>(`/admin/skill-sync/cursor`),
     },
   },
 };
