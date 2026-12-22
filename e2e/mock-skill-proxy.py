@@ -5,10 +5,13 @@
 
   GET /api/nacos/ai/skills                      详情（code 为字符串的 JSON 信封，HTTP 恒 200）
   GET /api/nacos/ai/skills/version/download     下载（Content-Type 为 zip 时返回字节，否则返回 JSON 信封）
-  GET /api/nacos/ai/skills/list                 列表（运维/curl 用，同步器不调用）
+  GET /api/nacos/ai/skills/list                 列表（同步器发现全量技能用；分页 + 命名空间过滤）
   GET /__stats                                  请求计数、违例与最近入参
   POST /__preset                                设置技能集与错误队列
   POST /__reset                                 清空状态
+
+列表响应契约：{"code":"0","message":"ok","data":{"total":N,"pageNo":p,"pageSize":s,"skills":[...]}}，
+skills 项为列表项字段集（不含 versions）；pageNo 缺省 1（<=0 → code 20002），pageSize 缺省 10。
 
 入参断言（违反即返回 code=400 并记录到 /__stats 的 violations）：
   method == GET、Content-Type 以 multipart/form-data 开头、body 含 username/password、
@@ -37,9 +40,13 @@ STATE = {
     "skills": [],
     "detailErrors": [],
     "downloadErrors": [],
+    "listErrors": [],
+    "listPageSizeCap": 0,
+    "listBug": "",
     "detail": 0,
     "download": 0,
     "list": 0,
+    "listMaxPageSizeSeen": 0,
     "violations": [],
     "requests": [],
     "namespaces": [],
@@ -51,9 +58,13 @@ def reset_state():
         STATE["skills"] = []
         STATE["detailErrors"] = []
         STATE["downloadErrors"] = []
+        STATE["listErrors"] = []
+        STATE["listPageSizeCap"] = 0
+        STATE["listBug"] = ""
         STATE["detail"] = 0
         STATE["download"] = 0
         STATE["list"] = 0
+        STATE["listMaxPageSizeSeen"] = 0
         STATE["violations"] = []
         STATE["requests"] = []
         STATE["namespaces"] = []
@@ -116,6 +127,26 @@ def detail_data(skill):
         "labels": skill.get("labels", {}),
         "versions": skill.get("versions", []),
         "onlineCnt": len([v for v in skill.get("versions", []) if v.get("status") == "online"]),
+    }
+
+
+def list_item(skill):
+    versions = skill.get("versions", [])
+    return {
+        "namespaceId": skill.get("namespace", "public"),
+        "name": skill.get("name"),
+        "description": skill.get("description", "mock skill"),
+        "enable": bool(skill.get("enable", True)),
+        "labels": skill.get("labels", {}),
+        "onlineCnt": len([v for v in versions if v.get("status") == "online"]),
+        "updateTime": skill.get("updateTime", 1767225600000),
+        "owner": skill.get("owner", "mock-owner"),
+        "bizTags": skill.get("bizTags", ["mock"]),
+        "from": skill.get("from", "local"),
+        "scope": skill.get("scope", "private"),
+        "editingVersion": skill.get("editingVersion"),
+        "reviewingVersion": skill.get("reviewingVersion"),
+        "downloadCount": skill.get("downloadCount", 0),
     }
 
 
@@ -185,11 +216,13 @@ class Handler(BaseHTTPRequestHandler):
                     "detail": STATE["detail"],
                     "download": STATE["download"],
                     "list": STATE["list"],
+                    "listMaxPageSizeSeen": STATE["listMaxPageSizeSeen"],
                     "violations": list(STATE["violations"]),
                     "requests": list(STATE["requests"]),
                     "namespaces": list(STATE["namespaces"]),
                     "pendingDetailErrors": list(STATE["detailErrors"]),
                     "pendingDownloadErrors": list(STATE["downloadErrors"]),
+                    "pendingListErrors": list(STATE["listErrors"]),
                 }
             self._json(snapshot)
             return
@@ -206,10 +239,7 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_download(query)
             return
         if path == LIST_PATH:
-            with LOCK:
-                STATE["list"] += 1
-                skills = [detail_data(skill) for skill in STATE["skills"]]
-            self._write(envelope("0", "ok", {"totalCount": len(skills), "pageItems": skills}))
+            self._handle_list(query)
             return
         self._write(envelope("404", "no such proxy path"))
 
@@ -222,6 +252,9 @@ class Handler(BaseHTTPRequestHandler):
                 STATE["skills"] = payload.get("skills", [])
                 STATE["detailErrors"] = list(payload.get("detailErrors", []))
                 STATE["downloadErrors"] = list(payload.get("downloadErrors", []))
+                STATE["listErrors"] = list(payload.get("listErrors", []))
+                STATE["listPageSizeCap"] = int(payload.get("listPageSizeCap", 0) or 0)
+                STATE["listBug"] = str(payload.get("listBug", "") or "")
             self._json({"ok": True})
             return
         if parsed.path == "/__reset":
@@ -229,6 +262,56 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
             return
         self._json({"ok": False, "message": "unknown control path"}, status=404)
+
+    def _handle_list(self, query):
+        namespace = (query.get("namespaceId") or ["public"])[0]
+        raw_page = (query.get("pageNo") or ["1"])[0]
+        raw_size = (query.get("pageSize") or ["10"])[0]
+        try:
+            page_no = int(raw_page)
+        except ValueError:
+            page_no = 0
+        try:
+            page_size = int(raw_size)
+        except ValueError:
+            page_size = 10
+        if page_no <= 0:
+            self._write(envelope("20002", "parameter validate error",
+                                 "Required parameter 'pageNo' should be positive integer"))
+            return
+        if page_size <= 0:
+            page_size = 10
+        with LOCK:
+            STATE["list"] += 1
+            if page_size > STATE["listMaxPageSizeSeen"]:
+                STATE["listMaxPageSizeSeen"] = page_size
+            queued = next_error("listErrors")
+            cap = STATE["listPageSizeCap"]
+            bug = STATE["listBug"]
+            items = [list_item(skill) for skill in STATE["skills"]
+                     if skill.get("namespace", "public") == namespace]
+        if queued is not None:
+            if queued == "20004":
+                self._write(envelope("20004", "skill not found"))
+                return
+            self._write(envelope(queued, "queued error %s" % queued))
+            return
+        if cap > 0 and page_size > cap:
+            page_size = cap
+        total = len(items)
+        start = (page_no - 1) * page_size
+        end = start + page_size
+        page_items = items[start:end] if start < total else []
+        if bug == "truncate":
+            page_items = []
+        if bug == "dup" and page_no == 2:
+            page_items = items[0:page_size]
+        self._write(envelope("0", "ok", {
+            "total": total,
+            "pageNo": page_no,
+            "pageSize": page_size,
+            "skills": page_items,
+        }))
 
     def _handle_detail(self, query):
         namespace = (query.get("namespaceId") or [""])[0]
