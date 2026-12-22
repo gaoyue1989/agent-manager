@@ -202,7 +202,7 @@ export default function SkillSyncPage() {
         <div className="mt-4 border-t border-gray-100 pt-3">
           <h3 className="text-[13px] font-semibold">目标服务</h3>
           <p data-testid="sync-targets-hint" className="mt-1 text-xs text-gray-500">
-            {"保存后同步器会自动同步该 namespace 下的全部技能，并跟随 `latest` 标签追新版本。真实写入仍受集群环境变量 `NACOS_SYNC_APPLY` / `NACOS_SYNC_ALLOWLIST` / `NACOS_SYNC_EVICT` 控制，页面不可开关。"}
+            {"保存后同步器会自动同步该 namespace 下的全部技能，并跟随 latest 标签追新版本。真实写入仍受集群环境变量 NACOS_SYNC_APPLY / NACOS_SYNC_ALLOWLIST / NACOS_SYNC_EVICT 控制，页面不可开关。"}
           </p>
           <div data-testid="sync-targets-selected" className="mt-2 flex flex-wrap items-center gap-1.5">
             {selectedTargets.map((name) => {
