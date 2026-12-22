@@ -332,6 +332,7 @@ func redactSecret(raw, secret string) string {
 type logEntry struct {
 	level           string
 	cycle           int
+	source          string
 	action          string
 	service         string
 	skill           string
@@ -365,6 +366,7 @@ func (e logEntry) render() string {
 	if e.cycle > 0 {
 		add("cycle", strconv.Itoa(e.cycle))
 	}
+	add("source", e.source)
 	add("action", e.action)
 	add("service", e.service)
 	add("skill", e.skill)

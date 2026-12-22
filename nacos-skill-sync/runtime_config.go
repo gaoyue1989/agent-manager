@@ -18,7 +18,21 @@ const (
 	settingsPasswordMax  = 256
 	fingerprintLength    = 16
 	fingerprintSeparator = "\x00"
+	singleSourceID       = uint64(1)
 )
+
+type sourceRuntime struct {
+	ID          uint64
+	Settings    proxySettings
+	Fingerprint string
+	Proxy       ProxyClient
+}
+
+type sourceProblem struct {
+	ID     uint64
+	Reason string
+	Err    error
+}
 
 type proxySettings struct {
 	BaseURL   string
@@ -125,4 +139,46 @@ func sourceOf(version int64) string {
 		return runtimeSourceControl
 	}
 	return runtimeSourceEnv
+}
+
+func settingsFromRuntimeSource(source RuntimeSource) (proxySettings, error) {
+	if source.ID == 0 {
+		return proxySettings{}, errors.New("source id is required")
+	}
+	return settingsFromControl(&RuntimeConfig{
+		ProxyBaseURL: source.ProxyBaseURL,
+		Namespace:    source.Namespace,
+		Username:     source.Username,
+		Password:     source.Password,
+		ProxyTimeout: source.ProxyTimeout,
+	})
+}
+
+func (s *Syncer) resolveSources(runtime RuntimeResponse) ([]sourceRuntime, []sourceProblem) {
+	sources := []sourceRuntime{}
+	problems := []sourceProblem{}
+	if len(runtime.Sources) > 0 {
+		for index, item := range runtime.Sources {
+			settings, err := settingsFromRuntimeSource(item)
+			if err != nil {
+				id := item.ID
+				if id == 0 {
+					id = uint64(index + 1)
+				}
+				problems = append(problems, sourceProblem{ID: id, Reason: sourceReasonConfigInvalid, Err: err})
+				continue
+			}
+			sources = append(sources, sourceRuntime{ID: item.ID, Settings: settings, Fingerprint: settings.fingerprint()})
+		}
+		return sources, problems
+	}
+	settings, ok, err := s.resolveRuntime(runtime)
+	if err != nil {
+		problems = append(problems, sourceProblem{ID: singleSourceID, Reason: sourceReasonConfigInvalid, Err: err})
+		return sources, problems
+	}
+	if !ok {
+		return sources, problems
+	}
+	return append(sources, sourceRuntime{ID: singleSourceID, Settings: settings, Fingerprint: settings.fingerprint()}), problems
 }

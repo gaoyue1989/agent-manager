@@ -42,6 +42,19 @@ const (
 	evictBurstLimit       = 50
 )
 
+const (
+	gateReasonNameConflict         = "name_conflict"
+	stateBlockedConflict           = "blocked_conflict"
+	upstreamResultConflict         = "name_conflict"
+	cycleResultPartial             = "partial"
+	sourceRoundOK                  = "ok"
+	sourceReasonConfigInvalid      = "config_invalid"
+	sourceReasonListFailed         = "list_failed"
+	sourceReasonRoundAborted       = "round_aborted"
+	sourceReasonBudgetExhausted    = "budget_exhausted"
+	sourceReasonCursorUpsertFailed = "cursor_upsert_failed"
+)
+
 type PlanOptions struct {
 	Apply     bool
 	Allowlist []string
@@ -115,6 +128,8 @@ func gateResultKey(reason string) string {
 	switch reason {
 	case gateReasonDisabled, gateReasonVersionMissing:
 		return reason
+	case gateReasonNameConflict:
+		return upstreamResultConflict
 	case gateReasonNoOnlineVersion:
 		return upstreamNotOnline
 	}

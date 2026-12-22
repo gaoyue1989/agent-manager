@@ -10,6 +10,7 @@ const (
 )
 
 type cursorKey struct {
+	Source    uint64
 	Namespace string
 	SkillName string
 	Target    string
@@ -20,7 +21,10 @@ type cursorIndex map[cursorKey]Cursor
 func newCursorIndex(rows []Cursor) cursorIndex {
 	index := cursorIndex{}
 	for _, row := range rows {
-		index[cursorKey{Namespace: row.Namespace, SkillName: row.SkillName, Target: row.Target}] = row
+		if row.Source == 0 {
+			row.Source = singleSourceID
+		}
+		index[cursorKey{Source: row.Source, Namespace: row.Namespace, SkillName: row.SkillName, Target: row.Target}] = row
 	}
 	return index
 }
@@ -39,6 +43,10 @@ func newCursorChanges() *cursorChanges {
 }
 
 func (c *cursorChanges) set(key cursorKey, row Cursor) {
+	row.Source = key.Source
+	row.Namespace = key.Namespace
+	row.SkillName = key.SkillName
+	row.Target = key.Target
 	if _, exists := c.rows[key]; !exists {
 		c.order = append(c.order, key)
 	}
@@ -57,19 +65,41 @@ func (c *cursorChanges) len() int {
 	return len(c.order)
 }
 
-func countPending(index cursorIndex, changes *cursorChanges) int {
-	states := map[cursorKey]string{}
+type pendingTracker struct {
+	states map[cursorKey]string
+}
+
+func newPendingTracker(index cursorIndex) *pendingTracker {
+	states := make(map[cursorKey]string, len(index))
 	for key, row := range index {
 		states[key] = row.State
 	}
-	for _, row := range changes.list() {
-		states[cursorKey{Namespace: row.Namespace, SkillName: row.SkillName, Target: row.Target}] = row.State
+	return &pendingTracker{states: states}
+}
+
+func (p *pendingTracker) set(key cursorKey, state string) {
+	p.states[key] = state
+}
+
+func (p *pendingTracker) apply(changes *cursorChanges) {
+	if changes == nil {
+		return
 	}
-	pending := 0
-	for _, state := range states {
+	for _, row := range changes.list() {
+		source := row.Source
+		if source == 0 {
+			source = singleSourceID
+		}
+		p.states[cursorKey{Source: source, Namespace: row.Namespace, SkillName: row.SkillName, Target: row.Target}] = row.State
+	}
+}
+
+func (p *pendingTracker) pending() int {
+	count := 0
+	for _, state := range p.states {
 		if state == statePending || state == stateFailed {
-			pending++
+			count++
 		}
 	}
-	return pending
+	return count
 }

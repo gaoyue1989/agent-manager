@@ -29,6 +29,9 @@ func TestCursorRowsCarryConfiguredNamespace(t *testing.T) {
 	if len(rows) != 1 || rows[0].Namespace != "public" {
 		t.Fatalf("rows = %+v, want one published row", rows)
 	}
+	if rows[0].Source != singleSourceID {
+		t.Fatalf("row source = %d, want single source 1", rows[0].Source)
+	}
 }
 
 func TestCursorRowsNeverCarryEmptyNamespace(t *testing.T) {
@@ -179,7 +182,7 @@ func TestCursorGateBlockedRowsAbsentFromUpsertBody(t *testing.T) {
 
 func TestCursorChangesDeduplicatesWithinRound(t *testing.T) {
 	changes := newCursorChanges()
-	key := cursorKey{Namespace: "public", SkillName: "alpha", Target: "oaf-demo"}
+	key := cursorKey{Source: singleSourceID, Namespace: "public", SkillName: "alpha", Target: "oaf-demo"}
 	changes.set(key, Cursor{Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: statePending})
 	changes.set(key, Cursor{Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied})
 	if changes.len() != 1 {
@@ -189,30 +192,70 @@ func TestCursorChangesDeduplicatesWithinRound(t *testing.T) {
 	if len(rows) != 1 || rows[0].State != stateApplied {
 		t.Fatalf("rows = %+v, want last write to win", rows)
 	}
+	if rows[0].Source != singleSourceID {
+		t.Fatalf("row source = %d, want the cursor key source", rows[0].Source)
+	}
 }
 
 func TestCursorIndexLookup(t *testing.T) {
 	rows := []Cursor{{Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied}}
 	index := newCursorIndex(rows)
-	if got := index.get(cursorKey{Namespace: "public", SkillName: "alpha", Target: "oaf-demo"}); got.State != stateApplied {
+	if got := index.get(cursorKey{Source: singleSourceID, Namespace: "public", SkillName: "alpha", Target: "oaf-demo"}); got.State != stateApplied {
 		t.Fatalf("index lookup = %+v", got)
 	}
-	if got := index.get(cursorKey{Namespace: "public", SkillName: "beta", Target: "oaf-demo"}); got.State != "" {
+	if got := index.get(cursorKey{Source: singleSourceID, Namespace: "public", SkillName: "beta", Target: "oaf-demo"}); got.State != "" {
 		t.Fatalf("missing key must yield zero cursor, got %+v", got)
+	}
+	if got := index.get(cursorKey{Source: 2, Namespace: "public", SkillName: "alpha", Target: "oaf-demo"}); got.State != "" {
+		t.Fatalf("other source must not share the cursor, got %+v", got)
+	}
+	if got := index.get(cursorKey{Source: singleSourceID, Namespace: "public", SkillName: "alpha", Target: "oaf-demo"}); got.Source != singleSourceID {
+		t.Fatalf("missing source must normalize to 1, got %+v", got)
 	}
 }
 
-func TestCountPendingIncludesFailedAndPending(t *testing.T) {
+func TestCursorIndexKeepsSourcesApart(t *testing.T) {
+	rows := []Cursor{
+		{Source: 1, Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied},
+		{Source: 2, Namespace: "internal", SkillName: "alpha", Target: "oaf-demo", State: stateBlockedConflict},
+	}
+	index := newCursorIndex(rows)
+	if got := index.get(cursorKey{Source: 1, Namespace: "public", SkillName: "alpha", Target: "oaf-demo"}); got.State != stateApplied {
+		t.Fatalf("source 1 lookup = %+v", got)
+	}
+	if got := index.get(cursorKey{Source: 2, Namespace: "internal", SkillName: "alpha", Target: "oaf-demo"}); got.State != stateBlockedConflict {
+		t.Fatalf("source 2 lookup = %+v", got)
+	}
+	if len(index) != 2 {
+		t.Fatalf("index size = %d, want both sources retained", len(index))
+	}
+}
+
+func TestPendingTrackerCountsFailedAndPending(t *testing.T) {
 	index := newCursorIndex([]Cursor{
 		{Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied},
 		{Namespace: "public", SkillName: "beta", Target: "oaf-demo", State: statePending},
 		{Namespace: "public", SkillName: "gamma", Target: "oaf-demo", State: stateFailed},
 	})
 	changes := newCursorChanges()
-	changes.set(cursorKey{Namespace: "public", SkillName: "delta", Target: "oaf-demo"}, Cursor{
+	changes.set(cursorKey{Source: singleSourceID, Namespace: "public", SkillName: "delta", Target: "oaf-demo"}, Cursor{
 		Namespace: "public", SkillName: "delta", Target: "oaf-demo", State: statePending,
 	})
-	if got := countPending(index, changes); got != 3 {
-		t.Fatalf("pending = %d, want 3", got)
+	tracker := newPendingTracker(index)
+	if got := tracker.pending(); got != 2 {
+		t.Fatalf("pending = %d, want the index snapshot only", got)
+	}
+	tracker.apply(changes)
+	if got := tracker.pending(); got != 3 {
+		t.Fatalf("pending = %d, want 3 after applying the changes", got)
+	}
+	key := cursorKey{Source: 2, Namespace: "internal", SkillName: "alpha", Target: "oaf-demo"}
+	tracker.set(key, stateFailed)
+	if got := tracker.pending(); got != 4 {
+		t.Fatalf("pending = %d, want the tracked cross-source key counted", got)
+	}
+	tracker.set(key, stateApplied)
+	if got := tracker.pending(); got != 3 {
+		t.Fatalf("pending = %d, want the applied transition released", got)
 	}
 }

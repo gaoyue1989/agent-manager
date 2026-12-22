@@ -285,7 +285,6 @@ func newRoundSyncer(cfg Config, proxy ProxyClient, control ControlClient, writer
 	buffer := &bytes.Buffer{}
 	syncer := &Syncer{
 		cfg:     cfg,
-		proxy:   proxy,
 		control: control,
 		writer:  writer,
 		metrics: NewMetrics(),
@@ -303,6 +302,7 @@ func newRoundSyncer(cfg Config, proxy ProxyClient, control ControlClient, writer
 		syncer.envProxyOK = true
 	}
 	syncer.envProxy = normalizeProxySettings(syncer.envProxy)
+	syncer.proxy = proxy
 	syncer.proxyFingerprint = syncer.envProxy.fingerprint()
 	syncer.runtimeSource = runtimeSourceEnv
 	syncer.buildProxy = func(proxySettings) ProxyClient { return proxy }
@@ -447,7 +447,7 @@ func TestJitterWithinBounds(t *testing.T) {
 	}
 }
 
-func TestMetricsRenderListsAllElevenMetrics(t *testing.T) {
+func TestMetricsRenderListsAllFifteenMetrics(t *testing.T) {
 	metrics := NewMetrics()
 	metrics.CycleTotal("ok")
 	metrics.CycleDuration(2 * time.Second)
@@ -460,6 +460,10 @@ func TestMetricsRenderListsAllElevenMetrics(t *testing.T) {
 	metrics.BatchTotal("oaf-demo", "ok")
 	metrics.ConfigVersion(2)
 	metrics.Discovered(7)
+	metrics.Sources(2)
+	metrics.SourceRound(sourceRoundOK)
+	metrics.SourceInvalid(sourceReasonConfigInvalid)
+	metrics.ConflictTotal()
 	text := metrics.Render()
 	names := []string{
 		"nacos_skill_sync_cycle_total",
@@ -473,6 +477,10 @@ func TestMetricsRenderListsAllElevenMetrics(t *testing.T) {
 		"nacos_skill_sync_batch_total",
 		"nacos_skill_sync_config_version",
 		"nacos_skill_sync_discovered",
+		"nacos_skill_sync_sources",
+		"nacos_skill_sync_source_rounds_total",
+		"nacos_skill_sync_source_invalid_total",
+		"nacos_skill_sync_conflict_total",
 	}
 	for _, name := range names {
 		if !strings.Contains(text, "# TYPE "+name+" ") {
@@ -491,6 +499,18 @@ func TestMetricsRenderListsAllElevenMetrics(t *testing.T) {
 	if !strings.Contains(text, "nacos_skill_sync_discovered 7") {
 		t.Fatalf("rendered metrics missing discovered gauge:\n%s", text)
 	}
+	if !strings.Contains(text, "nacos_skill_sync_sources 2") {
+		t.Fatalf("rendered metrics missing sources gauge:\n%s", text)
+	}
+	if !strings.Contains(text, `nacos_skill_sync_source_rounds_total{result="ok"} 1`) {
+		t.Fatalf("rendered metrics missing source rounds counter:\n%s", text)
+	}
+	if !strings.Contains(text, `nacos_skill_sync_source_invalid_total{reason="config_invalid"} 1`) {
+		t.Fatalf("rendered metrics missing source invalid counter:\n%s", text)
+	}
+	if !strings.Contains(text, "nacos_skill_sync_conflict_total 1") {
+		t.Fatalf("rendered metrics missing conflict counter:\n%s", text)
+	}
 }
 
 func TestMetricsLabelValuesFollowContract(t *testing.T) {
@@ -501,7 +521,7 @@ func TestMetricsLabelValuesFollowContract(t *testing.T) {
 	} {
 		metrics.SkillTotal(action)
 	}
-	for _, result := range []string{"ok", "not_found", "auth", "config", "retry", "error", "disabled", "version_missing", "version_not_online"} {
+	for _, result := range []string{"ok", "not_found", "auth", "config", "retry", "error", "disabled", "version_missing", "version_not_online", "name_conflict"} {
 		metrics.UpstreamTotal(result)
 	}
 	for _, reason := range []string{"not_s3", "unreachable", "read_only"} {
@@ -511,15 +531,18 @@ func TestMetricsLabelValuesFollowContract(t *testing.T) {
 	metrics.BatchTotal("oaf-demo", "failed")
 	metrics.CycleTotal("ok")
 	metrics.CycleTotal("error")
+	metrics.CycleTotal(cycleResultPartial)
 	text := metrics.Render()
 	expectedSamples := []string{
 		`nacos_skill_sync_skill_total{action="blocked"} 1`,
 		`nacos_skill_sync_skill_total{action="would_push"} 1`,
 		`nacos_skill_sync_upstream_total{result="version_not_online"} 1`,
 		`nacos_skill_sync_upstream_total{result="disabled"} 1`,
+		`nacos_skill_sync_upstream_total{result="name_conflict"} 1`,
 		`nacos_skill_sync_target_unavailable_total{reason="read_only"} 1`,
 		`nacos_skill_sync_batch_total{service="oaf-demo",result="failed"} 1`,
 		`nacos_skill_sync_cycle_total{result="error"} 1`,
+		`nacos_skill_sync_cycle_total{result="partial"} 1`,
 	}
 	for _, sample := range expectedSamples {
 		if !strings.Contains(text, sample) {

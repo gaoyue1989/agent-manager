@@ -16,31 +16,90 @@ const (
 	maxBackoffShift        = 4
 	maxBackoffFloor        = 5 * time.Minute
 	suspectedGetBodyReason = "suspected_get_body_not_forwarded"
+	minSourceBudget        = 10 * time.Second
+	unboundedBudget        = time.Duration(1) << 62
 )
 
 type CycleReport struct {
-	Targets, Skills, Hits, Pushed, Failed, SkippedNotS3, UpstreamGone, WouldPush int
-	Blocked, BlockedDisabled, BlockedNotOnline, Discovered                       int
-	Batches                                                                      int
-	Duration                                                                     time.Duration
+	Targets          int
+	Skills           int
+	Hits             int
+	Pushed           int
+	Failed           int
+	SkippedNotS3     int
+	UpstreamGone     int
+	WouldPush        int
+	Blocked          int
+	BlockedDisabled  int
+	BlockedNotOnline int
+	Discovered       int
+	Sources          int
+	SourcesInvalid   int
+	BlockedConflict  int
+	Batches          int
+	Duration         time.Duration
+}
+
+type sourceRoundError struct {
+	Result string
+	Err    error
+}
+
+func (e *sourceRoundError) Error() string {
+	return e.Err.Error()
+}
+
+func (e *sourceRoundError) Unwrap() error {
+	return e.Err
+}
+
+func sourceRoundResult(err error) string {
+	var roundErr *sourceRoundError
+	if errors.As(err, &roundErr) {
+		return roundErr.Result
+	}
+	return sourceReasonRoundAborted
+}
+
+type claimTable struct {
+	owners map[string]uint64
+}
+
+func newClaimTable() *claimTable {
+	return &claimTable{owners: map[string]uint64{}}
+}
+
+func (c *claimTable) claim(id uint64, skills []SkillDetail) {
+	for _, item := range skills {
+		if _, exists := c.owners[item.Name]; exists {
+			continue
+		}
+		c.owners[item.Name] = id
+	}
+}
+
+func (c *claimTable) owner(name string) uint64 {
+	return c.owners[name]
 }
 
 type Syncer struct {
-	cfg      Config
-	proxy    ProxyClient
-	control  ControlClient
-	writer   BatchWriter
-	metrics  *Metrics
-	log      *log.Logger
-	running  atomic.Bool
-	failures int
-	cycle    int
-	round    func(context.Context) (CycleReport, error)
-	wait     func(context.Context, time.Duration)
+	cfg         Config
+	sources     map[uint64]*sourceRuntime
+	sourceOrder []uint64
+	control     ControlClient
+	writer      BatchWriter
+	metrics     *Metrics
+	log         *log.Logger
+	running     atomic.Bool
+	failures    int
+	cycle       int
+	round       func(context.Context) (CycleReport, error)
+	wait        func(context.Context, time.Duration)
 
 	envProxy         proxySettings
 	envProxyOK       bool
 	buildProxy       func(proxySettings) ProxyClient
+	proxy            ProxyClient
 	proxyFingerprint string
 	runtimeSource    string
 	configVersion    int64
@@ -118,9 +177,27 @@ func durationMillis(d time.Duration) string {
 	return strconv.FormatInt(d.Milliseconds(), 10)
 }
 
+func sourceID(id uint64) string {
+	return strconv.FormatUint(id, 10)
+}
+
+func (s *Syncer) redactAll(text string) string {
+	out := redactSecret(text, s.cfg.ProxyPassword)
+	if s.envProxyOK {
+		out = redactSecret(out, s.envProxy.Password)
+	}
+	for _, source := range s.sources {
+		if source == nil {
+			continue
+		}
+		out = redactSecret(out, source.Settings.Password)
+	}
+	return out
+}
+
 func (s *Syncer) writeLog(entry logEntry) {
 	entry.cycle = s.cycle
-	entry.err = redactSecret(entry.err, s.cfg.ProxyPassword)
+	entry.err = s.redactAll(entry.err)
 	s.log.Print(entry.render())
 }
 
@@ -156,7 +233,7 @@ func (s *Syncer) Loop(ctx context.Context) {
 			wait := backoff(s.cfg.Interval, s.failures)
 			s.log.Printf("%s failures=%d backoff=%s", logEntry{
 				level: levelError,
-				err:   redactSecret(err.Error(), s.cfg.ProxyPassword),
+				err:   s.redactAll(err.Error()),
 			}.render(), s.failures, wait)
 			s.waitFor(ctx, wait)
 			continue
@@ -166,8 +243,13 @@ func (s *Syncer) Loop(ctx context.Context) {
 	}
 }
 
-func (s *Syncer) planOptions() PlanOptions {
-	return PlanOptions{Apply: s.cfg.Apply, Allowlist: s.cfg.Allowlist, Namespace: s.cfg.Namespace, Evict: s.cfg.Evict}
+func (s *Syncer) planOptions(source sourceRuntime) PlanOptions {
+	return PlanOptions{
+		Apply:     s.cfg.Apply,
+		Allowlist: s.cfg.Allowlist,
+		Namespace: source.Settings.Namespace,
+		Evict:     s.cfg.Evict,
+	}
 }
 
 func (s *Syncer) finishCycle(report *CycleReport, started time.Time, result string, pending int) {
@@ -176,7 +258,7 @@ func (s *Syncer) finishCycle(report *CycleReport, started time.Time, result stri
 	s.metrics.CycleTotal(result)
 	s.metrics.CycleDuration(elapsed)
 	s.metrics.Pending(pending)
-	if result == upstreamResultOK {
+	if result == upstreamResultOK || result == cycleResultPartial {
 		s.metrics.LastSuccess(time.Now().UTC())
 	}
 }
@@ -195,27 +277,79 @@ func (s *Syncer) resolveRuntime(resp RuntimeResponse) (proxySettings, bool, erro
 	return proxySettings{}, false, nil
 }
 
-func (s *Syncer) applySettings(next proxySettings, version int64) {
-	fingerprint := next.fingerprint()
-	if s.proxy != nil && fingerprint == s.proxyFingerprint {
+func (s *Syncer) applySources(sources []sourceRuntime, version int64) {
+	if s.sources == nil {
+		s.sources = map[uint64]*sourceRuntime{}
+	}
+	active := make(map[uint64]bool, len(sources))
+	order := make([]uint64, 0, len(sources))
+	for index := range sources {
+		item := sources[index]
+		active[item.ID] = true
+		order = append(order, item.ID)
+		if existing, ok := s.sources[item.ID]; ok && existing != nil && existing.Proxy != nil && existing.Fingerprint == item.Fingerprint {
+			continue
+		}
+		next := item
+		reused := false
+		if s.proxy != nil && s.proxyFingerprint == item.Fingerprint {
+			next.Proxy = s.proxy
+			reused = true
+		} else {
+			next.Proxy = s.buildProxy(item.Settings)
+		}
+		s.sources[item.ID] = &next
+		if !reused {
+			s.writeLog(logEntry{
+				action:     "config_applied",
+				gateReason: sourceOf(version),
+				source:     sourceID(item.ID),
+				revision:   strconv.FormatInt(version, 10),
+				namespace:  item.Settings.Namespace,
+				durationMs: durationMillis(item.Settings.Timeout),
+			})
+		}
+	}
+	for id := range s.sources {
+		if !active[id] {
+			delete(s.sources, id)
+		}
+	}
+	s.sourceOrder = order
+	s.runtimeSource = sourceOf(version)
+	s.configVersion = version
+	if len(sources) == 0 {
 		return
 	}
-	s.proxy = s.buildProxy(next)
-	s.proxyFingerprint = fingerprint
-	s.runtimeSource = sourceOf(version)
-	s.cfg.ProxyBaseURL = next.BaseURL
-	s.cfg.ProxyUsername = next.Username
-	s.cfg.ProxyPassword = next.Password
-	s.cfg.Namespace = next.Namespace
-	s.cfg.ProxyTimeout = next.Timeout
-	s.configVersion = version
-	s.writeLog(logEntry{
-		action:     "config_applied",
-		gateReason: s.runtimeSource,
-		revision:   strconv.FormatInt(version, 10),
-		namespace:  next.Namespace,
-		durationMs: durationMillis(next.Timeout),
-	})
+	first := sources[0].Settings
+	if entry, ok := s.sources[sources[0].ID]; ok && entry != nil {
+		s.proxy = entry.Proxy
+		s.proxyFingerprint = entry.Fingerprint
+	}
+	s.cfg.ProxyBaseURL = first.BaseURL
+	s.cfg.ProxyUsername = first.Username
+	s.cfg.ProxyPassword = first.Password
+	s.cfg.Namespace = first.Namespace
+	s.cfg.ProxyTimeout = first.Timeout
+}
+
+func (s *Syncer) applySettings(next proxySettings, version int64) {
+	s.applySources([]sourceRuntime{{ID: singleSourceID, Settings: next, Fingerprint: next.fingerprint()}}, version)
+}
+
+func remainingBudget(ctx context.Context) time.Duration {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return unboundedBudget
+	}
+	return time.Until(deadline)
+}
+
+func orderedTargets(targets []Target) []Target {
+	ordered := make([]Target, len(targets))
+	copy(ordered, targets)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Service < ordered[j].Service })
+	return ordered
 }
 
 func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
@@ -228,6 +362,7 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 	runtime, err := s.control.Runtime(roundCtx)
 	if errors.Is(err, ErrRuntimeUnsupported) {
 		runtime.Config = nil
+		runtime.Sources = nil
 		err = nil
 	}
 	if err != nil {
@@ -235,26 +370,42 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 		s.writeLog(logEntry{level: levelError, action: "targets", err: err.Error()})
 		return report, err
 	}
-	next, ok, resolveErr := s.resolveRuntime(runtime)
-	if resolveErr != nil {
-		s.metrics.UpstreamTotal(upstreamResultConfig)
-		s.finishCycle(&report, started, upstreamResultError, 0)
-		s.writeLog(logEntry{level: levelError, action: "config_invalid", err: resolveErr.Error()})
-		return report, resolveErr
+	sources, problems := s.resolveSources(runtime)
+	report.SourcesInvalid = len(problems)
+	for _, problem := range problems {
+		s.metrics.SourceInvalid(problem.Reason)
+		s.writeLog(logEntry{
+			level: levelError, action: "source_invalid", source: sourceID(problem.ID),
+			gateReason: problem.Reason, err: problem.Err.Error(),
+		})
 	}
-	if !ok {
+	if len(sources) == 0 {
+		if len(problems) > 0 {
+			s.metrics.Sources(0)
+			s.metrics.UpstreamTotal(upstreamResultConfig)
+			s.finishCycle(&report, started, upstreamResultError, 0)
+			s.writeLog(logEntry{level: levelError, action: "config_invalid", err: problems[0].Err.Error()})
+			return report, problems[0].Err
+		}
 		s.runtimeSource = ""
 		s.metrics.ConfigVersion(0)
+		s.metrics.Sources(0)
 		s.writeLog(logEntry{action: "config_missing", durationMs: durationMillis(time.Since(started))})
 		s.finishCycle(&report, started, upstreamResultIdle, 0)
 		return report, nil
 	}
-	s.applySettings(next, runtime.ConfigVersion)
+	s.applySources(sources, runtime.ConfigVersion)
 	s.metrics.ConfigVersion(runtime.ConfigVersion)
+	s.metrics.Sources(len(sources))
 	s.metrics.Targets(len(runtime.Targets))
+	report.Sources = len(sources)
+	result := upstreamResultOK
+	if report.SourcesInvalid > 0 {
+		result = cycleResultPartial
+	}
 	if len(runtime.Targets) == 0 {
 		s.writeLog(logEntry{action: "targets_empty", durationMs: durationMillis(time.Since(started))})
-		s.finishCycle(&report, started, upstreamResultOK, 0)
+		s.finishCycle(&report, started, result, 0)
 		return report, nil
 	}
 	report.Targets = len(runtime.Targets)
@@ -265,8 +416,75 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 		return report, err
 	}
 	index := newCursorIndex(cursors)
-	changes := newCursorChanges()
-	skillSet, err := discoverSkills(roundCtx, s.proxy, s.cfg.Namespace)
+	tracker := newPendingTracker(index)
+	claims := newClaimTable()
+	targets := orderedTargets(runtime.Targets)
+	failures := 0
+	successes := 0
+	var firstErr error
+	for position, source := range sources {
+		if position > 0 && remainingBudget(roundCtx) < minSourceBudget {
+			s.metrics.SourceRound(sourceReasonBudgetExhausted)
+			s.writeLog(logEntry{
+				level: levelWarn, action: "source_skipped", source: sourceID(source.ID),
+				gateReason: sourceReasonBudgetExhausted,
+				err:        "remaining round budget is below " + minSourceBudget.String(),
+			})
+			failures++
+			if firstErr == nil {
+				firstErr = errors.New("round budget exhausted before source " + sourceID(source.ID))
+			}
+			continue
+		}
+		changes := newCursorChanges()
+		if roundErr := s.runSourceRound(roundCtx, source, targets, index, changes, claims, &report); roundErr != nil {
+			s.metrics.SourceRound(sourceRoundResult(roundErr))
+			failures++
+			if firstErr == nil {
+				firstErr = roundErr
+			}
+			continue
+		}
+		if flushErr := s.flushCursors(roundCtx, changes); flushErr != nil {
+			s.metrics.SourceRound(sourceReasonCursorUpsertFailed)
+			s.writeLog(logEntry{
+				level: levelError, action: "cursor_upsert", source: sourceID(source.ID), err: flushErr.Error(),
+			})
+			failures++
+			if firstErr == nil {
+				firstErr = flushErr
+			}
+			continue
+		}
+		tracker.apply(changes)
+		s.metrics.SourceRound(sourceRoundOK)
+		successes++
+	}
+	if failures > 0 {
+		result = cycleResultPartial
+	}
+	if successes == 0 {
+		result = upstreamResultError
+	}
+	s.finishCycle(&report, started, result, tracker.pending())
+	if result == upstreamResultError {
+		failure := firstErr
+		if failure == nil {
+			failure = errors.New("round aborted: no source completed")
+		}
+		s.writeLog(logEntry{level: levelError, action: "round_aborted", err: failure.Error()})
+		return report, failure
+	}
+	s.log.Printf("ts=%s level=%s cycle=%d action=round_summary targets=%d skills=%d hits=%d pushed=%d wouldPush=%d blocked=%d failed=%d skipped=%d batches=%d discovered=%d sources=%d sourcesInvalid=%d conflict=%d durationMs=%s",
+		stamp(), levelInfo, s.cycle, report.Targets, report.Skills, report.Hits, report.Pushed,
+		report.WouldPush, report.Blocked, report.Failed, report.SkippedNotS3, report.Batches,
+		report.Discovered, report.Sources, report.SourcesInvalid, report.BlockedConflict, durationMillis(report.Duration))
+	return report, nil
+}
+
+func (s *Syncer) runSourceRound(ctx context.Context, source sourceRuntime, targets []Target, index cursorIndex, changes *cursorChanges, claims *claimTable, report *CycleReport) error {
+	namespace := source.Settings.Namespace
+	skillSet, err := discoverSkills(ctx, source.Proxy, namespace)
 	if err != nil {
 		listResult := upstreamResultError
 		if errors.Is(err, ErrProxyAuth) {
@@ -276,49 +494,42 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 			listResult = upstreamResultConfig
 		}
 		s.metrics.UpstreamTotal(listResult)
-		s.finishCycle(&report, started, upstreamResultError, 0)
 		s.writeLog(logEntry{
-			level: levelError, action: "list_failed", namespace: s.cfg.Namespace,
+			level: levelError, action: "list_failed", source: sourceID(source.ID), namespace: namespace,
 			gateReason: abortReason(err), err: err.Error(),
 		})
-		return report, err
+		return &sourceRoundError{Result: sourceReasonListFailed, Err: err}
 	}
-	report.Discovered = len(skillSet.Skills)
-	s.metrics.Discovered(len(skillSet.Skills))
+	claims.claim(source.ID, skillSet.Skills)
+	report.Discovered += len(skillSet.Skills)
+	s.metrics.Discovered(report.Discovered)
 	s.writeLog(logEntry{
-		action: "skills_discovered", namespace: s.cfg.Namespace,
+		action: "skills_discovered", source: sourceID(source.ID), namespace: namespace,
 		count: strconv.Itoa(len(skillSet.Skills)), pages: strconv.Itoa(skillSet.Pages),
 	})
 	cache := newDetailCache()
-	ordered := make([]Target, len(runtime.Targets))
-	copy(ordered, runtime.Targets)
-	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Service < ordered[j].Service })
-	for _, target := range ordered {
-		if err := s.syncTarget(roundCtx, target, skillSet, index, changes, cache, &report); err != nil {
-			s.finishCycle(&report, started, upstreamResultError, 0)
-			s.writeLog(logEntry{level: levelError, action: "round_aborted", service: target.Service, err: err.Error()})
-			return report, err
+	for _, target := range targets {
+		if err := s.syncTarget(ctx, source, target, skillSet, index, changes, cache, claims, report); err != nil {
+			s.writeLog(logEntry{
+				level: levelError, action: "round_aborted", source: sourceID(source.ID),
+				service: target.Service, err: err.Error(),
+			})
+			return &sourceRoundError{Result: sourceReasonRoundAborted, Err: err}
 		}
 	}
-	if roundCtx.Err() != nil {
-		s.finishCycle(&report, started, upstreamResultError, 0)
-		s.writeLog(logEntry{level: levelError, action: "round_aborted", err: roundCtx.Err().Error()})
-		return report, roundCtx.Err()
+	if err := ctx.Err(); err != nil {
+		return &sourceRoundError{Result: sourceReasonRoundAborted, Err: err}
 	}
-	pending := countPending(index, changes)
-	if rows := changes.list(); len(rows) > 0 {
-		if _, err := s.control.UpsertCursors(roundCtx, rows); err != nil {
-			s.finishCycle(&report, started, upstreamResultError, pending)
-			s.writeLog(logEntry{level: levelError, action: "cursor_upsert", err: err.Error()})
-			return report, err
-		}
+	return nil
+}
+
+func (s *Syncer) flushCursors(ctx context.Context, changes *cursorChanges) error {
+	rows := changes.list()
+	if len(rows) == 0 {
+		return nil
 	}
-	s.finishCycle(&report, started, upstreamResultOK, pending)
-	s.log.Printf("ts=%s level=%s cycle=%d action=round_summary targets=%d skills=%d hits=%d pushed=%d wouldPush=%d blocked=%d failed=%d skipped=%d batches=%d discovered=%d durationMs=%s",
-		stamp(), levelInfo, s.cycle, report.Targets, report.Skills, report.Hits, report.Pushed,
-		report.WouldPush, report.Blocked, report.Failed, report.SkippedNotS3, report.Batches,
-		report.Discovered, durationMillis(report.Duration))
-	return report, nil
+	_, err := s.control.UpsertCursors(ctx, rows)
+	return err
 }
 
 func observedVersions(detail SkillDetail) string {
@@ -336,7 +547,9 @@ func abortReason(err error) string {
 	return ""
 }
 
-func (s *Syncer) syncTarget(ctx context.Context, target Target, set SkillSet, index cursorIndex, changes *cursorChanges, cache *detailCache, report *CycleReport) error {
+func (s *Syncer) syncTarget(ctx context.Context, source sourceRuntime, target Target, set SkillSet, index cursorIndex, changes *cursorChanges, cache *detailCache, claims *claimTable, report *CycleReport) error {
+	namespace := source.Settings.Namespace
+	origin := sourceID(source.ID)
 	if target.StorageType != storageTypeS3 || !target.SyncEnabled {
 		reason := unavailableNotS3
 		if target.StorageType == storageTypeS3 {
@@ -348,8 +561,8 @@ func (s *Syncer) syncTarget(ctx context.Context, target Target, set SkillSet, in
 			report.SkippedNotS3++
 			s.metrics.SkillTotal(string(ActionSkippedNotS3))
 			s.writeLog(logEntry{
-				action: string(ActionSkippedNotS3), service: target.Service, skill: item.Name,
-				namespace: s.cfg.Namespace, gateReason: reason,
+				action: string(ActionSkippedNotS3), source: origin, service: target.Service, skill: item.Name,
+				namespace: namespace, gateReason: reason,
 			})
 		}
 		return nil
@@ -357,11 +570,15 @@ func (s *Syncer) syncTarget(ctx context.Context, target Target, set SkillSet, in
 	pending := []pendingSkill{}
 	for _, item := range set.Skills {
 		name := item.Name
-		key := cursorKey{Namespace: s.cfg.Namespace, SkillName: name, Target: target.Service}
+		key := cursorKey{Source: source.ID, Namespace: namespace, SkillName: name, Target: target.Service}
 		current := index.get(key)
 		report.Skills++
 		if !item.Enable {
-			s.recordBlocked(target, name, Decision{Action: ActionBlocked, Reason: gateReasonDisabled, EffectiveNS: s.cfg.Namespace}, item, report)
+			s.recordBlocked(source, target, name, Decision{Action: ActionBlocked, Reason: gateReasonDisabled, EffectiveNS: namespace}, item, report)
+			continue
+		}
+		if owner := claims.owner(name); owner != 0 && owner != source.ID {
+			s.recordConflict(source, target, name, owner, key, current, changes, report)
 			continue
 		}
 		latest := strings.TrimSpace(item.Labels[latestLabelName])
@@ -370,18 +587,18 @@ func (s *Syncer) syncTarget(ctx context.Context, target Target, set SkillSet, in
 			s.metrics.SkillTotal(string(ActionHit))
 			s.metrics.UpstreamTotal(upstreamResultOK)
 			s.writeLog(logEntry{
-				action: string(ActionHit), service: target.Service, skill: name,
-				namespace: s.cfg.Namespace, resolvedVersion: latest, appliedVersion: current.AppliedVersion,
+				action: string(ActionHit), source: origin, service: target.Service, skill: name,
+				namespace: namespace, resolvedVersion: latest, appliedVersion: current.AppliedVersion,
 			})
 			continue
 		}
-		detail, detailErr := cache.get(ctx, s.proxy, s.cfg.Namespace, name)
+		detail, detailErr := cache.get(ctx, source.Proxy, namespace, name)
 		if detailErr != nil {
 			if errors.Is(detailErr, ErrProxyAuth) || errors.Is(detailErr, ErrProxyConfig) {
 				s.metrics.UpstreamTotal(upstreamResultForError(detailErr))
 				s.writeLog(logEntry{
-					level: levelError, action: "round_aborted", service: target.Service,
-					skill: name, namespace: s.cfg.Namespace, gateReason: abortReason(detailErr), err: detailErr.Error(),
+					level: levelError, action: "round_aborted", source: origin, service: target.Service,
+					skill: name, namespace: namespace, gateReason: abortReason(detailErr), err: detailErr.Error(),
 				})
 				return detailErr
 			}
@@ -389,27 +606,27 @@ func (s *Syncer) syncTarget(ctx context.Context, target Target, set SkillSet, in
 			s.metrics.SkillTotal(string(ActionPushFailed))
 			s.metrics.UpstreamTotal(upstreamResultError)
 			s.writeLog(logEntry{
-				level: levelWarn, action: string(ActionPushFailed), service: target.Service,
-				skill: name, namespace: s.cfg.Namespace, err: detailErr.Error(),
+				level: levelWarn, action: string(ActionPushFailed), source: origin, service: target.Service,
+				skill: name, namespace: namespace, err: detailErr.Error(),
 			})
 			continue
 		}
-		decision := Decide(target, name, detail, nil, current, s.planOptions())
+		decision := Decide(target, name, detail, nil, current, s.planOptions(source))
 		switch decision.Action {
 		case ActionBlocked:
-			s.recordBlocked(target, name, decision, detail, report)
+			s.recordBlocked(source, target, name, decision, detail, report)
 			continue
 		case ActionHit:
 			report.Hits++
 			s.metrics.SkillTotal(string(ActionHit))
 			s.metrics.UpstreamTotal(upstreamResultOK)
 			s.writeLog(logEntry{
-				action: string(ActionHit), service: target.Service, skill: name, namespace: decision.EffectiveNS,
+				action: string(ActionHit), source: origin, service: target.Service, skill: name, namespace: decision.EffectiveNS,
 				resolvedVersion: decision.Resolved, appliedVersion: current.AppliedVersion,
 			})
 			continue
 		case ActionUpstreamGone, ActionWouldEvict:
-			s.handleEvict(ctx, target, name, key, current, decision, changes, report)
+			s.handleEvict(ctx, source, target, name, key, current, decision, changes, report)
 			continue
 		}
 		if !decision.NeedPush {
@@ -417,63 +634,57 @@ func (s *Syncer) syncTarget(ctx context.Context, target Target, set SkillSet, in
 			s.metrics.SkillTotal(string(ActionWouldPush))
 			s.metrics.UpstreamTotal(upstreamResultOK)
 			row := current
-			row.Namespace = key.Namespace
-			row.SkillName = key.SkillName
-			row.Target = key.Target
 			row.ResolvedVersion = decision.Resolved
 			row.State = statePending
 			row.LastError = ""
 			changes.set(key, row)
 			s.writeLog(logEntry{
-				action: string(ActionWouldPush), service: target.Service, skill: name, namespace: decision.EffectiveNS,
+				action: string(ActionWouldPush), source: origin, service: target.Service, skill: name, namespace: decision.EffectiveNS,
 				resolvedVersion: decision.Resolved, gateReason: decision.Reason,
 			})
 			continue
 		}
 		s.metrics.UpstreamTotal(upstreamResultOK)
-		zipResult, downloadErr := s.proxy.Download(ctx, s.cfg.Namespace, name, decision.Resolved)
+		zipResult, downloadErr := source.Proxy.Download(ctx, namespace, name, decision.Resolved)
 		if downloadErr != nil {
 			if errors.Is(downloadErr, ErrUpstreamNotFound) {
-				s.handleEvict(ctx, target, name, key, current, Decide(target, name, SkillDetail{}, downloadErr, current, s.planOptions()), changes, report)
+				s.handleEvict(ctx, source, target, name, key, current, Decide(target, name, SkillDetail{}, downloadErr, current, s.planOptions(source)), changes, report)
 				continue
 			}
 			if errors.Is(downloadErr, ErrProxyAuth) || errors.Is(downloadErr, ErrProxyConfig) {
 				s.metrics.UpstreamTotal(upstreamResultForError(downloadErr))
 				s.writeLog(logEntry{
-					level: levelError, action: "round_aborted", service: target.Service, skill: name,
-					namespace: s.cfg.Namespace, gateReason: abortReason(downloadErr), err: downloadErr.Error(),
+					level: levelError, action: "round_aborted", source: origin, service: target.Service, skill: name,
+					namespace: namespace, gateReason: abortReason(downloadErr), err: downloadErr.Error(),
 				})
 				return downloadErr
 			}
 			report.Failed++
 			s.metrics.UpstreamTotal(upstreamResultError)
 			s.writeLog(logEntry{
-				level: levelWarn, action: string(ActionPushFailed), service: target.Service, skill: name,
-				namespace: s.cfg.Namespace, err: downloadErr.Error(),
+				level: levelWarn, action: string(ActionPushFailed), source: origin, service: target.Service, skill: name,
+				namespace: namespace, err: downloadErr.Error(),
 			})
 			continue
 		}
 		s.metrics.UpstreamTotal(upstreamResultOK)
 		if zipResult.ResolvedVersion != decision.Resolved {
 			s.writeLog(logEntry{
-				level: levelWarn, action: "resolved_version_mismatch", service: target.Service, skill: name,
-				namespace: s.cfg.Namespace, resolvedVersion: zipResult.ResolvedVersion, observedVersion: decision.Resolved,
+				level: levelWarn, action: "resolved_version_mismatch", source: origin, service: target.Service, skill: name,
+				namespace: namespace, resolvedVersion: zipResult.ResolvedVersion, observedVersion: decision.Resolved,
 			})
 		}
 		if err := checkZip(name, zipResult.Bytes, s.cfg.MaxZipBytes); err != nil {
 			report.Failed++
 			s.metrics.SkillTotal(string(ActionPushFailed))
 			row := current
-			row.Namespace = key.Namespace
-			row.SkillName = key.SkillName
-			row.Target = key.Target
 			row.ResolvedVersion = decision.Resolved
 			row.State = stateFailed
 			row.LastError = err.Error()
 			changes.set(key, row)
 			s.writeLog(logEntry{
-				level: levelWarn, action: string(ActionPushFailed), service: target.Service, skill: name,
-				namespace: s.cfg.Namespace, resolvedVersion: decision.Resolved, err: err.Error(),
+				level: levelWarn, action: string(ActionPushFailed), source: origin, service: target.Service, skill: name,
+				namespace: namespace, resolvedVersion: decision.Resolved, err: err.Error(),
 			})
 			continue
 		}
@@ -491,20 +702,21 @@ func (s *Syncer) syncTarget(ctx context.Context, target Target, set SkillSet, in
 			current:         current,
 		})
 	}
-	if err := s.handleAbsent(ctx, target, set, index, changes, report); err != nil {
+	if err := s.handleAbsent(ctx, source, target, set, index, changes, report); err != nil {
 		return err
 	}
-	return s.pushPending(ctx, target, pending, changes, report)
+	return s.pushPending(ctx, source, target, pending, changes, report)
 }
 
-func (s *Syncer) handleAbsent(ctx context.Context, target Target, set SkillSet, index cursorIndex, changes *cursorChanges, report *CycleReport) error {
+func (s *Syncer) handleAbsent(ctx context.Context, source sourceRuntime, target Target, set SkillSet, index cursorIndex, changes *cursorChanges, report *CycleReport) error {
+	namespace := source.Settings.Namespace
 	known := make(map[string]bool, len(set.Skills))
 	for _, item := range set.Skills {
 		known[item.Name] = true
 	}
 	names := []string{}
 	for key, row := range index {
-		if key.Target != target.Service || key.Namespace != s.cfg.Namespace {
+		if key.Source != source.ID || key.Target != target.Service || key.Namespace != namespace {
 			continue
 		}
 		if row.State == stateEvicted || row.AppliedName == "" {
@@ -518,21 +730,21 @@ func (s *Syncer) handleAbsent(ctx context.Context, target Target, set SkillSet, 
 	sort.Strings(names)
 	if len(names) > evictBurstLimit {
 		s.writeLog(logEntry{
-			level: levelWarn, action: "evict_refused", service: target.Service,
-			namespace: s.cfg.Namespace, gateReason: "evict_burst_limit", count: strconv.Itoa(len(names)),
+			level: levelWarn, action: "evict_refused", source: sourceID(source.ID), service: target.Service,
+			namespace: namespace, gateReason: "evict_burst_limit", count: strconv.Itoa(len(names)),
 		})
 		return nil
 	}
 	for _, name := range names {
-		key := cursorKey{Namespace: s.cfg.Namespace, SkillName: name, Target: target.Service}
+		key := cursorKey{Source: source.ID, Namespace: namespace, SkillName: name, Target: target.Service}
 		current := index.get(key)
-		decision := Decide(target, name, SkillDetail{}, ErrUpstreamNotFound, current, s.planOptions())
-		s.handleEvict(ctx, target, name, key, current, decision, changes, report)
+		decision := Decide(target, name, SkillDetail{}, ErrUpstreamNotFound, current, s.planOptions(source))
+		s.handleEvict(ctx, source, target, name, key, current, decision, changes, report)
 	}
 	return nil
 }
 
-func (s *Syncer) recordBlocked(target Target, name string, decision Decision, detail SkillDetail, report *CycleReport) {
+func (s *Syncer) recordBlocked(source sourceRuntime, target Target, name string, decision Decision, detail SkillDetail, report *CycleReport) {
 	report.Blocked++
 	if decision.Reason == gateReasonDisabled {
 		report.BlockedDisabled++
@@ -543,25 +755,43 @@ func (s *Syncer) recordBlocked(target Target, name string, decision Decision, de
 	s.metrics.SkillTotal(string(ActionBlocked))
 	s.metrics.UpstreamTotal(gateResultKey(decision.Reason))
 	s.writeLog(logEntry{
-		action: string(ActionBlocked), service: target.Service, skill: name, namespace: decision.EffectiveNS,
-		resolvedVersion: decision.Resolved, observedVersion: observedVersions(detail), gateReason: decision.Reason,
+		action: string(ActionBlocked), source: sourceID(source.ID), service: target.Service, skill: name,
+		namespace: decision.EffectiveNS, resolvedVersion: decision.Resolved,
+		observedVersion: observedVersions(detail), gateReason: decision.Reason,
 	})
 }
 
-func (s *Syncer) handleEvict(ctx context.Context, target Target, name string, key cursorKey, current Cursor, decision Decision, changes *cursorChanges, report *CycleReport) {
+func (s *Syncer) recordConflict(source sourceRuntime, target Target, name string, owner uint64, key cursorKey, current Cursor, changes *cursorChanges, report *CycleReport) {
+	lastError := gateReasonNameConflict + ": owned by source " + sourceID(owner)
+	if current.State != stateBlockedConflict || current.LastError != lastError {
+		row := current
+		row.State = stateBlockedConflict
+		row.LastError = lastError
+		changes.set(key, row)
+	}
+	report.Blocked++
+	report.BlockedConflict++
+	s.metrics.SkillTotal(string(ActionBlocked))
+	s.metrics.UpstreamTotal(gateResultKey(gateReasonNameConflict))
+	s.metrics.ConflictTotal()
+	s.writeLog(logEntry{
+		action: string(ActionBlocked), source: sourceID(source.ID), service: target.Service, skill: name,
+		namespace: key.Namespace, gateReason: gateReasonNameConflict, err: lastError,
+	})
+}
+
+func (s *Syncer) handleEvict(ctx context.Context, source sourceRuntime, target Target, name string, key cursorKey, current Cursor, decision Decision, changes *cursorChanges, report *CycleReport) {
+	origin := sourceID(source.ID)
 	report.UpstreamGone++
 	s.metrics.UpstreamTotal(upstreamResultMissing)
 	row := current
-	row.Namespace = key.Namespace
-	row.SkillName = key.SkillName
-	row.Target = key.Target
 	if !decision.NeedEvict {
 		row.State = stateUpstreamMissing
 		row.LastError = ""
 		changes.set(key, row)
 		s.metrics.SkillTotal(string(ActionUpstreamGone))
 		s.writeLog(logEntry{
-			action: string(ActionUpstreamGone), service: target.Service, skill: name, namespace: key.Namespace,
+			action: string(ActionUpstreamGone), source: origin, service: target.Service, skill: name, namespace: key.Namespace,
 			appliedVersion: current.AppliedVersion, gateReason: reasonNotFound,
 		})
 		return
@@ -573,7 +803,7 @@ func (s *Syncer) handleEvict(ctx context.Context, target Target, name string, ke
 		report.Failed++
 		s.metrics.SkillTotal(string(ActionUpstreamGone))
 		s.writeLog(logEntry{
-			level: levelWarn, action: string(ActionUpstreamGone), service: target.Service, skill: name,
+			level: levelWarn, action: string(ActionUpstreamGone), source: origin, service: target.Service, skill: name,
 			namespace: key.Namespace, appliedVersion: current.AppliedVersion, err: err.Error(),
 		})
 		return
@@ -583,12 +813,13 @@ func (s *Syncer) handleEvict(ctx context.Context, target Target, name string, ke
 	changes.set(key, row)
 	s.metrics.SkillTotal(string(ActionEvicted))
 	s.writeLog(logEntry{
-		action: string(ActionEvicted), service: target.Service, skill: name, namespace: key.Namespace,
+		action: string(ActionEvicted), source: origin, service: target.Service, skill: name, namespace: key.Namespace,
 		appliedVersion: current.AppliedVersion, gateReason: reasonNotFound,
 	})
 }
 
-func (s *Syncer) pushPending(ctx context.Context, target Target, pending []pendingSkill, changes *cursorChanges, report *CycleReport) error {
+func (s *Syncer) pushPending(ctx context.Context, source sourceRuntime, target Target, pending []pendingSkill, changes *cursorChanges, report *CycleReport) error {
+	origin := sourceID(source.ID)
 	for _, batch := range chunkZips(pending, s.cfg.MaxBatch, s.cfg.MaxBatchBytes) {
 		report.Batches++
 		zips := make([]ZipFile, 0, len(batch))
@@ -602,16 +833,13 @@ func (s *Syncer) pushPending(ctx context.Context, target Target, pending []pendi
 				s.metrics.TargetUnavailable(unavailableReadOnly)
 				for _, item := range batch {
 					row := item.current
-					row.Namespace = item.key.Namespace
-					row.SkillName = item.key.SkillName
-					row.Target = item.key.Target
 					row.State = stateSkippedNotS3
 					row.LastError = err.Error()
 					changes.set(item.key, row)
 					report.SkippedNotS3++
 					s.metrics.SkillTotal(string(ActionSkippedNotS3))
 					s.writeLog(logEntry{
-						action: string(ActionSkippedNotS3), service: target.Service, skill: item.file.Name,
+						action: string(ActionSkippedNotS3), source: origin, service: target.Service, skill: item.file.Name,
 						namespace: item.key.Namespace, gateReason: unavailableReadOnly,
 					})
 				}
@@ -619,9 +847,6 @@ func (s *Syncer) pushPending(ctx context.Context, target Target, pending []pendi
 			}
 			for _, item := range batch {
 				row := item.current
-				row.Namespace = item.key.Namespace
-				row.SkillName = item.key.SkillName
-				row.Target = item.key.Target
 				row.ResolvedVersion = item.resolvedVersion
 				row.State = stateFailed
 				row.LastError = err.Error()
@@ -629,7 +854,7 @@ func (s *Syncer) pushPending(ctx context.Context, target Target, pending []pendi
 				report.Failed++
 				s.metrics.SkillTotal(string(ActionPushFailed))
 				s.writeLog(logEntry{
-					level: levelWarn, action: string(ActionPushFailed), service: target.Service,
+					level: levelWarn, action: string(ActionPushFailed), source: origin, service: target.Service,
 					skill: item.file.Name, namespace: item.key.Namespace, resolvedVersion: item.resolvedVersion,
 					batchSize: strconv.Itoa(len(batch)), err: err.Error(),
 				})
@@ -643,9 +868,6 @@ func (s *Syncer) pushPending(ctx context.Context, target Target, pending []pendi
 				appliedName = strings.TrimSpace(result.Names[index])
 			}
 			row := item.current
-			row.Namespace = item.key.Namespace
-			row.SkillName = item.key.SkillName
-			row.Target = item.key.Target
 			row.MD5 = item.md5
 			row.ResolvedVersion = item.resolvedVersion
 			row.AppliedVersion = item.appliedVersion
@@ -657,7 +879,7 @@ func (s *Syncer) pushPending(ctx context.Context, target Target, pending []pendi
 			report.Pushed++
 			s.metrics.SkillTotal(string(ActionPushed))
 			s.writeLog(logEntry{
-				action: string(ActionPushed), service: target.Service, skill: item.file.Name,
+				action: string(ActionPushed), source: origin, service: target.Service, skill: item.file.Name,
 				namespace: item.key.Namespace, resolvedVersion: item.resolvedVersion,
 				appliedVersion: item.appliedVersion, md5: item.md5, md5Source: item.md5Source,
 				batchSize: strconv.Itoa(len(batch)), revision: strconv.FormatInt(result.Revision, 10),

@@ -267,6 +267,15 @@ func TestControlCursorsQueryParameters(t *testing.T) {
 	if query.Get("namespace") != "public" || query.Get("skill") != "alpha" || query.Get("state") != "applied" {
 		t.Fatalf("query = %v, want all filters passed through", query)
 	}
+	if query.Get("source") != "" {
+		t.Fatalf("query = %v, want no source filter by default", query)
+	}
+	if _, err := client.Cursors(context.Background(), CursorFilter{Source: 2}); err != nil {
+		t.Fatalf("cursors: %v", err)
+	}
+	if got := recorder.last().query.Get("source"); got != "2" {
+		t.Fatalf("source query = %q, want 2", got)
+	}
 }
 
 func TestControlCursorsParsesRows(t *testing.T) {
@@ -296,23 +305,23 @@ func TestControlCursorsParsesRows(t *testing.T) {
 	}
 }
 
-func TestControlUpsertCursorsSingleBatchOf200(t *testing.T) {
+func TestControlUpsertCursorsSingleBatchOf500(t *testing.T) {
 	client, recorder := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		writeControlEnvelope(t, w, map[string]interface{}{"upserted": 200})
+		writeControlEnvelope(t, w, map[string]interface{}{"upserted": 500})
 	})
-	rows := make([]Cursor, 0, 200)
-	for i := 0; i < 200; i++ {
-		rows = append(rows, Cursor{Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied})
+	rows := make([]Cursor, 0, 500)
+	for i := 0; i < 500; i++ {
+		rows = append(rows, Cursor{Source: singleSourceID, Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied})
 	}
 	upserted, err := client.UpsertCursors(context.Background(), rows)
 	if err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
-	if upserted != 200 {
-		t.Fatalf("upserted = %d, want 200", upserted)
+	if upserted != 500 {
+		t.Fatalf("upserted = %d, want 500", upserted)
 	}
 	if recorder.count() != 1 {
-		t.Fatalf("requests = %d, want 1 for 200 rows", recorder.count())
+		t.Fatalf("requests = %d, want 1 for 500 rows", recorder.count())
 	}
 	call := recorder.last()
 	if call.method != http.MethodPut || call.path != cursorPath {
@@ -325,8 +334,11 @@ func TestControlUpsertCursorsSingleBatchOf200(t *testing.T) {
 	if err := json.Unmarshal(call.body, &payload); err != nil {
 		t.Fatalf("decode body: %v", err)
 	}
-	if payload.SchemaVersion != 1 || len(payload.Rows) != 200 {
-		t.Fatalf("payload = %+v, want schemaVersion 1 with 200 rows", payload)
+	if payload.SchemaVersion != 2 || len(payload.Rows) != 500 {
+		t.Fatalf("payload = %+v, want schemaVersion 2 with 500 rows", payload)
+	}
+	if payload.Rows[0].Source != singleSourceID {
+		t.Fatalf("row source = %d, want the cursor source carried in the payload", payload.Rows[0].Source)
 	}
 }
 
@@ -334,9 +346,9 @@ func TestControlUpsertCursorsSplitsIntoBatches(t *testing.T) {
 	client, recorder := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		writeControlEnvelope(t, w, map[string]interface{}{"upserted": 0})
 	})
-	rows := make([]Cursor, 0, 250)
-	for i := 0; i < 250; i++ {
-		rows = append(rows, Cursor{Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied})
+	rows := make([]Cursor, 0, 750)
+	for i := 0; i < 750; i++ {
+		rows = append(rows, Cursor{Source: singleSourceID, Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied})
 	}
 	if _, err := client.UpsertCursors(context.Background(), rows); err != nil {
 		t.Fatalf("upsert: %v", err)
@@ -354,8 +366,92 @@ func TestControlUpsertCursorsSplitsIntoBatches(t *testing.T) {
 		}
 		sizes = append(sizes, len(payload.Rows))
 	}
-	if sizes[0] != 200 || sizes[1] != 50 {
-		t.Fatalf("batch sizes = %v, want 200 and 50", sizes)
+	if sizes[0] != 500 || sizes[1] != 250 {
+		t.Fatalf("batch sizes = %v, want 500 and 250", sizes)
+	}
+}
+
+func TestControlRuntimeParsesSources(t *testing.T) {
+	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeControlEnvelope(t, w, map[string]interface{}{
+			"schemaVersion": 3,
+			"generatedAt":   "2026-01-01T00:00:00Z",
+			"configVersion": 7,
+			"sources": []map[string]interface{}{
+				{
+					"id": 1, "proxyBaseUrl": "http://proxy-a.internal:18080", "namespace": "public",
+					"username": "reader-a", "password": "pw-a", "proxyTimeout": "30s",
+				},
+				{
+					"id": 2, "proxyBaseUrl": "http://proxy-b.internal:18080", "namespace": "internal",
+					"username": "reader-b", "password": "pw-b", "proxyTimeout": "45s",
+				},
+			},
+			"config": map[string]interface{}{
+				"proxyBaseUrl": "http://proxy-a.internal:18080", "namespace": "public",
+				"username": "reader-a", "password": "pw-a", "proxyTimeout": "30s",
+			},
+			"targets": []interface{}{},
+		})
+	})
+	response, err := client.Runtime(context.Background())
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	if response.SchemaVersion != 3 {
+		t.Fatalf("schemaVersion = %d, want 3", response.SchemaVersion)
+	}
+	if len(response.Sources) != 2 {
+		t.Fatalf("sources = %+v, want 2", response.Sources)
+	}
+	if response.Sources[0].ID != 1 || response.Sources[0].Namespace != "public" || response.Sources[0].Password != "pw-a" {
+		t.Fatalf("sources[0] = %+v", response.Sources[0])
+	}
+	if response.Sources[1].ID != 2 || response.Sources[1].Namespace != "internal" || response.Sources[1].ProxyTimeout != "45s" {
+		t.Fatalf("sources[1] = %+v", response.Sources[1])
+	}
+	if response.Config == nil || response.Config.Username != "reader-a" {
+		t.Fatalf("config mirror = %+v, want the first source mirror", response.Config)
+	}
+}
+
+func TestControlRuntimeSourcesAreNeverNil(t *testing.T) {
+	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeControlEnvelope(t, w, map[string]interface{}{
+			"schemaVersion": 2, "generatedAt": "2026-01-01T00:00:00Z", "configVersion": 0, "config": nil, "targets": []interface{}{},
+		})
+	})
+	response, err := client.Runtime(context.Background())
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	if response.Sources == nil || len(response.Sources) != 0 {
+		t.Fatalf("sources = %#v, want an empty slice for legacy runtimes", response.Sources)
+	}
+}
+
+func TestControlCursorsParsesSource(t *testing.T) {
+	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeControlEnvelope(t, w, map[string]interface{}{
+			"schemaVersion": 2,
+			"rows": []map[string]interface{}{
+				{"source": 1, "namespace": "public", "skillName": "alpha", "target": "oaf-demo", "state": "applied"},
+				{"source": 2, "namespace": "internal", "skillName": "alpha", "target": "oaf-demo", "state": "blocked_conflict", "lastError": "name_conflict: owned by source 1"},
+			},
+		})
+	})
+	rows, err := client.Cursors(context.Background(), CursorFilter{})
+	if err != nil {
+		t.Fatalf("cursors: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v, want 2", rows)
+	}
+	if rows[0].Source != 1 || rows[1].Source != 2 {
+		t.Fatalf("row sources = %+v, want both sources parsed", rows)
+	}
+	if rows[1].State != stateBlockedConflict {
+		t.Fatalf("state = %q, want blocked_conflict carried through", rows[1].State)
 	}
 }
 
@@ -378,7 +474,7 @@ func TestControlBackendErrorIsReturned(t *testing.T) {
 func TestControlEnvelopeErrorCodeIsReturned(t *testing.T) {
 	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"code":400,"message":"invalid form: rows must be at most 200"}`))
+		_, _ = w.Write([]byte(`{"code":400,"message":"invalid form: rows must be at most 500"}`))
 	})
 	_, err := client.UpsertCursors(context.Background(), []Cursor{{Namespace: "public"}})
 	if err == nil || !strings.Contains(err.Error(), "invalid form") {

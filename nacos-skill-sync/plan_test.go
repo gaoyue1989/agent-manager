@@ -145,6 +145,7 @@ func TestGateResultKeyMapping(t *testing.T) {
 		gateReasonDisabled:        "disabled",
 		gateReasonVersionMissing:  "version_missing",
 		gateReasonNoOnlineVersion: "version_not_online",
+		gateReasonNameConflict:    "name_conflict",
 		"status_reviewing":        "version_not_online",
 		"status_editing":          "version_not_online",
 		"status_unknown":          "version_not_online",
@@ -169,5 +170,23 @@ func TestUpstreamResultForErrorMapping(t *testing.T) {
 	}
 	if got := upstreamResultForError(ErrListIncomplete); got != "error" {
 		t.Fatalf("list incomplete mapping = %q", got)
+	}
+}
+
+func TestSourceRoundContractConstants(t *testing.T) {
+	if sourceRoundOK != "ok" || sourceReasonConfigInvalid != "config_invalid" {
+		t.Fatalf("source round ok/config constants drifted: %q %q", sourceRoundOK, sourceReasonConfigInvalid)
+	}
+	if sourceReasonListFailed != "list_failed" || sourceReasonRoundAborted != "round_aborted" {
+		t.Fatalf("source round list/abort constants drifted: %q %q", sourceReasonListFailed, sourceReasonRoundAborted)
+	}
+	if sourceReasonBudgetExhausted != "budget_exhausted" || sourceReasonCursorUpsertFailed != "cursor_upsert_failed" {
+		t.Fatalf("source round budget/cursor constants drifted: %q %q", sourceReasonBudgetExhausted, sourceReasonCursorUpsertFailed)
+	}
+	if stateBlockedConflict != "blocked_conflict" || gateResultKey(gateReasonNameConflict) != "name_conflict" {
+		t.Fatalf("conflict contract drifted: state=%q result=%q", stateBlockedConflict, gateResultKey(gateReasonNameConflict))
+	}
+	if cycleResultPartial != "partial" || upstreamResultConflict != "name_conflict" {
+		t.Fatalf("cycle/upstream contract drifted: %q %q", cycleResultPartial, upstreamResultConflict)
 	}
 }

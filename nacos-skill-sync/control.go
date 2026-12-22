@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -16,9 +17,9 @@ const (
 	targetsPath          = "/api/v1/admin/skill-sync/targets"
 	runtimePath          = "/api/v1/admin/skill-sync/runtime"
 	cursorPath           = "/api/v1/admin/skill-sync/cursor"
-	controlBatchRows     = 200
+	controlBatchRows     = 500
 	maxControlBodyBytes  = int64(16) << 20
-	controlSchemaVersion = 1
+	controlSchemaVersion = 2
 	errorSnippetLimit    = 256
 )
 
@@ -61,15 +62,26 @@ type RuntimeConfig struct {
 	ProxyTimeout string `json:"proxyTimeout"`
 }
 
+type RuntimeSource struct {
+	ID           uint64 `json:"id"`
+	ProxyBaseURL string `json:"proxyBaseUrl"`
+	Namespace    string `json:"namespace"`
+	Username     string `json:"username"`
+	Password     string `json:"password"`
+	ProxyTimeout string `json:"proxyTimeout"`
+}
+
 type RuntimeResponse struct {
-	SchemaVersion int            `json:"schemaVersion"`
-	GeneratedAt   string         `json:"generatedAt"`
-	ConfigVersion int64          `json:"configVersion"`
-	Config        *RuntimeConfig `json:"config"`
-	Targets       []Target       `json:"targets"`
+	SchemaVersion int             `json:"schemaVersion"`
+	GeneratedAt   string          `json:"generatedAt"`
+	ConfigVersion int64           `json:"configVersion"`
+	Sources       []RuntimeSource `json:"sources"`
+	Config        *RuntimeConfig  `json:"config"`
+	Targets       []Target        `json:"targets"`
 }
 
 type Cursor struct {
+	Source          uint64 `json:"source"`
 	Namespace       string `json:"namespace"`
 	SkillName       string `json:"skillName"`
 	Target          string `json:"target"`
@@ -83,6 +95,7 @@ type Cursor struct {
 }
 
 type CursorFilter struct {
+	Source    uint64
 	Namespace string
 	Skill     string
 	State     string
@@ -188,6 +201,9 @@ func (c *controlHTTPClient) Runtime(ctx context.Context) (RuntimeResponse, error
 	if out.Targets == nil {
 		out.Targets = []Target{}
 	}
+	if out.Sources == nil {
+		out.Sources = []RuntimeSource{}
+	}
 	return out, nil
 }
 
@@ -208,6 +224,9 @@ func (c *controlHTTPClient) targets(ctx context.Context) ([]Target, error) {
 
 func (c *controlHTTPClient) Cursors(ctx context.Context, filter CursorFilter) ([]Cursor, error) {
 	query := url.Values{}
+	if filter.Source > 0 {
+		query.Set("source", strconv.FormatUint(filter.Source, 10))
+	}
 	if filter.Namespace != "" {
 		query.Set("namespace", filter.Namespace)
 	}

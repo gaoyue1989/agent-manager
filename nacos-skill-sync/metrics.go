@@ -22,6 +22,10 @@ const (
 	metricBatchTotal        = "nacos_skill_sync_batch_total"
 	metricConfigVersion     = "nacos_skill_sync_config_version"
 	metricDiscovered        = "nacos_skill_sync_discovered"
+	metricSources           = "nacos_skill_sync_sources"
+	metricSourceRounds      = "nacos_skill_sync_source_rounds_total"
+	metricSourceInvalid     = "nacos_skill_sync_source_invalid_total"
+	metricConflictTotal     = "nacos_skill_sync_conflict_total"
 )
 
 type metricDefinition struct {
@@ -42,6 +46,10 @@ var metricDefinitions = []metricDefinition{
 	{name: metricBatchTotal, kind: "counter", labelKeys: []string{"service", "result"}},
 	{name: metricConfigVersion, kind: "gauge"},
 	{name: metricDiscovered, kind: "gauge"},
+	{name: metricSources, kind: "gauge"},
+	{name: metricSourceRounds, kind: "counter", labelKeys: []string{"result"}},
+	{name: metricSourceInvalid, kind: "counter", labelKeys: []string{"reason"}},
+	{name: metricConflictTotal, kind: "counter"},
 }
 
 type Metrics struct {
@@ -122,6 +130,22 @@ func (m *Metrics) ConfigVersion(version int64) {
 
 func (m *Metrics) Discovered(count int) {
 	m.setSample(metricDiscovered, nil, nil, float64(count))
+}
+
+func (m *Metrics) Sources(count int) {
+	m.setSample(metricSources, nil, nil, float64(count))
+}
+
+func (m *Metrics) SourceRound(result string) {
+	m.addSample(metricSourceRounds, []string{"result"}, []string{result}, 1)
+}
+
+func (m *Metrics) SourceInvalid(reason string) {
+	m.addSample(metricSourceInvalid, []string{"reason"}, []string{reason}, 1)
+}
+
+func (m *Metrics) ConflictTotal() {
+	m.addSample(metricConflictTotal, nil, nil, 1)
 }
 
 func (m *Metrics) sampleKeysFor(name string) []string {
