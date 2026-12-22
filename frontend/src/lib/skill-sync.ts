@@ -2,17 +2,91 @@ export const SKILL_SYNC_NAMESPACE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 export const SKILL_SYNC_TARGET_SERVICE_LIMIT = 20;
 
+export const SKILL_SYNC_SOURCE_LIMIT = 10;
+
+export interface SyncSourceForm {
+  id?: number;
+  localKey?: string;
+  proxyBaseUrl: string;
+  namespace: string;
+  username: string;
+  password: string;
+  passwordConfigured: boolean;
+  proxyTimeout: string;
+}
+
 export interface SyncConfigForm {
+  sources: SyncSourceForm[];
+  targetServices: string[];
+}
+
+export interface SkillSyncSourceViewLike {
+  id: number;
+  proxyBaseUrl: string;
+  namespace: string;
+  username: string;
+  passwordConfigured: boolean;
+  proxyTimeout: string;
+  sortOrder?: number;
+}
+
+export interface SyncConfigViewLike {
+  version: number;
+  configured?: boolean;
+  sources?: SkillSyncSourceViewLike[];
+  proxyBaseUrl?: string;
+  namespace?: string;
+  username?: string;
+  passwordConfigured?: boolean;
+  proxyTimeout?: string;
+  targetServices?: string[];
+}
+
+export interface SavedSourceSnapshot {
+  id: number;
+  proxyBaseUrl: string;
+  namespace: string;
+  username: string;
+}
+
+export interface SkillSyncSourcePayloadLike {
+  id?: number;
   proxyBaseUrl: string;
   namespace: string;
   username: string;
   password: string;
   proxyTimeout: string;
-  targetServices: string[];
 }
 
-export interface SyncConfigViewLike {
+export interface SkillSyncConfigPayloadLike {
   version: number;
+  targetServices: string[];
+  sources: SkillSyncSourcePayloadLike[];
+}
+
+export interface SkillSyncVerifyPayloadLike {
+  sourceId?: number;
+  proxyBaseUrl: string;
+  namespace: string;
+  username: string;
+  password: string;
+  proxyTimeout: string;
+}
+
+export interface SkillSyncVerifyResultLike {
+  ok: boolean;
+  status: string;
+  message?: string;
+  skillCount?: number;
+  durationMs?: number;
+}
+
+export interface SourceVerifyState {
+  phase: "idle" | "verifying" | "done";
+  result?: SkillSyncVerifyResultLike;
+  notice?: string;
+  dirty?: boolean;
+  stale?: boolean;
 }
 
 export interface TargetServiceOption {
@@ -34,6 +108,22 @@ const DURATION_UNIT_SECONDS: Record<string, number> = {
 
 const DURATION_TOKEN_RE = /^(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|s|m|h)/;
 
+const VERIFY_STATUS_LABELS: Record<string, string> = {
+  ok: "通过",
+  auth_failed: "认证失败",
+  config_error: "配置错误",
+  not_found: "未找到",
+  timeout: "请求超时",
+  network_error: "网络错误",
+  upstream_error: "上游异常",
+};
+
+let localKeySeq = 0;
+
+function byteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
 export function parseDurationSeconds(raw: string): number | null {
   const text = raw.trim();
   if (!text) return null;
@@ -46,6 +136,94 @@ export function parseDurationSeconds(raw: string): number | null {
     index += match[0].length;
   }
   return index === text.length && index > 0 ? total : null;
+}
+
+export function normalizeBaseUrl(raw: string): string {
+  return (raw ?? "").trim().replace(/\/+$/, "");
+}
+
+export function nextSourceLocalKey(): string {
+  localKeySeq += 1;
+  return `local-${localKeySeq}`;
+}
+
+export function blankSource(localKey?: string): SyncSourceForm {
+  return {
+    localKey: localKey ?? nextSourceLocalKey(),
+    proxyBaseUrl: "",
+    namespace: "",
+    username: "",
+    password: "",
+    passwordConfigured: false,
+    proxyTimeout: "",
+  };
+}
+
+export function sourceKey(source: SyncSourceForm, index: number): string {
+  if (source.id && source.id > 0) return `id-${source.id}`;
+  if (source.localKey) return source.localKey;
+  return `new-${index}`;
+}
+
+export function isNewSource(source: SyncSourceForm): boolean {
+  return !(source.id && source.id > 0) && !source.passwordConfigured;
+}
+
+export function sourcesFromView(view: SyncConfigViewLike | null | undefined): SyncSourceForm[] {
+  if (!view) return [blankSource()];
+  const rows = view.sources ?? [];
+  const mapped: SyncSourceForm[] = rows.map((src) => ({
+    id: src.id,
+    proxyBaseUrl: src.proxyBaseUrl ?? "",
+    namespace: src.namespace ?? "",
+    username: src.username ?? "",
+    password: "",
+    passwordConfigured: !!src.passwordConfigured,
+    proxyTimeout: src.proxyTimeout ?? "",
+  }));
+  if (mapped.length > 0) return mapped;
+
+  const legacyUrl = view.proxyBaseUrl ?? "";
+  const legacyNamespace = view.namespace ?? "";
+  const legacyUsername = view.username ?? "";
+  if (!view.configured && !legacyUrl && !legacyNamespace && !legacyUsername) return [blankSource()];
+  return [
+    {
+      proxyBaseUrl: legacyUrl,
+      namespace: legacyNamespace,
+      username: legacyUsername,
+      password: "",
+      passwordConfigured: !!view.passwordConfigured,
+      proxyTimeout: view.proxyTimeout ?? "",
+    },
+  ];
+}
+
+export function savedSourcesFromView(view: SyncConfigViewLike | null | undefined): SavedSourceSnapshot[] {
+  if (!view) return [];
+  const rows = view.sources ?? [];
+  const mapped: SavedSourceSnapshot[] = rows.map((src) => ({
+    id: src.id,
+    proxyBaseUrl: normalizeBaseUrl(src.proxyBaseUrl ?? ""),
+    namespace: (src.namespace ?? "").trim(),
+    username: (src.username ?? "").trim(),
+  }));
+  if (mapped.length > 0) return mapped;
+  if (!view.configured) return [];
+  return [
+    {
+      id: 0,
+      proxyBaseUrl: normalizeBaseUrl(view.proxyBaseUrl ?? ""),
+      namespace: (view.namespace ?? "").trim(),
+      username: (view.username ?? "").trim(),
+    },
+  ];
+}
+
+export function savedSourceFor(source: SyncSourceForm, saved: SavedSourceSnapshot[]): SavedSourceSnapshot | null {
+  if (!source.id || source.id <= 0) return null;
+  const hit = saved.filter((item) => item.id === source.id);
+  return hit.length > 0 ? hit[0] : null;
 }
 
 export function dedupeTargets(names: string[]): string[] {
@@ -87,8 +265,8 @@ export function filterTargetServices<T extends TargetServiceOption>(services: T[
   });
 }
 
-export function validateSyncConfigForm(form: SyncConfigForm, configured: boolean): string | null {
-  const baseUrl = form.proxyBaseUrl.trim().replace(/\/+$/, "");
+export function validateSource(source: SyncSourceForm, isNew?: boolean): string | null {
+  const baseUrl = normalizeBaseUrl(source.proxyBaseUrl);
   if (!baseUrl) return "proxyBaseUrl 不能为空";
   if (!/^https?:\/\//i.test(baseUrl)) return "proxyBaseUrl 必须以 http:// 或 https:// 开头";
   let host = "";
@@ -98,23 +276,56 @@ export function validateSyncConfigForm(form: SyncConfigForm, configured: boolean
     return "proxyBaseUrl 不是合法 URL";
   }
   if (!host) return "proxyBaseUrl 缺少主机名";
-  if (new TextEncoder().encode(baseUrl).length > 512) return "proxyBaseUrl 不能超过 512 字节";
+  if (byteLength(baseUrl) > 512) return "proxyBaseUrl 不能超过 512 字节";
 
-  const namespace = form.namespace.trim();
+  const namespace = source.namespace.trim();
   if (namespace && !SKILL_SYNC_NAMESPACE_RE.test(namespace)) return "namespace 格式非法";
 
-  const username = form.username.trim();
+  const username = source.username.trim();
   if (!username) return "username 不能为空";
-  if (new TextEncoder().encode(username).length > 128) return "username 不能超过 128 字节";
+  if (byteLength(username) > 128) return "username 不能超过 128 字节";
 
-  if (!configured && !form.password.trim()) return "首次保存必须填写密码";
-  if (new TextEncoder().encode(form.password).length > 256) return "password 不能超过 256 字节";
+  const requiresPassword = isNew === undefined ? isNewSource(source) : isNew;
+  if (requiresPassword && !source.password.trim()) return "新同步源必须填写密码";
+  if (byteLength(source.password) > 256) return "password 不能超过 256 字节";
 
-  const timeout = form.proxyTimeout.trim();
+  const timeout = source.proxyTimeout.trim();
   if (timeout) {
     const seconds = parseDurationSeconds(timeout);
     if (seconds === null || seconds <= 20) return "proxyTimeout 必须大于 20s";
   }
+  return null;
+}
+
+export function sourcesUniqueError(sources: SyncSourceForm[]): string | null {
+  const seen: { key: string; index: number }[] = [];
+  for (let index = 0; index < sources.length; index += 1) {
+    const source = sources[index];
+    const baseUrl = normalizeBaseUrl(source.proxyBaseUrl);
+    if (!baseUrl) continue;
+    const namespace = source.namespace.trim() || "public";
+    const key = `${baseUrl}|${namespace}`;
+    const hit = seen.filter((item) => item.key === key);
+    if (hit.length > 0) {
+      return `同步源 #${index + 1}：与同步源 #${hit[0].index + 1} 的 proxyBaseUrl 与 namespace 重复`;
+    }
+    seen.push({ key, index });
+  }
+  return null;
+}
+
+export function validateSyncConfigForm(form: SyncConfigForm, configured = false): string | null {
+  const sources = form.sources ?? [];
+  if (sources.length === 0) return "至少配置一个同步源";
+  if (sources.length > SKILL_SYNC_SOURCE_LIMIT) return `最多配置 ${SKILL_SYNC_SOURCE_LIMIT} 个同步源`;
+  for (let index = 0; index < sources.length; index += 1) {
+    const source = sources[index];
+    const requiresPassword = isNewSource(source) || (!configured && !(source.id && source.id > 0));
+    const err = validateSource(source, requiresPassword);
+    if (err) return `同步源 #${index + 1}：${err}`;
+  }
+  const duplicate = sourcesUniqueError(sources);
+  if (duplicate) return duplicate;
 
   const targets = dedupeTargets(form.targetServices ?? []);
   if (targets.length === 0) return "至少选择一个目标服务";
@@ -124,18 +335,96 @@ export function validateSyncConfigForm(form: SyncConfigForm, configured: boolean
   return null;
 }
 
-export function buildConfigPayload(form: SyncConfigForm, view: SyncConfigViewLike) {
+export function buildConfigPayload(form: SyncConfigForm, view: SyncConfigViewLike): SkillSyncConfigPayloadLike {
+  const sources: SkillSyncSourcePayloadLike[] = (form.sources ?? []).map((source) => {
+    const item: SkillSyncSourcePayloadLike = {
+      proxyBaseUrl: source.proxyBaseUrl.trim(),
+      namespace: source.namespace.trim(),
+      username: source.username.trim(),
+      password: source.password.trim() ? source.password : "",
+      proxyTimeout: source.proxyTimeout.trim(),
+    };
+    if (source.id && source.id > 0) item.id = source.id;
+    return item;
+  });
   return {
-    proxyBaseUrl: form.proxyBaseUrl.trim(),
-    namespace: form.namespace.trim(),
-    username: form.username.trim(),
-    password: form.password.trim() ? form.password : "",
-    proxyTimeout: form.proxyTimeout.trim(),
-    targetServices: dedupeTargets(form.targetServices ?? []),
     version: view.version,
+    targetServices: dedupeTargets(form.targetServices ?? []),
+    sources,
   };
 }
 
-export function passwordPlaceholder(configured: boolean): string {
-  return configured ? "已配置，留空不修改" : "未配置，首次保存必填";
+export function buildVerifyPayload(source: SyncSourceForm): SkillSyncVerifyPayloadLike {
+  const payload: SkillSyncVerifyPayloadLike = {
+    proxyBaseUrl: source.proxyBaseUrl.trim(),
+    namespace: source.namespace.trim(),
+    username: source.username.trim(),
+    password: source.password.trim() ? source.password : "",
+    proxyTimeout: source.proxyTimeout.trim(),
+  };
+  if (source.id && source.id > 0) payload.sourceId = source.id;
+  return payload;
+}
+
+export function canVerifySource(source: SyncSourceForm, saved: SavedSourceSnapshot | null): string | null {
+  if (source.password.trim()) return null;
+  if (!saved || !saved.id) return "新同步源需先填写密码后再验证";
+  if (normalizeBaseUrl(source.proxyBaseUrl) !== saved.proxyBaseUrl) {
+    return "proxyBaseUrl 与已保存的源不一致，需重新填写密码后验证";
+  }
+  if (source.username.trim() !== saved.username) {
+    return "username 与已保存的源不一致，需重新填写密码后验证";
+  }
+  return null;
+}
+
+export function verifyPrecheckError(source: SyncSourceForm, saved: SavedSourceSnapshot | null): string | null {
+  const invalid = validateSource(source, false);
+  if (invalid) return invalid;
+  return canVerifySource(source, saved);
+}
+
+export function verifyStatusLabel(status: string): string {
+  const hit = VERIFY_STATUS_LABELS[status];
+  return hit ?? "验证失败";
+}
+
+export function verifyBadge(result: SkillSyncVerifyResultLike): "ok" | "error" {
+  return result.ok || result.status === "ok" ? "ok" : "error";
+}
+
+export function verifyResultText(result: SkillSyncVerifyResultLike): string {
+  if (verifyBadge(result) === "ok") {
+    const count = result.skillCount ?? 0;
+    const duration = result.durationMs ?? 0;
+    return `已验证 · 技能 ${count} 个 · ${duration}ms`;
+  }
+  const prefix = verifyStatusLabel(result.status);
+  const message = (result.message ?? "").trim();
+  if (!message) return prefix;
+  if (message.startsWith(prefix)) return message;
+  return `${prefix}：${message}`;
+}
+
+export function verifyStateText(state: SourceVerifyState | null | undefined): string {
+  if (!state) return "";
+  if (state.phase === "verifying") return "验证中…";
+  if (state.phase === "idle") return state.dirty ? "表单已修改，请重新验证" : "";
+  const base = state.notice ? state.notice : state.result ? verifyResultText(state.result) : "";
+  if (!base) return "";
+  if (state.stale) return `${base}（表单已修改，结果已过期）`;
+  return base;
+}
+
+export function verifyStateTone(state: SourceVerifyState | null | undefined): "ok" | "error" | "pending" {
+  if (!state) return "pending";
+  if (state.phase !== "done") return "pending";
+  if (state.notice) return "error";
+  if (!state.result) return "pending";
+  return verifyBadge(state.result);
+}
+
+export function passwordPlaceholder(configured: boolean, isNew = false): string {
+  if (configured) return "已配置，留空不修改";
+  return isNew ? "未配置，必填" : "未配置，首次保存必填";
 }

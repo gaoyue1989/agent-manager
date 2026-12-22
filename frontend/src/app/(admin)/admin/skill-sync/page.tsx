@@ -1,27 +1,47 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
-import { api, type ServiceRec, type SkillSyncConfigView, type SkillSyncCursorRow, type SkillSyncTargetsView } from "@/lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  api,
+  type ServiceRec,
+  type SkillSyncConfigView,
+  type SkillSyncCursorRow,
+  type SkillSyncTargetsView,
+} from "@/lib/api";
+import {
+  SKILL_SYNC_SOURCE_LIMIT,
+  blankSource,
   buildConfigPayload,
+  buildVerifyPayload,
   dedupeTargets,
   filterTargetServices,
   missingTargetServices,
   passwordPlaceholder,
+  savedSourceFor,
+  savedSourcesFromView,
+  sourceKey,
+  sourcesFromView,
   targetListGrew,
   toggleTargetService,
   validateSyncConfigForm,
+  verifyPrecheckError,
+  verifyStateText,
+  verifyStateTone,
+  type SourceVerifyState,
   type SyncConfigForm,
+  type SyncSourceForm,
 } from "@/lib/skill-sync";
 import { formatDateTime } from "@/lib/time";
 import { Btn, PageHead } from "@/components/ui";
 
 const EMPTY_FORM: SyncConfigForm = {
-  proxyBaseUrl: "",
-  namespace: "",
-  username: "",
-  password: "",
-  proxyTimeout: "",
+  sources: [],
   targetServices: [],
+};
+
+const TONE_CLASS: Record<string, string> = {
+  ok: "text-emerald-600",
+  error: "text-red-600",
+  pending: "text-gray-500",
 };
 
 export default function SkillSyncPage() {
@@ -30,6 +50,8 @@ export default function SkillSyncPage() {
   const [configMsg, setConfigMsg] = useState("");
   const [configConflict, setConfigConflict] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [verify, setVerify] = useState<Record<string, SourceVerifyState>>({});
+  const verifyEpochRef = useRef<Record<string, number>>({});
 
   const [services, setServices] = useState<ServiceRec[]>([]);
   const [servicesMsg, setServicesMsg] = useState("");
@@ -38,18 +60,21 @@ export default function SkillSyncPage() {
   const [targets, setTargets] = useState<SkillSyncTargetsView | null>(null);
   const [cursors, setCursors] = useState<SkillSyncCursorRow[]>([]);
 
+  const bumpEpoch = (key: string) => {
+    const current = verifyEpochRef.current[key] ?? 0;
+    verifyEpochRef.current = { ...verifyEpochRef.current, [key]: current + 1 };
+  };
+
   const loadConfig = useCallback(async () => {
     try {
       const view = await api.admin.skillSync.getConfig();
       setConfig(view);
       setForm({
-        proxyBaseUrl: view.proxyBaseUrl ?? "",
-        namespace: view.namespace ?? "",
-        username: view.username ?? "",
-        password: "",
-        proxyTimeout: view.proxyTimeout ?? "",
+        sources: sourcesFromView(view),
         targetServices: dedupeTargets(view.targetServices ?? []),
       });
+      setVerify({});
+      verifyEpochRef.current = {};
       setConfigConflict(false);
     } catch (e: unknown) {
       setConfigMsg(`加载配置失败: ${e instanceof Error ? e.message : String(e)}`);
@@ -87,6 +112,67 @@ export default function SkillSyncPage() {
     Promise.all([loadConfig(), loadServices(), loadTargets(), loadCursors()]).catch(() => {});
   }, [loadConfig, loadServices, loadTargets, loadCursors]);
 
+  const savedSnapshots = savedSourcesFromView(config);
+
+  const updateSourceField = (index: number, patch: Partial<SyncSourceForm>) => {
+    const current = form.sources[index];
+    if (!current) return;
+    const key = sourceKey(current, index);
+    bumpEpoch(key);
+    setForm((prev) => ({
+      ...prev,
+      sources: prev.sources.map((item, i) => (i === index ? { ...item, ...patch } : item)),
+    }));
+    setVerify((prev) => {
+      const state = prev[key];
+      if (!state) return prev;
+      if (state.phase === "idle" && !state.notice && !state.result) return prev;
+      return { ...prev, [key]: { phase: "idle", dirty: true } };
+    });
+  };
+
+  const addSource = () => {
+    if (form.sources.length >= SKILL_SYNC_SOURCE_LIMIT) return;
+    setForm((prev) => ({ ...prev, sources: [...prev.sources, blankSource()] }));
+  };
+
+  const removeSource = (index: number) => {
+    if (form.sources.length <= 1) return;
+    const current = form.sources[index];
+    if (!current) return;
+    if (!confirm("删除后该源已同步的技能不会被回收；重新添加同一地址与 namespace 将视为新源并重新推送。确认删除？")) return;
+    const key = sourceKey(current, index);
+    bumpEpoch(key);
+    setForm((prev) => ({ ...prev, sources: prev.sources.filter((_, i) => i !== index) }));
+    setVerify((prev) => {
+      const next: Record<string, SourceVerifyState> = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const runVerify = async (index: number) => {
+    const source = form.sources[index];
+    if (!source) return;
+    const key = sourceKey(source, index);
+    const precheck = verifyPrecheckError(source, savedSourceFor(source, savedSnapshots));
+    if (precheck) {
+      setVerify((prev) => ({ ...prev, [key]: { phase: "done", notice: precheck } }));
+      return;
+    }
+    const epoch = verifyEpochRef.current[key] ?? 0;
+    setVerify((prev) => ({ ...prev, [key]: { phase: "verifying" } }));
+    try {
+      const result = await api.admin.skillSync.verify(buildVerifyPayload(source));
+      if ((verifyEpochRef.current[key] ?? 0) !== epoch) return;
+      setVerify((prev) => ({ ...prev, [key]: { phase: "done", result } }));
+    } catch (e: unknown) {
+      if ((verifyEpochRef.current[key] ?? 0) !== epoch) return;
+      const message = e instanceof Error ? e.message : String(e);
+      setVerify((prev) => ({ ...prev, [key]: { phase: "done", notice: `验证请求失败：${message}` } }));
+    }
+  };
+
   const saveConfig = async () => {
     if (!config) return;
     const err = validateSyncConfigForm(form, config.configured);
@@ -97,15 +183,23 @@ export default function SkillSyncPage() {
     }
     const selected = dedupeTargets(form.targetServices ?? []);
     if (targetListGrew(config.targetServices ?? [], selected)) {
-      if (!confirm("新增目标服务后，下一轮将向该服务同步该 namespace 的全部技能，确认？")) return;
+      if (!confirm("新增目标服务后，下一轮将向该服务同步各同步源 namespace 下的全部技能，确认？")) return;
     }
     setSavingConfig(true);
     setConfigMsg("");
     setConfigConflict(false);
     try {
-      await api.admin.skillSync.saveConfig(buildConfigPayload({ ...form, targetServices: selected }, config));
-      setForm((prev) => ({ ...prev, password: "" }));
-      setConfigMsg("已保存，同步器将在下一轮自动同步该 namespace 下的全部技能（约 1 分钟内生效）");
+      await api.admin.skillSync.saveConfig(
+        buildConfigPayload({ sources: form.sources, targetServices: selected }, config),
+      );
+      setForm((prev) => ({
+        ...prev,
+        sources: prev.sources.map((source) => ({ ...source, password: "" })),
+      }));
+      setVerify({});
+      setConfigMsg(
+        `已保存 ${form.sources.length} 个同步源，同步器将在下一轮自动同步（约 1 分钟内生效）`,
+      );
       await Promise.all([loadConfig(), loadTargets(), loadCursors()]);
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : String(e);
@@ -129,6 +223,7 @@ export default function SkillSyncPage() {
   const selectedTargets = dedupeTargets(form.targetServices ?? []);
   const missingTargets = missingTargetServices(selectedTargets, services.map((service) => service.k8sName));
   const visibleServices = filterTargetServices(services, targetSearch);
+  const sourceLimitReached = form.sources.length >= SKILL_SYNC_SOURCE_LIMIT;
 
   return (
     <div className="space-y-6" data-testid="skill-sync-page">
@@ -144,65 +239,138 @@ export default function SkillSyncPage() {
       />
 
       <section data-testid="sync-config-form" className="rounded-xl border border-gray-200 bg-white p-4">
-        <h2 className="mb-3 text-[13px] font-semibold">同步源配置</h2>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-[13px] font-semibold">同步源配置</h2>
+          <span data-testid="sync-source-count" className="text-xs text-gray-500">
+            {`${form.sources.length} / ${SKILL_SYNC_SOURCE_LIMIT}`}
+          </span>
+        </div>
         {configMsg && (
           <div data-testid="sync-config-msg" className="mb-3 rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-700">
             {configMsg}
           </div>
         )}
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <label className="text-xs text-gray-600 md:col-span-2">proxy baseUrl
-            <input
-              data-testid="sync-proxy-base-url"
-              value={form.proxyBaseUrl}
-              onChange={(e) => setForm({ ...form, proxyBaseUrl: e.target.value })}
-              placeholder="http://nacos-skill-proxy.agent-platform.svc.cluster.local:18080"
-              className="mt-1 w-full rounded border p-1.5 font-mono text-[12px]"
-            />
-          </label>
-          <label className="text-xs text-gray-600">默认 namespace
-            <input
-              data-testid="sync-namespace"
-              value={form.namespace}
-              onChange={(e) => setForm({ ...form, namespace: e.target.value })}
-              placeholder="public"
-              className="mt-1 w-full rounded border p-1.5 text-[13px]"
-            />
-          </label>
-          <label className="text-xs text-gray-600">username
-            <input
-              data-testid="sync-username"
-              value={form.username}
-              onChange={(e) => setForm({ ...form, username: e.target.value })}
-              className="mt-1 w-full rounded border p-1.5 text-[13px]"
-            />
-          </label>
-          <label className="text-xs text-gray-600">密码
-            <input
-              data-testid="sync-password"
-              type="password"
-              autoComplete="new-password"
-              value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
-              placeholder={passwordPlaceholder(config?.passwordConfigured ?? false)}
-              className="mt-1 w-full rounded border p-1.5 text-[13px]"
-            />
-          </label>
-          <label className="text-xs text-gray-600">proxy 超时
-            <input
-              data-testid="sync-timeout"
-              value={form.proxyTimeout}
-              onChange={(e) => setForm({ ...form, proxyTimeout: e.target.value })}
-              placeholder="30s"
-              className="mt-1 w-full rounded border p-1.5 text-[13px]"
-            />
-          </label>
+
+        <div className="space-y-3" data-testid="sync-source-list">
+          {form.sources.map((source, index) => {
+            const key = sourceKey(source, index);
+            const state = verify[key];
+            const tone = verifyStateTone(state);
+            const text = verifyStateText(state);
+            const verifying = state?.phase === "verifying";
+            return (
+              <div
+                key={key}
+                data-testid="sync-source-card"
+                data-source-key={key}
+                data-source-index={index}
+                className="rounded-lg border border-gray-200 p-3"
+              >
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span data-testid="sync-source-title" className="text-[13px] font-semibold">{`同步源 #${index + 1}`}</span>
+                    <span data-testid="sync-source-id" className="text-xs text-gray-400">
+                      {source.id ? `id=${source.id}` : "未保存"}
+                    </span>
+                    {index === 0 && (
+                      <span data-testid="sync-source-priority" className="rounded bg-blue-50 px-1.5 py-0.5 text-[11px] text-blue-600">
+                        最高优先级
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Btn sm testid="sync-source-verify" disabled={verifying} onClick={() => { runVerify(index).catch(() => {}); }}>
+                      {verifying ? "验证中…" : "验证"}
+                    </Btn>
+                    <Btn sm kind="danger" testid="sync-source-remove" disabled={form.sources.length <= 1} onClick={() => removeSource(index)}>
+                      删除
+                    </Btn>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <label className="text-xs text-gray-600 md:col-span-2">proxy baseUrl
+                    <input
+                      data-testid="sync-source-url"
+                      data-source-index={index}
+                      value={source.proxyBaseUrl}
+                      onChange={(e) => updateSourceField(index, { proxyBaseUrl: e.target.value })}
+                      placeholder="http://nacos-skill-proxy.agent-platform.svc.cluster.local:18080"
+                      className="mt-1 w-full rounded border p-1.5 font-mono text-[12px]"
+                    />
+                  </label>
+                  <label className="text-xs text-gray-600">namespace
+                    <input
+                      data-testid="sync-source-namespace"
+                      data-source-index={index}
+                      value={source.namespace}
+                      onChange={(e) => updateSourceField(index, { namespace: e.target.value })}
+                      placeholder="public"
+                      className="mt-1 w-full rounded border p-1.5 text-[13px]"
+                    />
+                  </label>
+                  <label className="text-xs text-gray-600">username
+                    <input
+                      data-testid="sync-source-username"
+                      data-source-index={index}
+                      value={source.username}
+                      onChange={(e) => updateSourceField(index, { username: e.target.value })}
+                      className="mt-1 w-full rounded border p-1.5 text-[13px]"
+                    />
+                  </label>
+                  <label className="text-xs text-gray-600">密码
+                    <input
+                      data-testid="sync-source-password"
+                      data-source-index={index}
+                      type="password"
+                      autoComplete="new-password"
+                      value={source.password}
+                      onChange={(e) => updateSourceField(index, { password: e.target.value })}
+                      placeholder={passwordPlaceholder(source.passwordConfigured, !source.id)}
+                      className="mt-1 w-full rounded border p-1.5 text-[13px]"
+                    />
+                  </label>
+                  <label className="text-xs text-gray-600">proxy 超时
+                    <input
+                      data-testid="sync-source-timeout"
+                      data-source-index={index}
+                      value={source.proxyTimeout}
+                      onChange={(e) => updateSourceField(index, { proxyTimeout: e.target.value })}
+                      placeholder="30s"
+                      className="mt-1 w-full rounded border p-1.5 text-[13px]"
+                    />
+                  </label>
+                </div>
+                {text && (
+                  <div
+                    data-testid="sync-source-verify-result"
+                    data-source-index={index}
+                    data-tone={tone}
+                    className={`mt-2 text-xs ${TONE_CLASS[tone]}`}
+                  >
+                    {text}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {form.sources.length === 0 && (
+            <div className="rounded-lg border border-dashed border-gray-200 p-4 text-center text-xs text-gray-400">暂无同步源</div>
+          )}
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Btn testid="sync-source-add" disabled={sourceLimitReached} onClick={addSource}>+ 添加同步源</Btn>
+          {sourceLimitReached && (
+            <span data-testid="sync-source-limit-hint" className="text-xs text-amber-600">
+              {`最多 ${SKILL_SYNC_SOURCE_LIMIT} 个同步源`}
+            </span>
+          )}
         </div>
 
         <div className="mt-4 border-t border-gray-100 pt-3">
           <h3 className="text-[13px] font-semibold">目标服务</h3>
           <p data-testid="sync-targets-hint" className="mt-1 text-xs text-gray-500">
-            {"保存后同步器会自动同步该 namespace 下的全部技能，并跟随 latest 标签追新版本。真实写入仍受集群环境变量 NACOS_SYNC_APPLY / NACOS_SYNC_ALLOWLIST / NACOS_SYNC_EVICT 控制，页面不可开关。"}
+            {"保存后同步器会自动同步各同步源 namespace 下的全部技能，并跟随 latest 标签追新版本。真实写入仍受集群环境变量 NACOS_SYNC_APPLY / NACOS_SYNC_ALLOWLIST / NACOS_SYNC_EVICT 控制，页面不可开关。"}
           </p>
           <div data-testid="sync-targets-selected" className="mt-2 flex flex-wrap items-center gap-1.5">
             {selectedTargets.map((name) => {
@@ -303,6 +471,7 @@ export default function SkillSyncPage() {
             <table data-testid="sync-cursors" className="w-full text-sm">
               <thead>
                 <tr className="border-b border-gray-200 bg-gray-50 text-left text-xs text-gray-500">
+                  <th className="p-2">source</th>
                   <th className="p-2">namespace</th>
                   <th className="p-2">skill</th>
                   <th className="p-2">target</th>
@@ -313,18 +482,22 @@ export default function SkillSyncPage() {
               </thead>
               <tbody>
                 {cursors.map((row) => (
-                  <tr key={`${row.namespace}-${row.skillName}-${row.target}`} className="border-b border-gray-100 last:border-0">
+                  <tr
+                    key={`${row.source ?? 1}-${row.namespace}-${row.skillName}-${row.target}`}
+                    className="border-b border-gray-100 last:border-0"
+                  >
+                    <td className="p-2" data-testid="sync-cursor-source">{row.source ?? "—"}</td>
                     <td className="p-2">{row.namespace}</td>
                     <td className="p-2">{row.skillName}</td>
                     <td className="p-2 font-mono text-[12px]">{row.target}</td>
-                    <td className="p-2">{row.state}</td>
+                    <td className={`p-2 ${row.state === "blocked_conflict" ? "font-semibold text-amber-600" : ""}`} data-testid="sync-cursor-state">{row.state}</td>
                     <td className="p-2">{row.appliedVersion}</td>
                     <td className="p-2 text-[12px] text-gray-500">{formatDateTime(row.updatedAt, "—")}</td>
                   </tr>
                 ))}
                 {cursors.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="p-4 text-center text-sm text-gray-400">暂无游标</td>
+                    <td colSpan={7} className="p-4 text-center text-sm text-gray-400">暂无游标</td>
                   </tr>
                 )}
               </tbody>
