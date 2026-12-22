@@ -1,6 +1,6 @@
 # Nacos 技能源（nacos-skill-sync）设计文档
 
-- 文档状态：前四期设计与实现已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期「多同步源 + 每源验证」三端实现完成并提交（分支 `nacos-skill-sync-multi-source`），待合并与部署
+- 文档状态：前四期设计与实现已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期「多同步源 + 每源验证」已实现并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11，分支 `nacos-skill-sync-multi-source` 含部署期修复 `c5e1cc5e`，尚未合并 master）
 - 关联分支：`nacos-skill-sync`、`nacos-skill-sync-page-config`、`nacos-skill-sync-auto-discover`、`agent-skills-tab`、`nacos-skill-sync-multi-source`
 - 关联文档：[nacos-skill-sync-changes-261222.md](nacos-skill-sync-changes-261222.md)（全部变更记录与提交对照）、[../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)（环境变量、指标、告警与排障手册）、[user-skill-admin-design.md](user-skill-admin-design.md)（L4 用户技能管理面）
 
@@ -320,7 +320,8 @@ RunOnce(ctx)
   ├─ GET /runtime（失败 → 本轮 error 并退避，不沿用上轮配置；404/405 → 视为不支持，走 env）
   ├─ resolveSources：sources[]（逐项校验）→ 旧 config 单源 id=1 → env 单源 id=1 → idle
   ├─ 非法源计 source_invalid；可用源为 0 且存在非法源 → fail-closed（不回落 env）
-  ├─ applySources：按源指纹重建/复用代理客户端，runtime 消失的源清理缓存
+  ├─ applySources：按源指纹重建/复用代理客户端，runtime 消失的源清理缓存；
+  │    并把缓存中的客户端回填到本轮 sources[i].Proxy（c5e1cc5e 修复：未回填时源对象 Proxy 为空）
   ├─ 无 targets → targets_empty 结束（不调代理）
   ├─ GET /cursor 全量一次拉取并建索引（source==0 归一为 1）
   ├─ 按源顺序循环：
@@ -481,7 +482,7 @@ RunOnce(ctx)
 | 2 | syncer 0.1.2 | 与 v7 全功能；连到 v6 时 `/runtime` 无 `sources` → 单源 `id=1`，游标多带 `source:1` 被 v6 忽略，单源模式永不产出 `blocked_conflict` → 可先于 v7 部署（功能退化但不报错） |
 | 3 | frontend v11 | 依赖 v7 的 `sources[]` 与 `/verify`；连到 v6 时页面退化为单源展示，验证按钮报错提示而不崩溃 |
 
-- 第五期镜像目标：`platform-backend:v7`、`gaoyue1989/nacos-skill-sync:0.1.2`（构建参数 `BUILD_SHA`）、`platform-frontend:v11`。
+- 第五期实际部署镜像：`platform-backend:v7`、`gaoyue1989/nacos-skill-sync:0.1.3`（`0.1.2` 后追加 `c5e1cc5e` 代理客户端回填修复；构建参数 `BUILD_SHA`）、`platform-frontend:v11`；分支 `nacos-skill-sync-multi-source` 尚未合并 master。
 - 升级核对项：旧 174 条游标 `source_id=1` 且行数与 `updated_at` 不变；源表出现 `id=1, sort_order=0` 且字段与旧配置一致；新同步器首轮 `sources=1`、`hit` 占绝大多数、无 `pushed` 峰值（不重推）；旧同步器跑在 v7 上游标仍落 `source_id=1`；旧前端在 v7 上 `GET/PUT /config` 正常。
 
 ### 8.2 回滚
@@ -508,7 +509,7 @@ RunOnce(ctx)
 | syncer | 单源/多源解析、全源非法 fail-closed、一源失败 `partial`、冲突抢占与自愈、源重排/删除、跨源不误淘汰、游标 source 归一、预算耗尽、日志不含口令、指标 15 项 | `go test ./...` 已通过（`multi_source_test.go` 22 例等） |
 | 同步器 e2e | 30 场景（S1–S29 + S11b）：dry-run/apply、命中快速路径、淘汰两档、非 s3 跳过、batch 部分失败、代理 502 重试、分片、无 targets、上游禁用/版本下线、凭据仅 multipart、20004、页面配置覆盖 env/无 env/非法/404/500、分页、列表 500/401/截断、latest 追新/回退最高 online/无 online、多 target 缓存、allowlist 服务通配、namespace 隔离 | mock 与脚本 30 场景回归通过；**多源场景 S30–S39 未补**（待补） |
 | frontend | `skill-sync.test.mjs` 35 例、`agent-skills.test.mjs` 8 例、`npm test`、`tsc --noEmit`、隔离副本 `npm run build` 与 `check:compat` | 已通过 |
-| 集群验证 | 前四期：frontend v10 部署后 `/agent/verify-agent/skills` 返回 170 条（含 `local-dynamic` / `teach-impeccable`），页面 chunk 命中，`/login` 200。第五期：**未部署**，待执行合并、构建、导入、滚动升级，并校验 MySQL 迁移结果、syncer 首轮日志（`sources=1`、`pushed=0`）、页面验证按钮与 `+ 添加同步源` | 第五期待验证 |
+| 集群验证 | 前四期：frontend v10 部署后 `/agent/verify-agent/skills` 返回 170 条（含 `local-dynamic` / `teach-impeccable`），页面 chunk 命中，`/login` 200。第五期：已部署 backend v7 / syncer 0.1.3 / frontend v11；MySQL 游标 174 行全部 `source_id=1`、源表 `id=1, sort_order=0, namespace=public, timeout=30s`、配置行 `version=5, target_services=["oaf-verify-agent"]`；syncer 首轮日志 `sources=1 discovered=174 pages=2 hits=168 failed=6 pushed=0`（6 个技能 `push_failed`，代理返回 `code=30000 server error`，待上游排查）；`/login` 200、无鉴权 `POST /verify` 401、前端 v11 chunk 命中 `sync-source-verify`；页面验证按钮与 `+ 添加同步源` 人工点验待补 | 前四期已通过；第五期部署冒烟通过（页面点验与多源 e2e 待补） |
 
 - 独立 QA 验收与多源 e2e 场景因代理额度限制尚未完成；已知 Low 项见 §10。
 
@@ -541,6 +542,6 @@ RunOnce(ctx)
 | 页面化配置 | `b422716c` | 已部署 | 配置表与加密、`/config` `/runtime`、动态热更新、管理页、e2e 19 场景 |
 | 全量自动发现 | `cc011061` | 已部署（backend v6 / syncer 0.1.1 / frontend 同步 chore `3aefdeee`） | 去绑定表、`target_services`、全量发现与 latest 追新、11 指标、e2e 30 场景 |
 | 控制台技能展示 | `b7f2d496`（chore `ec5874cc`） | 已部署（frontend v10） | 技能 tab 改调运行时 `/skills` |
-| 多同步源 + 每源验证 | 分支 `nacos-skill-sync-multi-source`：`ac9c8443` `0b1d4719` `c1e700e9` `f1825f1b`（文档提交 `84c64202`） | **未合并 / 未部署** | 新表与迁移、多源配置与 `/verify`、同步器多源与冲突、前端源卡片；目标镜像 backend v7 / syncer 0.1.2 / frontend v11 |
+| 多同步源 + 每源验证 | 分支 `nacos-skill-sync-multi-source`：`ac9c8443` `0b1d4719` `c1e700e9` `f1825f1b`；部署期修复与清单更新 `c5e1cc5e`；文档提交 `84c64202` `7ecbdb29` `acaf73b3` | **已构建部署（backend v7 / syncer 0.1.3 / frontend v11），分支尚未合并 master** | 新表与迁移、多源配置与 `/verify`、同步器多源与冲突、前端源卡片；目标镜像 backend v7 / syncer 0.1.3 / frontend v11 |
 
 逐提交的文件清单、API 示例与测试证据见 [nacos-skill-sync-changes-261222.md](nacos-skill-sync-changes-261222.md)；环境变量全表、告警建议与故障处置见 [../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)。

@@ -1,6 +1,6 @@
 # Nacos 作为技能源（nacos-skill-sync）全部变更记录（2026-12-21 ~ 2026-12-22）
 
-- 文档状态：前四期已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期（多同步源 + 每源验证）三端实现与 4 个提交已完成，位于分支 `nacos-skill-sync-multi-source`，**尚未合并与部署**
+- 文档状态：前四期已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期（多同步源 + 每源验证）三端实现完成，已构建并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11），分支 `nacos-skill-sync-multi-source` **尚未合并 master**
 - 关联模块：`backend`、`nacos-skill-sync`、`frontend`、`charts/nacos-skill-sync`、`manifests`、`e2e`
 - 运维与排障手册：[../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)（环境变量、指标、告警、回滚与故障处置以该文档为事实源）
 
@@ -18,7 +18,7 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 | 二、页面化配置 | 2026-12-22 | `nacos-skill-sync-page-config` / 合并 `b422716c` | `6abaad17` `d5341b8b` `62763cab` `21856fe1` `8e748afc`，chore `6a90fd03` | 配置表 + 口令 AES-256-GCM 加密、`/config` `/runtime`、同步器每轮拉取运行时配置并热重建客户端、`/admin/skill-sync` 页面、e2e 19 场景 | 已部署 |
 | 三、全量自动发现 | 2026-12-22 | `nacos-skill-sync-auto-discover` / 合并 `cc011061` | `05a13ddf` `056aabe5` `8031f1e3` `c589f221` `be1f01d7` `e1b54564` `21e8c546`，chore `3aefdeee` | 去绑定表、`target_services`、发现全量 namespace 技能并跟随 `latest` 追新、allowlist 服务通配、指标扩至 11 项、e2e 30 场景 | 已部署 |
 | 四、控制台技能展示 | 2026-12-22 | `agent-skills-tab` / 合并 `b7f2d496` | `e492013b`，chore `ec5874cc` | 控制台技能 tab 包级区块改调运行时 `GET /skills`，同步技能可见；`frontend:v10` | 已部署 |
-| 五、多同步源 + 每源验证 | 2026-12-22 | `nacos-skill-sync-multi-source`（未合并） | `ac9c8443` `0b1d4719` `c1e700e9` `f1825f1b` | 新表 `nacos_skill_sync_source`、游标主键加 `source_id`、`/runtime` schemaVersion 3、同名冲突策略、`POST /verify`、页面源卡片列表与验证按钮 | 未合并 / 未部署（目标镜像 backend v7 / syncer 0.1.2 / frontend v11） |
+| 五、多同步源 + 每源验证 | 2026-12-22 | `nacos-skill-sync-multi-source`（未合并 master） | `ac9c8443` `0b1d4719` `c1e700e9` `f1825f1b`，部署期修复与清单 `c5e1cc5e` | 新表 `nacos_skill_sync_source`、游标主键加 `source_id`、`/runtime` schemaVersion 3、同名冲突策略、`POST /verify`、页面源卡片列表与验证按钮；`c5e1cc5e` 修复多源轮次 `sources[i].Proxy` 未回填 | 已部署（backend v7 / syncer 0.1.3 / frontend v11） |
 
 ## 2. 阶段一：初始落地（2026-12-21）
 
@@ -175,16 +175,23 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 
 ### 6.5 兼容、发布顺序与回滚
 
-- 推荐发布顺序：backend v7 → syncer 0.1.2 → frontend v11。
-- 旧同步器 0.1.1 跑在 v7 上只读 `/runtime.config`（源[0]镜像）→ 只同步最高优先级源；新同步器 0.1.2 可先于 v7 部署（`/runtime` 无 `sources` 时按单源 `id=1`，游标多带 `source:1` 被 v6 忽略，单源模式不会产出 `blocked_conflict`）。
+- 推荐发布顺序：backend v7 → syncer 0.1.2 → frontend v11；实际部署使用 syncer **0.1.3**（在 0.1.2 基础上包含部署期修复 `c5e1cc5e`：`applySources` 后把缓存中的代理客户端回填到本轮 `sources[i].Proxy`，否则多源轮次源对象 `Proxy` 为空）。
+- 旧同步器 0.1.1 跑在 v7 上只读 `/runtime.config`（源[0]镜像）→ 只同步最高优先级源；新同步器 0.1.2/0.1.3 可先于 v7 部署（`/runtime` 无 `sources` 时按单源 `id=1`，游标多带 `source:1` 被 v6 忽略，单源模式不会产出 `blocked_conflict`）。
 - 回滚：同步器回 0.1.1 → `source_id>1` 与 `blocked_conflict` 游标行变惰性残留；后端回 v6 → 旧写路径仍用旧三元组主键，`source_id` 默认 1，不会产生重复行，回滚窗口内不要编辑同步源配置。
 
 ### 6.6 验证与后续项
 
 - 已通过本机终端脚本（`.tmp/run-multisource-verify.sh`）完成三端定向验证：backend `gofmt`/`go build`、store / service / handler 定向与全包单测；同步器 `gofmt`/`go build`/`go vet`/`go test ./...`（含新增 `multi_source_test.go`）；前端 `node --test src/lib/skill-sync.test.mjs`、`npm test`、`tsc --noEmit` 与隔离构建/兼容检查；e2e 控制面 mock 已对齐多源契约。
+- 部署与集群验证（2026-12-22 17:00，`c5e1cc5e` 后）：
+  - 镜像：`platform-backend:v7`、`gaoyue1989/nacos-skill-sync:0.1.3`、`platform-frontend:v11` 均已滚动就绪（各 1/1 Running）；
+  - MySQL：`nacos_skill_cursor` 174 行全部 `source_id=1`（`source_id>1` 为 0）；`nacos_skill_sync_source` 存在 `id=1, sort_order=0, namespace=public, username=nacos, timeout=30s`；`nacos_skill_sync_config` 行 `id=1, version=5, target_services=["oaf-verify-agent"]`；
+  - 同步器首轮：`sources=1 discovered=174 pages=2 hits=168 failed=6 pushed=0`（日志 `action=round_summary`；6 个技能 `push_failed`，错误为 `proxy transient error code=30000 status=0 message=server error`，待上游/代理排查）；
+  - 前端与接口：`/login` 200；无鉴权 `POST /api/v1/admin/skill-sync/verify` 返回 401；`platform-frontend:v11` 的 `.next/static/chunks` 与 SSR chunk 命中 `sync-source-verify`。
 - 尚未完成：
   - 独立 QA 验收与多源 e2e 场景（设计为 S30–S39）因代理额度受限中断，e2e 脚本只补了 mock 夹具（`source()` 与游标 `source` 字段），场景本身未写入；当前脚本仍为 30 场景；
-  - 本分支 4 个提交尚未合并 master，也未构建/导入/部署 backend v7、syncer 0.1.2、frontend v11（截至本文编制时集群仍为 backend v6 / syncer 0.1.1 / frontend v10）；合并部署后需校验 MySQL 游标 `source_id` 列与 174 行归 1、源表导入、首轮同步日志 `sources=1`、页面验证按钮与「+ 添加同步源」；
+  - 分支 `nacos-skill-sync-multi-source` 尚未合并 master（当前集群运行的是该分支构建的镜像）；
+  - 页面验证按钮与「+ 添加同步源」的人工点验；
+  - 首轮 6 个 `code=30000` 失败技能的上游原因排查；
   - 已知 Low 项（未修）：verify 上游返回 HTTP 401/403 但响应体非 JSON 信封时归为 `upstream_error` 而非 `auth_failed`；verify 成功文案中 `namespace` 带反引号；多源 e2e 场景缺失。
 - 已按默认值实现、待用户最终确认的取舍：源上限 10；不提供 0 源停用（0 源不可保存，需通过删除源/配置最小源数约束）；同名冲突先声明者胜；删除源不回收已下发技能；页面不提供上下移动按钮（顺序由数组保存顺序决定）；`partial` 计入 `last_success`。
 
