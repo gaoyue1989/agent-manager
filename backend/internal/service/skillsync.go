@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -17,29 +18,33 @@ import (
 )
 
 const (
-	skillSyncSchemaVersion       = 2
-	skillSyncCursorRowLimit      = 200
-	skillSyncLastErrorLimit      = 512
-	skillSyncStorageS3           = "s3"
-	skillSyncStorageLocal        = "local"
-	skillSyncTargetLimit         = 63
-	skillSyncTargetServiceLimit  = 20
-	skillSyncMD5Length           = 32
-	skillSyncStatePending        = "pending"
-	skillSyncStateApplied        = "applied"
-	skillSyncStateFailed         = "failed"
-	skillSyncStateMissing        = "upstream_missing"
-	skillSyncStateEvicted        = "evicted"
-	skillSyncStateSkippedNot     = "skipped_not_s3"
-	skillSyncConfigRowID         = uint(1)
-	skillSyncProxyBaseURLLimit   = 512
-	skillSyncUsernameLimit       = 128
-	skillSyncPasswordLimit       = 256
-	skillSyncTimeoutLimit        = 16
-	skillSyncOperatorLimit       = 64
-	skillSyncDefaultNamespace    = "public"
-	skillSyncDefaultProxyTimeout = 30 * time.Second
-	skillSyncMinProxyTimeout     = 20 * time.Second
+	skillSyncTargetsSchemaVersion = 2
+	skillSyncRuntimeSchemaVersion = 3
+	skillSyncCursorSchemaVersion  = 2
+	skillSyncCursorRowLimit       = 500
+	skillSyncLastErrorLimit       = 512
+	skillSyncStorageS3            = "s3"
+	skillSyncStorageLocal         = "local"
+	skillSyncTargetLimit          = 63
+	skillSyncTargetServiceLimit   = 20
+	skillSyncMD5Length            = 32
+	skillSyncStatePending         = "pending"
+	skillSyncStateApplied         = "applied"
+	skillSyncStateFailed          = "failed"
+	skillSyncStateMissing         = "upstream_missing"
+	skillSyncStateEvicted         = "evicted"
+	skillSyncStateSkippedNot      = "skipped_not_s3"
+	skillSyncStateConflict        = "blocked_conflict"
+	skillSyncConfigRowID          = uint(1)
+	skillSyncSourceLimit          = 10
+	skillSyncProxyBaseURLLimit    = 512
+	skillSyncUsernameLimit        = 128
+	skillSyncPasswordLimit        = 256
+	skillSyncTimeoutLimit         = 16
+	skillSyncOperatorLimit        = 64
+	skillSyncDefaultNamespace     = "public"
+	skillSyncDefaultProxyTimeout  = 30 * time.Second
+	skillSyncMinProxyTimeout      = 20 * time.Second
 )
 
 var (
@@ -52,6 +57,7 @@ var (
 		skillSyncStateMissing:    true,
 		skillSyncStateEvicted:    true,
 		skillSyncStateSkippedNot: true,
+		skillSyncStateConflict:   true,
 	}
 )
 
@@ -71,12 +77,14 @@ type SkillSyncTargets struct {
 }
 
 type SkillSyncCursorFilter struct {
+	Source    int64
 	Namespace string
 	Skill     string
 	State     string
 }
 
 type SkillSyncCursorInput struct {
+	Source          int64  `json:"source"`
 	Namespace       string `json:"namespace"`
 	SkillName       string `json:"skillName"`
 	Target          string `json:"target"`
@@ -91,7 +99,7 @@ type SkillSyncCursorInput struct {
 
 func emptySkillSyncTargets() SkillSyncTargets {
 	return SkillSyncTargets{
-		SchemaVersion: skillSyncSchemaVersion,
+		SchemaVersion: skillSyncTargetsSchemaVersion,
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 		Targets:       []SkillSyncTarget{},
 	}
@@ -174,6 +182,9 @@ func decodeServiceEnv(raw string) (map[string]string, error) {
 
 func (c *Core) SkillSyncCursors(filter SkillSyncCursorFilter) ([]store.NacosSkillCursor, error) {
 	query := c.DB.Model(&store.NacosSkillCursor{})
+	if filter.Source > 0 {
+		query = query.Where("source_id = ?", filter.Source)
+	}
 	if filter.Namespace != "" {
 		query = query.Where("namespace = ?", filter.Namespace)
 	}
@@ -184,7 +195,7 @@ func (c *Core) SkillSyncCursors(filter SkillSyncCursorFilter) ([]store.NacosSkil
 		query = query.Where("state = ?", filter.State)
 	}
 	rows := []store.NacosSkillCursor{}
-	if err := query.Order("namespace asc, skill_name asc, target_service asc").Find(&rows).Error; err != nil {
+	if err := query.Order("source_id asc, namespace asc, skill_name asc, target_service asc").Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -194,13 +205,29 @@ func (c *Core) SkillSyncUpsertCursors(rows []SkillSyncCursorInput) (int, error) 
 	if len(rows) > skillSyncCursorRowLimit {
 		return 0, fmt.Errorf("%w: rows must be at most %d", ErrInvalidForm, skillSyncCursorRowLimit)
 	}
+	if len(rows) == 0 {
+		return 0, nil
+	}
 	now := time.Now().UTC()
+	defaultSourceID := uint(0)
 	models := make([]store.NacosSkillCursor, 0, len(rows))
 	for index, input := range rows {
 		if err := validateSkillSyncCursorInput(input); err != nil {
 			return 0, fmt.Errorf("%w: rows[%d]: %v", ErrInvalidForm, index, err)
 		}
+		sourceID := uint(input.Source)
+		if sourceID == 0 {
+			if defaultSourceID == 0 {
+				resolved, resolveErr := c.skillSyncDefaultSourceID()
+				if resolveErr != nil {
+					return 0, fmt.Errorf("%w: rows[%d]: %v", ErrInvalidForm, index, resolveErr)
+				}
+				defaultSourceID = resolved
+			}
+			sourceID = defaultSourceID
+		}
 		models = append(models, store.NacosSkillCursor{
+			SourceID:        sourceID,
 			Namespace:       input.Namespace,
 			SkillName:       input.SkillName,
 			TargetService:   input.Target,
@@ -214,12 +241,9 @@ func (c *Core) SkillSyncUpsertCursors(rows []SkillSyncCursorInput) (int, error) 
 			UpdatedAt:       now,
 		})
 	}
-	if len(models) == 0 {
-		return 0, nil
-	}
 	err := c.DB.Transaction(func(tx *gorm.DB) error {
 		return tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "namespace"}, {Name: "skill_name"}, {Name: "target_service"}},
+			Columns: []clause.Column{{Name: "source_id"}, {Name: "namespace"}, {Name: "skill_name"}, {Name: "target_service"}},
 			DoUpdates: clause.AssignmentColumns([]string{
 				"md5", "resolved_version", "applied_version", "applied_md5", "applied_name", "state", "last_error", "updated_at",
 			}),
@@ -232,6 +256,9 @@ func (c *Core) SkillSyncUpsertCursors(rows []SkillSyncCursorInput) (int, error) 
 }
 
 func validateSkillSyncCursorInput(input SkillSyncCursorInput) error {
+	if input.Source < 0 {
+		return errors.New("source must not be negative")
+	}
 	if !skillSyncNamespacePattern.MatchString(input.Namespace) {
 		return fmt.Errorf("namespace %q must match %s", input.Namespace, skillSyncNamespacePattern.String())
 	}

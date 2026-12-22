@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +47,12 @@ func TestSkillSyncConfigUnconfigured(t *testing.T) {
 	}
 	if view.TargetServices == nil || len(view.TargetServices) != 0 {
 		t.Fatalf("targetServices = %#v, want empty non-nil slice", view.TargetServices)
+	}
+	if view.Sources == nil || len(view.Sources) != 0 {
+		t.Fatalf("sources = %#v, want empty non-nil slice", view.Sources)
+	}
+	if view.PasswordConfigured || view.ProxyBaseURL != "" || view.Version != 0 {
+		t.Fatalf("view = %+v, want empty mirror fields", view)
 	}
 }
 
@@ -416,18 +423,38 @@ func TestSkillSyncRuntimeConfigNilWhenUnconfigured(t *testing.T) {
 	if view.Config != nil {
 		t.Fatalf("config = %+v, want nil", view.Config)
 	}
-	if len(view.Targets) != 0 || view.SchemaVersion != 2 {
-		t.Fatalf("runtime = %+v, want schemaVersion 2 and no targets", view)
+	if view.Sources == nil || len(view.Sources) != 0 {
+		t.Fatalf("sources = %#v, want empty non-nil slice", view.Sources)
+	}
+	if len(view.Targets) != 0 || view.SchemaVersion != skillSyncRuntimeSchemaVersion {
+		t.Fatalf("runtime = %+v, want schemaVersion %d and no targets", view, skillSyncRuntimeSchemaVersion)
 	}
 }
 
-func TestSkillSyncRuntimeFailsClosedOnUndecryptableRow(t *testing.T) {
+func TestSkillSyncRuntimeFailsClosedOnUndecryptableSourceRow(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
-	row := store.NacosSkillSyncConfig{ID: 1, ProxyBaseURL: "http://proxy.internal:18080", Namespace: "public", Username: "reader-ro", PasswordCipher: "not-a-valid-cipher", ProxyTimeout: "30s", TargetServices: `["oaf-demo"]`, Version: 1, UpdatedAt: time.Now().UTC()}
-	if err := core.DB.Create(&row).Error; err != nil {
-		t.Fatal(err)
+	seedConfigTargetServices(t, core, "oaf-demo")
+	seedSkillSyncSourceRow(t, core, 0, "http://proxy.internal:18080", "public", "reader-ro", "not-a-valid-cipher")
+	if _, err := core.SkillSyncRuntime(); !errors.Is(err, ErrSkillSyncConfigUnreadable) {
+		t.Fatalf("want ErrSkillSyncConfigUnreadable, got %v", err)
 	}
+}
+
+func TestSkillSyncRuntimeFailsClosedOnEmptySourceCipher(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedSkillSyncSourceRow(t, core, 0, "http://proxy.internal:18080", "public", "reader-ro", "")
+	if _, err := core.SkillSyncRuntime(); !errors.Is(err, ErrSkillSyncConfigUnreadable) {
+		t.Fatalf("want ErrSkillSyncConfigUnreadable, got %v", err)
+	}
+}
+
+func TestSkillSyncRuntimeFailsClosedOnSecondUndecryptableSource(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedSkillSyncSourceRow(t, core, 0, "http://proxy-a.internal:18080", "public", "reader-a", "cipher-a")
+	seedSkillSyncSourceRow(t, core, 1, "http://proxy-b.internal:18080", "internal", "reader-b", "cipher-b")
 	if _, err := core.SkillSyncRuntime(); !errors.Is(err, ErrSkillSyncConfigUnreadable) {
 		t.Fatalf("want ErrSkillSyncConfigUnreadable, got %v", err)
 	}
@@ -462,15 +489,31 @@ func TestSkillSyncRuntimeTargetsComeFromTargetServices(t *testing.T) {
 	}
 }
 
-func TestSkillSyncRuntimeSchemaVersionIsTwo(t *testing.T) {
+func TestSkillSyncRuntimeSchemaVersionIsThree(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
 	view, err := core.SkillSyncRuntime()
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
 	}
-	if view.SchemaVersion != 2 {
-		t.Fatalf("runtime schemaVersion = %d, want 2", view.SchemaVersion)
+	if view.SchemaVersion != 3 {
+		t.Fatalf("runtime schemaVersion = %d, want 3", view.SchemaVersion)
+	}
+}
+
+func TestSkillSyncTargetsSchemaVersionStaysTwo(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
+	if _, err := core.SkillSyncPutConfig(validSyncConfigInput(), "admin"); err != nil {
+		t.Fatalf("put config: %v", err)
+	}
+	targets, err := core.SkillSyncTargets(false)
+	if err != nil {
+		t.Fatalf("targets: %v", err)
+	}
+	if targets.SchemaVersion != 2 {
+		t.Fatalf("targets schemaVersion = %d, want 2", targets.SchemaVersion)
 	}
 }
 
@@ -488,5 +531,411 @@ func TestSkillSyncTargetsUnreadableConfigTargetServicesDegradesToEmpty(t *testin
 	}
 	if len(targets.Targets) != 0 {
 		t.Fatalf("targets = %+v, want empty on unreadable target_services", targets.Targets)
+	}
+}
+
+func syncSourceInput(id int64, baseURL, namespace, username, password string) SkillSyncSourceInput {
+	return SkillSyncSourceInput{
+		ID:           id,
+		ProxyBaseURL: baseURL,
+		Namespace:    namespace,
+		Username:     username,
+		Password:     password,
+		ProxyTimeout: "30s",
+	}
+}
+
+func multiSourceConfigInput(version int64, sources ...SkillSyncSourceInput) SkillSyncConfigInput {
+	return SkillSyncConfigInput{
+		Sources:        sources,
+		TargetServices: []string{"oaf-demo"},
+		Version:        syncConfigVersion(version),
+	}
+}
+
+func TestSkillSyncPutConfigStoresMultipleSources(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
+	in := multiSourceConfigInput(0,
+		syncSourceInput(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret),
+		syncSourceInput(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret+"-b"),
+	)
+	view, err := core.SkillSyncPutConfig(in, "admin")
+	if err != nil {
+		t.Fatalf("put config: %v", err)
+	}
+	if len(view.Sources) != 2 {
+		t.Fatalf("sources = %+v, want 2", view.Sources)
+	}
+	if view.Sources[0].ID == 0 || view.Sources[1].ID == 0 || view.Sources[0].ID == view.Sources[1].ID {
+		t.Fatalf("source ids = %d/%d, want distinct non-zero ids", view.Sources[0].ID, view.Sources[1].ID)
+	}
+	if view.Sources[0].SortOrder != 0 || view.Sources[1].SortOrder != 1 {
+		t.Fatalf("sortOrder = %d/%d, want 0/1", view.Sources[0].SortOrder, view.Sources[1].SortOrder)
+	}
+	if !view.Sources[0].PasswordConfigured || !view.Sources[1].PasswordConfigured {
+		t.Fatalf("sources = %+v, want passwordConfigured on both", view.Sources)
+	}
+	if view.ProxyBaseURL != "http://proxy-a.internal:18080" || view.Namespace != "public" ||
+		view.Username != "reader-a" || !view.PasswordConfigured {
+		t.Fatalf("mirror fields = %+v, want source[0] mirrored", view)
+	}
+	got, err := core.SkillSyncConfig()
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	if len(got.Sources) != 2 || got.Sources[0] != view.Sources[0] || got.Sources[1] != view.Sources[1] {
+		t.Fatalf("round trip sources = %+v, want %+v", got.Sources, view.Sources)
+	}
+	row := store.NacosSkillSyncConfig{}
+	if err := core.DB.First(&row, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.ProxyBaseURL != "http://proxy-a.internal:18080" || row.Namespace != "public" || row.Username != "reader-a" {
+		t.Fatalf("parent mirror row = %+v, want source[0]", row)
+	}
+}
+
+func TestSkillSyncPutConfigOrderDefinesPriority(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
+	first, err := core.SkillSyncPutConfig(multiSourceConfigInput(0,
+		syncSourceInput(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret),
+		syncSourceInput(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret),
+	), "admin")
+	if err != nil {
+		t.Fatalf("first put: %v", err)
+	}
+	swapped := multiSourceConfigInput(first.Version,
+		syncSourceInput(first.Sources[1].ID, first.Sources[1].ProxyBaseURL, first.Sources[1].Namespace, first.Sources[1].Username, ""),
+		syncSourceInput(first.Sources[0].ID, first.Sources[0].ProxyBaseURL, first.Sources[0].Namespace, first.Sources[0].Username, ""),
+	)
+	view, err := core.SkillSyncPutConfig(swapped, "admin")
+	if err != nil {
+		t.Fatalf("swapped put: %v", err)
+	}
+	if len(view.Sources) != 2 || view.Sources[0].SortOrder != 0 || view.Sources[1].SortOrder != 1 {
+		t.Fatalf("sources = %+v, want renumbered sortOrder", view.Sources)
+	}
+	if view.Sources[0].ID != first.Sources[1].ID || view.Sources[1].ID != first.Sources[0].ID {
+		t.Fatalf("source order = %+v, want swapped ids %d/%d", view.Sources, first.Sources[1].ID, first.Sources[0].ID)
+	}
+	if view.ProxyBaseURL != "http://proxy-b.internal:18080" {
+		t.Fatalf("mirror = %q, want the new first source", view.ProxyBaseURL)
+	}
+	runtime, err := core.SkillSyncRuntime()
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	if len(runtime.Sources) != 2 || runtime.Sources[0].ProxyBaseURL != "http://proxy-b.internal:18080" ||
+		runtime.Sources[1].ProxyBaseURL != "http://proxy-a.internal:18080" {
+		t.Fatalf("runtime sources = %+v, want priority order", runtime.Sources)
+	}
+	if runtime.Config == nil || runtime.Config.ProxyBaseURL != "http://proxy-b.internal:18080" {
+		t.Fatalf("runtime config = %+v, want source[0] mirror", runtime.Config)
+	}
+}
+
+func TestSkillSyncPutConfigKeepsStoredCipherPerSource(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
+	first, err := core.SkillSyncPutConfig(multiSourceConfigInput(0,
+		syncSourceInput(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret),
+		syncSourceInput(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret+"-b"),
+	), "admin")
+	if err != nil {
+		t.Fatalf("first put: %v", err)
+	}
+	second := multiSourceConfigInput(first.Version,
+		syncSourceInput(first.Sources[0].ID, first.Sources[0].ProxyBaseURL, first.Sources[0].Namespace, first.Sources[0].Username, ""),
+		syncSourceInput(first.Sources[1].ID, first.Sources[1].ProxyBaseURL, first.Sources[1].Namespace, "reader-b-renamed", ""),
+	)
+	if _, err := core.SkillSyncPutConfig(second, "admin"); err != nil {
+		t.Fatalf("second put: %v", err)
+	}
+	runtime, err := core.SkillSyncRuntime()
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	if len(runtime.Sources) != 2 {
+		t.Fatalf("runtime sources = %+v, want 2", runtime.Sources)
+	}
+	if runtime.Sources[0].Password != testSyncPageSecret {
+		t.Fatalf("source[0] password = %q, want stored cipher plaintext", runtime.Sources[0].Password)
+	}
+	if runtime.Sources[1].Password != testSyncPageSecret+"-b" {
+		t.Fatalf("source[1] password = %q, want stored cipher plaintext", runtime.Sources[1].Password)
+	}
+	if runtime.Sources[1].Username != "reader-b-renamed" {
+		t.Fatalf("source[1] username = %q, want reader-b-renamed", runtime.Sources[1].Username)
+	}
+}
+
+func TestSkillSyncPutConfigSourceValidationErrors(t *testing.T) {
+	base := func(version int64) []SkillSyncSourceInput {
+		return []SkillSyncSourceInput{
+			syncSourceInput(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret),
+			syncSourceInput(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret),
+		}
+	}
+	cases := []struct {
+		name    string
+		mutate  func(sources []SkillSyncSourceInput) []SkillSyncSourceInput
+		message string
+	}{
+		{name: "new_source_without_password", mutate: func(sources []SkillSyncSourceInput) []SkillSyncSourceInput {
+			sources[1].Password = ""
+			return sources
+		}, message: "password is required for new source"},
+		{name: "unknown_source_id", mutate: func(sources []SkillSyncSourceInput) []SkillSyncSourceInput {
+			sources[0].ID = 987
+			return sources
+		}, message: "source id 987 not found"},
+		{name: "negative_source_id", mutate: func(sources []SkillSyncSourceInput) []SkillSyncSourceInput {
+			sources[0].ID = -1
+			return sources
+		}, message: "must not be negative"},
+		{name: "duplicated_endpoint", mutate: func(sources []SkillSyncSourceInput) []SkillSyncSourceInput {
+			sources[1].ProxyBaseURL = sources[0].ProxyBaseURL
+			sources[1].Namespace = sources[0].Namespace
+			return sources
+		}, message: "duplicated with sources[0]"},
+		{name: "bad_source_url", mutate: func(sources []SkillSyncSourceInput) []SkillSyncSourceInput {
+			sources[1].ProxyBaseURL = "ftp://proxy-b.internal"
+			return sources
+		}, message: "sources[1]"},
+		{name: "empty_source_username", mutate: func(sources []SkillSyncSourceInput) []SkillSyncSourceInput {
+			sources[1].Username = "  "
+			return sources
+		}, message: "username is required"},
+		{name: "bad_source_namespace", mutate: func(sources []SkillSyncSourceInput) []SkillSyncSourceInput {
+			sources[1].Namespace = "bad namespace"
+			return sources
+		}, message: "namespace"},
+		{name: "bad_source_timeout", mutate: func(sources []SkillSyncSourceInput) []SkillSyncSourceInput {
+			sources[1].ProxyTimeout = "5s"
+			return sources
+		}, message: "proxyTimeout"},
+		{name: "too_many_sources", mutate: func(sources []SkillSyncSourceInput) []SkillSyncSourceInput {
+			for i := 0; i < skillSyncSourceLimit+1; i++ {
+				sources = append(sources, syncSourceInput(0, fmt.Sprintf("http://proxy-%d.internal:18080", i), fmt.Sprintf("ns-%d", i), fmt.Sprintf("reader-%d", i), testSyncPageSecret))
+			}
+			return sources
+		}, message: "at most 10"},
+		{name: "no_sources", mutate: func(sources []SkillSyncSourceInput) []SkillSyncSourceInput {
+			return []SkillSyncSourceInput{}
+		}, message: "at least 1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			core, _, cleanup := newTestCore(t)
+			defer cleanup()
+			seedConfigTargetServices(t, core, "oaf-demo")
+			in := multiSourceConfigInput(0, base(0)...)
+			in.Sources = tc.mutate(in.Sources)
+			_, err := core.SkillSyncPutConfig(in, "admin")
+			if !errors.Is(err, ErrInvalidForm) {
+				t.Fatalf("want ErrInvalidForm, got %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("error = %q, want it to mention %q", err.Error(), tc.message)
+			}
+			var count int64
+			if err := core.DB.Model(&store.NacosSkillSyncSource{}).Count(&count).Error; err != nil {
+				t.Fatal(err)
+			}
+			if count != 0 {
+				t.Fatalf("sources = %d, want 0 after a rejected save", count)
+			}
+		})
+	}
+}
+
+func TestSkillSyncPutConfigRejectsDuplicatedSourceID(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
+	first, err := core.SkillSyncPutConfig(multiSourceConfigInput(0,
+		syncSourceInput(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret),
+	), "admin")
+	if err != nil {
+		t.Fatalf("first put: %v", err)
+	}
+	duplicated := multiSourceConfigInput(first.Version,
+		syncSourceInput(first.Sources[0].ID, first.Sources[0].ProxyBaseURL, first.Sources[0].Namespace, first.Sources[0].Username, ""),
+		syncSourceInput(first.Sources[0].ID, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret),
+	)
+	_, err = core.SkillSyncPutConfig(duplicated, "admin")
+	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "is duplicated with sources[0]") {
+		t.Fatalf("want ErrInvalidForm mentioning duplicated id, got %v", err)
+	}
+}
+
+func TestSkillSyncPutConfigAcceptsTenSources(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
+	sources := make([]SkillSyncSourceInput, 0, skillSyncSourceLimit)
+	for i := 0; i < skillSyncSourceLimit; i++ {
+		sources = append(sources, syncSourceInput(0, fmt.Sprintf("http://proxy-%d.internal:18080", i), fmt.Sprintf("ns-%d", i), fmt.Sprintf("reader-%d", i), testSyncPageSecret))
+	}
+	view, err := core.SkillSyncPutConfig(multiSourceConfigInput(0, sources...), "admin")
+	if err != nil {
+		t.Fatalf("put config: %v", err)
+	}
+	if len(view.Sources) != skillSyncSourceLimit {
+		t.Fatalf("sources = %d, want %d", len(view.Sources), skillSyncSourceLimit)
+	}
+	for index, source := range view.Sources {
+		if source.SortOrder != index {
+			t.Fatalf("source[%d] sortOrder = %d, want %d", index, source.SortOrder, index)
+		}
+	}
+}
+
+func TestSkillSyncPutConfigDeletesRemovedSourceAndKeepsCursors(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
+	first, err := core.SkillSyncPutConfig(multiSourceConfigInput(0,
+		syncSourceInput(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret),
+		syncSourceInput(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret),
+	), "admin")
+	if err != nil {
+		t.Fatalf("first put: %v", err)
+	}
+	kept := first.Sources[1]
+	removed := first.Sources[0]
+	input := cursorInput("public", "alpha", "oaf-demo")
+	input.Source = removed.ID
+	if _, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{input}); err != nil {
+		t.Fatalf("upsert cursor: %v", err)
+	}
+	second := multiSourceConfigInput(first.Version,
+		syncSourceInput(kept.ID, kept.ProxyBaseURL, kept.Namespace, kept.Username, ""),
+	)
+	view, err := core.SkillSyncPutConfig(second, "admin")
+	if err != nil {
+		t.Fatalf("second put: %v", err)
+	}
+	if len(view.Sources) != 1 || view.Sources[0].ID != kept.ID || view.Sources[0].SortOrder != 0 {
+		t.Fatalf("sources = %+v, want only the kept source at sortOrder 0", view.Sources)
+	}
+	if view.ProxyBaseURL != kept.ProxyBaseURL || view.Namespace != kept.Namespace {
+		t.Fatalf("mirror = %+v, want the new first source", view)
+	}
+	rows := []store.NacosSkillSyncSource{}
+	if err := core.DB.Order("id asc").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != uint(kept.ID) {
+		t.Fatalf("source rows = %+v, want only id %d", rows, kept.ID)
+	}
+	cursors := []store.NacosSkillCursor{}
+	if err := core.DB.Find(&cursors).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(cursors) != 1 || cursors[0].SourceID != uint(removed.ID) {
+		t.Fatalf("cursors = %+v, want the removed source cursor kept lazily", cursors)
+	}
+}
+
+func TestSkillSyncPutConfigLegacyPayloadRejectedWithMultipleSources(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
+	first, err := core.SkillSyncPutConfig(multiSourceConfigInput(0,
+		syncSourceInput(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret),
+		syncSourceInput(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret),
+	), "admin")
+	if err != nil {
+		t.Fatalf("first put: %v", err)
+	}
+	legacy := validSyncConfigInput()
+	legacy.Version = syncConfigVersion(first.Version)
+	_, err = core.SkillSyncPutConfig(legacy, "admin")
+	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "sources is required when multiple sources configured") {
+		t.Fatalf("want ErrInvalidForm mentioning sources is required, got %v", err)
+	}
+	after, err := core.SkillSyncConfig()
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	if len(after.Sources) != 2 || after.Version != first.Version {
+		t.Fatalf("sources = %+v version = %d, want both sources untouched", after.Sources, after.Version)
+	}
+}
+
+func TestSkillSyncPutConfigLegacyPayloadAcceptedWithSingleSource(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
+	first, err := core.SkillSyncPutConfig(validSyncConfigInput(), "admin")
+	if err != nil {
+		t.Fatalf("first put: %v", err)
+	}
+	if len(first.Sources) != 1 {
+		t.Fatalf("sources = %+v, want 1 legacy source", first.Sources)
+	}
+	legacy := validSyncConfigInput()
+	legacy.ProxyBaseURL = "http://proxy-c.internal:18080"
+	legacy.Username = "reader-c"
+	legacy.Version = syncConfigVersion(first.Version)
+	view, err := core.SkillSyncPutConfig(legacy, "admin")
+	if err != nil {
+		t.Fatalf("second put: %v", err)
+	}
+	if len(view.Sources) != 1 || view.Sources[0].ID != first.Sources[0].ID {
+		t.Fatalf("sources = %+v, want the existing source reused", view.Sources)
+	}
+	if view.ProxyBaseURL != "http://proxy-c.internal:18080" || view.Username != "reader-c" {
+		t.Fatalf("mirror = %+v, want legacy payload applied", view)
+	}
+	if !view.PasswordConfigured {
+		t.Fatalf("view = %+v, want the stored password kept", view)
+	}
+}
+
+func TestSkillSyncRuntimeListsSourcesInPriorityOrder(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
+	if _, err := core.SkillSyncPutConfig(multiSourceConfigInput(0,
+		syncSourceInput(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret),
+		syncSourceInput(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret+"-b"),
+	), "admin"); err != nil {
+		t.Fatalf("put config: %v", err)
+	}
+	runtime, err := core.SkillSyncRuntime()
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	if runtime.SchemaVersion != skillSyncRuntimeSchemaVersion {
+		t.Fatalf("runtime schemaVersion = %d, want %d", runtime.SchemaVersion, skillSyncRuntimeSchemaVersion)
+	}
+	if len(runtime.Sources) != 2 {
+		t.Fatalf("runtime sources = %+v, want 2", runtime.Sources)
+	}
+	if runtime.Sources[0].Password != testSyncPageSecret || runtime.Sources[1].Password != testSyncPageSecret+"-b" {
+		t.Fatalf("runtime sources = %+v, want per-source plaintext passwords", runtime.Sources)
+	}
+	if runtime.Sources[0].Namespace != "public" || runtime.Sources[1].Namespace != "internal" {
+		t.Fatalf("runtime sources = %+v, want priority order", runtime.Sources)
+	}
+	if runtime.Config == nil {
+		t.Fatal("runtime config nil, want source[0] mirror")
+	}
+	if runtime.Config.ProxyBaseURL != runtime.Sources[0].ProxyBaseURL ||
+		runtime.Config.Namespace != runtime.Sources[0].Namespace ||
+		runtime.Config.Username != runtime.Sources[0].Username ||
+		runtime.Config.Password != runtime.Sources[0].Password ||
+		runtime.Config.ProxyTimeout != runtime.Sources[0].ProxyTimeout {
+		t.Fatalf("runtime config = %+v, want mirror of sources[0] = %+v", runtime.Config, runtime.Sources[0])
+	}
+	if runtime.ConfigVersion != 1 {
+		t.Fatalf("configVersion = %d, want 1", runtime.ConfigVersion)
 	}
 }

@@ -48,7 +48,7 @@ func newTestServer(t *testing.T) (*gin.Engine, *service.Core, *k8sclient.FakeK8s
 		&store.User{}, &store.Workspace{}, &store.WorkspaceMember{}, &store.ApiKey{},
 		&store.ModelConnection{}, &store.ModelDelivery{}, &store.McpConnector{}, &store.AgentIntegration{},
 		&store.Skill{}, &store.SkillVersion{}, &store.SkillRelease{}, &store.SkillMarketSource{}, &store.SkillMarketItem{},
-		&store.NacosSkillCursor{}, &store.ServiceSkillBinding{}, &store.NacosSkillSyncConfig{}); err != nil {
+		&store.NacosSkillCursor{}, &store.ServiceSkillBinding{}, &store.NacosSkillSyncConfig{}, &store.NacosSkillSyncSource{}); err != nil {
 		t.Fatal(err)
 	}
 	dir, _ := os.MkdirTemp("", "oaffs-*")

@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,29 @@ func seedSkillSyncConfigTargets(t *testing.T, core *Core, targets ...string) {
 	if err := core.DB.Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
+}
+
+func seedSkillSyncSourceRow(t *testing.T, core *Core, sortOrder int, baseURL, namespace, username, cipher string) store.NacosSkillSyncSource {
+	t.Helper()
+	row := store.NacosSkillSyncSource{
+		SortOrder:      sortOrder,
+		ProxyBaseURL:   baseURL,
+		Namespace:      namespace,
+		Username:       username,
+		PasswordCipher: cipher,
+		ProxyTimeout:   "30s",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	}
+	if err := core.DB.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+func seedDefaultSkillSyncSource(t *testing.T, core *Core) store.NacosSkillSyncSource {
+	t.Helper()
+	return seedSkillSyncSourceRow(t, core, 0, "http://proxy.internal:18080", "public", "reader-ro", "cipher")
 }
 
 func findTarget(targets SkillSyncTargets, service string) (SkillSyncTarget, bool) {
@@ -287,6 +311,7 @@ func cursorInput(namespace, skill, target string) SkillSyncCursorInput {
 func TestSkillSyncUpsertCursorsInsertsThenUpdates(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
+	seedDefaultSkillSyncSource(t, core)
 	first := cursorInput("public", "alpha", "oaf-demo")
 	count, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{first})
 	if err != nil || count != 1 {
@@ -295,6 +320,9 @@ func TestSkillSyncUpsertCursorsInsertsThenUpdates(t *testing.T) {
 	before := store.NacosSkillCursor{}
 	if err := core.DB.Where("namespace = ? AND skill_name = ? AND target_service = ?", "public", "alpha", "oaf-demo").First(&before).Error; err != nil {
 		t.Fatal(err)
+	}
+	if before.SourceID != 1 {
+		t.Fatalf("stored cursor source = %d, want the default source id 1", before.SourceID)
 	}
 	if before.State != "applied" || before.MD5 != first.MD5 {
 		t.Fatalf("stored cursor = %+v", before)
@@ -330,6 +358,7 @@ func TestSkillSyncUpsertCursorsRejectsUnknownState(t *testing.T) {
 		t.Run("state_"+state, func(t *testing.T) {
 			core, _, cleanup := newTestCore(t)
 			defer cleanup()
+			seedDefaultSkillSyncSource(t, core)
 			_, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{input})
 			if !errors.Is(err, ErrInvalidForm) {
 				t.Fatalf("state %q: want ErrInvalidForm, got %v", state, err)
@@ -354,6 +383,7 @@ func TestSkillSyncUpsertCursorsRejectsEmptyNamespaceAndBadMD5(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			core, _, cleanup := newTestCore(t)
 			defer cleanup()
+			seedDefaultSkillSyncSource(t, core)
 			input := cursorInput("public", "alpha", "oaf-demo")
 			tc.mutate(&input)
 			if _, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{input}); !errors.Is(err, ErrInvalidForm) {
@@ -366,18 +396,37 @@ func TestSkillSyncUpsertCursorsRejectsEmptyNamespaceAndBadMD5(t *testing.T) {
 func TestSkillSyncUpsertCursorsRejectsTooManyRows(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
-	rows := make([]SkillSyncCursorInput, 0, 201)
-	for i := 0; i < 201; i++ {
+	seedDefaultSkillSyncSource(t, core)
+	rows := make([]SkillSyncCursorInput, 0, skillSyncCursorRowLimit+1)
+	for i := 0; i < skillSyncCursorRowLimit+1; i++ {
 		rows = append(rows, cursorInput("public", "alpha", "oaf-demo"))
 	}
 	if _, err := core.SkillSyncUpsertCursors(rows); !errors.Is(err, ErrInvalidForm) {
-		t.Fatalf("want ErrInvalidForm for 201 rows, got %v", err)
+		t.Fatalf("want ErrInvalidForm for %d rows, got %v", len(rows), err)
+	}
+}
+
+func TestSkillSyncUpsertCursorsAcceptsFiveHundredRows(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedDefaultSkillSyncSource(t, core)
+	rows := make([]SkillSyncCursorInput, 0, skillSyncCursorRowLimit)
+	for i := 0; i < skillSyncCursorRowLimit; i++ {
+		input := cursorInput("public", "alpha", "oaf-demo")
+		input.Source = 1
+		input.Target = fmt.Sprintf("oaf-target-%d", i)
+		rows = append(rows, input)
+	}
+	count, err := core.SkillSyncUpsertCursors(rows)
+	if err != nil || count != skillSyncCursorRowLimit {
+		t.Fatalf("upsert count=%d err=%v, want %d", count, err, skillSyncCursorRowLimit)
 	}
 }
 
 func TestSkillSyncUpsertCursorsTruncatesLongLastError(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
+	seedDefaultSkillSyncSource(t, core)
 	input := cursorInput("public", "alpha", "oaf-demo")
 	input.State = "failed"
 	input.LastError = strings.Repeat("错", 400)
@@ -400,6 +449,7 @@ func TestSkillSyncUpsertCursorsTruncatesLongLastError(t *testing.T) {
 func TestSkillSyncCursorsFilterAndOrder(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
+	seedDefaultSkillSyncSource(t, core)
 	rows := []SkillSyncCursorInput{
 		cursorInput("public", "beta", "oaf-b"),
 		cursorInput("public", "alpha", "oaf-b"),
@@ -425,5 +475,138 @@ func TestSkillSyncCursorsFilterAndOrder(t *testing.T) {
 	}
 	if len(filtered) != 1 || filtered[0].TargetService != "oaf-a" {
 		t.Fatalf("filtered = %+v, want single team-a row", filtered)
+	}
+}
+
+func TestSkillSyncUpsertCursorsDefaultsSourceToFirstSource(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	other := seedSkillSyncSourceRow(t, core, 1, "http://proxy-b.internal:18080", "team-b", "reader-b", "cipher-b")
+	primary := seedSkillSyncSourceRow(t, core, 0, "http://proxy-a.internal:18080", "team-a", "reader-a", "cipher-a")
+	if _, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{cursorInput("public", "alpha", "oaf-demo")}); err != nil {
+		t.Fatalf("upsert without source: %v", err)
+	}
+	rows := []store.NacosSkillCursor{}
+	if err := core.DB.Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].SourceID != primary.ID {
+		t.Fatalf("rows = %+v, want source_id %d", rows, primary.ID)
+	}
+	explicit := cursorInput("public", "alpha", "oaf-demo")
+	explicit.Source = int64(other.ID)
+	if _, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{explicit}); err != nil {
+		t.Fatalf("upsert with explicit source: %v", err)
+	}
+	var count int64
+	if err := core.DB.Model(&store.NacosSkillCursor{}).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("cursor rows = %d, want 2 (same key on two sources)", count)
+	}
+}
+
+func TestSkillSyncUpsertCursorsRejectsDefaultSourceWithoutAnySource(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	_, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{cursorInput("public", "alpha", "oaf-demo")})
+	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "no skill-sync source configured") {
+		t.Fatalf("want ErrInvalidForm mentioning no skill-sync source configured, got %v", err)
+	}
+}
+
+func TestSkillSyncUpsertCursorsRejectsNegativeSource(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedDefaultSkillSyncSource(t, core)
+	input := cursorInput("public", "alpha", "oaf-demo")
+	input.Source = -1
+	if _, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{input}); !errors.Is(err, ErrInvalidForm) {
+		t.Fatalf("want ErrInvalidForm for negative source, got %v", err)
+	}
+}
+
+func TestSkillSyncUpsertCursorsSkipsSourceExistenceCheck(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedDefaultSkillSyncSource(t, core)
+	input := cursorInput("public", "alpha", "oaf-demo")
+	input.Source = 4242
+	if _, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{input}); err != nil {
+		t.Fatalf("upsert with unknown source id: %v", err)
+	}
+	rows := []store.NacosSkillCursor{}
+	if err := core.DB.Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].SourceID != 4242 {
+		t.Fatalf("rows = %+v, want source_id 4242 kept lazily", rows)
+	}
+}
+
+func TestSkillSyncUpsertCursorsAcceptsBlockedConflictState(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedDefaultSkillSyncSource(t, core)
+	input := cursorInput("public", "alpha", "oaf-demo")
+	input.State = "blocked_conflict"
+	input.LastError = "name_conflict: owned by source 1"
+	if _, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{input}); err != nil {
+		t.Fatalf("blocked_conflict must be accepted: %v", err)
+	}
+	rows := []store.NacosSkillCursor{}
+	if err := core.DB.Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].State != "blocked_conflict" {
+		t.Fatalf("rows = %+v, want blocked_conflict row", rows)
+	}
+}
+
+func TestSkillSyncCursorsFilterBySourceAndOrderBySource(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	first := seedSkillSyncSourceRow(t, core, 0, "http://proxy-a.internal:18080", "team-a", "reader-a", "cipher-a")
+	second := seedSkillSyncSourceRow(t, core, 1, "http://proxy-b.internal:18080", "team-b", "reader-b", "cipher-b")
+	rows := []SkillSyncCursorInput{cursorInput("public", "alpha", "oaf-demo"), cursorInput("public", "alpha", "oaf-demo")}
+	rows[0].Source = int64(second.ID)
+	rows[1].Source = int64(first.ID)
+	if _, err := core.SkillSyncUpsertCursors(rows); err != nil {
+		t.Fatal(err)
+	}
+	all, err := core.SkillSyncCursors(SkillSyncCursorFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 2 || all[0].SourceID != first.ID || all[1].SourceID != second.ID {
+		t.Fatalf("order = %+v, want source_id ascending", all)
+	}
+	filtered, err := core.SkillSyncCursors(SkillSyncCursorFilter{Source: int64(second.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(filtered) != 1 || filtered[0].SourceID != second.ID {
+		t.Fatalf("filtered = %+v, want only the second source row", filtered)
+	}
+	updated := cursorInput("public", "alpha", "oaf-demo")
+	updated.Source = int64(first.ID)
+	updated.State = "failed"
+	if _, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{updated}); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := core.DB.Model(&store.NacosSkillCursor{}).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("cursor rows = %d, want 2 (upsert must not merge across sources)", count)
+	}
+	bySource, err := core.SkillSyncCursors(SkillSyncCursorFilter{Source: int64(second.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bySource) != 1 || bySource[0].State != "applied" {
+		t.Fatalf("second source row = %+v, want the untouched applied row", bySource)
 	}
 }

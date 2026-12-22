@@ -149,4 +149,5 @@ CI（GitHub Actions）按改动目录过滤触发五个工作流（backend / fro
 - 技能（Skill）与工具（MCP 连接器）为工作空间级资产：创建/编辑 Agent 时勾选注入生成包（版本快照语义，资产后续发版不影响已发布 Agent）
 - 发布新服务时平台自动派生 per-service checkpoint 库与 Redis 前缀（服务间数据隔离，issue #142）；存量服务 env 已固化，收敛需显式改 env 后 republish
 - `nacos-skill-sync` 全量发现：同步源配置保存后会自动同步该 namespace 全部技能并跟随 `latest` 追新，写入仍受部署 env `NACOS_SYNC_APPLY` / `NACOS_SYNC_ALLOWLIST`（支持 `服务/*`）/ `NACOS_SYNC_EVICT` 控制；首次全量已预置 `roundTimeout=600s` 与 `interval=300s`，推平后把 `NACOS_SYNC_INTERVAL` 调回 `60s`，先 dry-run 再白名单开写、`EVICT` 最后开（详见 `nacos-skill-sync/README.md`）
+- `nacos-skill-sync` 多同步源：`nacos_skill_sync_source` 支持 1–10 个源，`PUT /api/v1/admin/skill-sync/config` 的 `sources[]` 数组顺序即优先级（整表替换语义，缺失的源即删除，删除不回收已下发技能）；同名技能先声明者胜，后源落游标状态 `blocked_conflict`（不下载不推送不淘汰，源顺序调整或先源移除后自愈）。游标主键为 `(source_id, namespace, skill_name, target_service)`，旧行迁移归 `source_id=1`；`/runtime` 升 `schemaVersion: 3`，新增 `sources[]` 并保留 `config`（= 源[0] 镜像，旧同步器退化为只同步最高优先级源），`/targets` 仍为 `schemaVersion: 2`；`POST /api/v1/admin/skill-sync/verify` 用表单当前值实时校验单源（超时 `min(proxyTimeout, 10s)`、无重试、HTTP 200 + `status` 枚举、消息脱敏截断 160 字符、空密码仅允许同源同 url+username 复用已存密文）
 - 敏感配置在 `.env.secrets`（gitignored）；MySQL 凭据见 `manifests/platform.yaml`

@@ -5,9 +5,29 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"agent-manager/backend/internal/service"
 	"agent-manager/backend/internal/store"
 )
+
+func seedHandlerSkillSyncSource(t *testing.T, core *service.Core) store.NacosSkillSyncSource {
+	t.Helper()
+	row := store.NacosSkillSyncSource{
+		SortOrder:      0,
+		ProxyBaseURL:   "http://proxy.internal:18080",
+		Namespace:      "public",
+		Username:       "reader-ro",
+		PasswordCipher: "cipher",
+		ProxyTimeout:   "30s",
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
+	}
+	if err := core.DB.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
 
 func TestSkillSyncEndpointsRequireAdminAuth(t *testing.T) {
 	r, _, _, done := newTestServerToken(t, "admin-token")
@@ -27,8 +47,10 @@ func TestSkillSyncEndpointsRequireAdminAuth(t *testing.T) {
 		{"config_get_no_token", http.MethodGet, "/api/v1/admin/skill-sync/config", "", http.StatusUnauthorized},
 		{"config_put_no_token", http.MethodPut, "/api/v1/admin/skill-sync/config", "", http.StatusUnauthorized},
 		{"runtime_get_no_token", http.MethodGet, "/api/v1/admin/skill-sync/runtime", "", http.StatusUnauthorized},
+		{"verify_no_token", http.MethodPost, "/api/v1/admin/skill-sync/verify", "", http.StatusUnauthorized},
 		{"config_get_valid_token", http.MethodGet, "/api/v1/admin/skill-sync/config", "Bearer admin-token", http.StatusOK},
 		{"runtime_get_valid_token", http.MethodGet, "/api/v1/admin/skill-sync/runtime", "Bearer admin-token", http.StatusOK},
+		{"verify_missing_params_with_token", http.MethodPost, "/api/v1/admin/skill-sync/verify", "Bearer admin-token", http.StatusBadRequest},
 		{"config_put_missing_version", http.MethodPut, "/api/v1/admin/skill-sync/config", "Bearer admin-token", http.StatusBadRequest},
 	}
 	for _, tc := range cases {
@@ -124,8 +146,8 @@ func TestSkillSyncCursorQueryToleratesUnknownState(t *testing.T) {
 	if !ok || len(rows) != 0 {
 		t.Fatalf("rows = %v, want empty array", data["rows"])
 	}
-	if data["schemaVersion"].(float64) != 1 {
-		t.Fatalf("schemaVersion = %v, want 1", data["schemaVersion"])
+	if data["schemaVersion"].(float64) != 2 {
+		t.Fatalf("schemaVersion = %v, want 2", data["schemaVersion"])
 	}
 }
 
@@ -144,8 +166,9 @@ func TestSkillSyncPutCursorRejectsBadJSON(t *testing.T) {
 func TestSkillSyncCursorUpsertViaAdminToken(t *testing.T) {
 	r, core, _, done := newTestServerToken(t, "admin-token")
 	defer done()
+	source := seedHandlerSkillSyncSource(t, core)
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/skill-sync/cursor",
-		strings.NewReader(`{"schemaVersion":1,"rows":[{"namespace":"public","skillName":"alpha","target":"oaf-demo","state":"applied","resolvedVersion":"1.0.0"}]}`))
+		strings.NewReader(`{"schemaVersion":2,"rows":[{"namespace":"public","skillName":"alpha","target":"oaf-demo","state":"applied","resolvedVersion":"1.0.0"}]}`))
 	req.Header.Set("Authorization", "Bearer admin-token")
 	req.Header.Set("Content-Type", "application/json")
 	w := doReq(t, r, req)
@@ -164,6 +187,9 @@ func TestSkillSyncCursorUpsertViaAdminToken(t *testing.T) {
 	if len(rows) != 1 || rows[0].State != "applied" || rows[0].TargetService != "oaf-demo" {
 		t.Fatalf("stored rows = %+v", rows)
 	}
+	if rows[0].SourceID != source.ID {
+		t.Fatalf("stored source = %d, want the default source id %d", rows[0].SourceID, source.ID)
+	}
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/admin/skill-sync/cursor?state=applied", nil)
 	req2.Header.Set("Authorization", "Bearer admin-token")
 	w2 := doReq(t, r, req2)
@@ -179,8 +205,68 @@ func TestSkillSyncCursorUpsertViaAdminToken(t *testing.T) {
 	if first["target"] != "oaf-demo" || first["skillName"] != "alpha" || first["namespace"] != "public" {
 		t.Fatalf("cursor row json shape = %v, want target/skillName/namespace", first)
 	}
+	if first["source"].(float64) != float64(source.ID) {
+		t.Fatalf("cursor row source = %v, want %d", first["source"], source.ID)
+	}
 	if _, ok := first["updatedAt"]; !ok {
 		t.Fatalf("cursor row missing updatedAt: %v", first)
+	}
+}
+
+func TestSkillSyncCursorQueryRejectsInvalidSource(t *testing.T) {
+	r, _, _, done := newTestServerToken(t, "admin-token")
+	defer done()
+	for _, raw := range []string{"abc", "-1", "1.5"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/skill-sync/cursor?source="+raw, nil)
+		req.Header.Set("Authorization", "Bearer admin-token")
+		w := doReq(t, r, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("source=%s status = %d, want 400 (body: %s)", raw, w.Code, w.Body.String())
+		}
+	}
+	ok := httptest.NewRequest(http.MethodGet, "/api/v1/admin/skill-sync/cursor?source=2", nil)
+	ok.Header.Set("Authorization", "Bearer admin-token")
+	if w := doReq(t, r, ok); w.Code != http.StatusOK {
+		t.Fatalf("source=2 status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+}
+
+func TestSkillSyncVerifyEndpointReturnsResultPayload(t *testing.T) {
+	r, core, _, done := newTestServerToken(t, "admin-token")
+	defer done()
+	seedHandlerSkillSyncSource(t, core)
+	body := `{"proxyBaseUrl":"http://127.0.0.1:1","namespace":"public","username":"reader-ro","password":"unit-test-pw","proxyTimeout":"30s"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/skill-sync/verify", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("Content-Type", "application/json")
+	w := doReq(t, r, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "unit-test-pw") {
+		t.Fatalf("verify response leaks the password: %s", w.Body.String())
+	}
+	data := decodeBody(t, w)["data"].(map[string]interface{})
+	if data["ok"] != false {
+		t.Fatalf("ok = %v, want false for an unreachable upstream", data["ok"])
+	}
+	for _, field := range []string{"status", "message", "skillCount", "durationMs", "httpStatus", "upstreamCode", "checkedAt"} {
+		if _, ok := data[field]; !ok {
+			t.Fatalf("verify response missing %q: %v", field, data)
+		}
+	}
+}
+
+func TestSkillSyncVerifyEndpointRejectsMissingBaseURL(t *testing.T) {
+	r, _, _, done := newTestServerToken(t, "admin-token")
+	defer done()
+	body := `{"namespace":"public","username":"reader-ro","password":"unit-test-pw","proxyTimeout":"30s"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/skill-sync/verify", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("Content-Type", "application/json")
+	w := doReq(t, r, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (body: %s)", w.Code, w.Body.String())
 	}
 }
 
@@ -294,8 +380,22 @@ func TestSkillSyncRuntimeReturnsConfigAndTargets(t *testing.T) {
 		t.Fatalf("runtime status = %d, want 200 (body: %s)", w.Code, w.Body.String())
 	}
 	data := decodeBody(t, w)["data"].(map[string]interface{})
-	if data["schemaVersion"].(float64) != 2 {
-		t.Fatalf("runtime schemaVersion = %v, want 2", data["schemaVersion"])
+	if data["schemaVersion"].(float64) != 3 {
+		t.Fatalf("runtime schemaVersion = %v, want 3", data["schemaVersion"])
+	}
+	sources, ok := data["sources"].([]interface{})
+	if !ok || len(sources) != 1 {
+		t.Fatalf("runtime sources = %v, want 1 source", data["sources"])
+	}
+	sourceRow, ok := sources[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("runtime source shape = %v", sources[0])
+	}
+	if sourceRow["password"] != "unit-test-pw" {
+		t.Fatalf("runtime source password = %v, want plaintext for syncer", sourceRow["password"])
+	}
+	if sourceRow["proxyBaseUrl"] != "http://proxy.internal:18080" || sourceRow["namespace"] != "public" {
+		t.Fatalf("runtime source = %v", sourceRow)
 	}
 	if data["configVersion"].(float64) != 1 {
 		t.Fatalf("configVersion = %v, want 1", data["configVersion"])
@@ -340,6 +440,10 @@ func TestSkillSyncRuntimeTargetsHaveNoSkillsField(t *testing.T) {
 		t.Fatalf("put config status = %d (body: %s)", w.Code, w.Body.String())
 	}
 	for _, path := range []string{"/api/v1/admin/skill-sync/runtime", "/api/v1/admin/skill-sync/targets"} {
+		wantVersion := float64(2)
+		if strings.HasSuffix(path, "/runtime") {
+			wantVersion = 3
+		}
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Authorization", "Bearer admin-token")
 		w := doReq(t, r, req)
@@ -347,8 +451,8 @@ func TestSkillSyncRuntimeTargetsHaveNoSkillsField(t *testing.T) {
 			t.Fatalf("%s status = %d, want 200 (body: %s)", path, w.Code, w.Body.String())
 		}
 		data := decodeBody(t, w)["data"].(map[string]interface{})
-		if data["schemaVersion"].(float64) != 2 {
-			t.Fatalf("%s schemaVersion = %v, want 2", path, data["schemaVersion"])
+		if data["schemaVersion"].(float64) != wantVersion {
+			t.Fatalf("%s schemaVersion = %v, want %v", path, data["schemaVersion"], wantVersion)
 		}
 		targets, ok := data["targets"].([]interface{})
 		if !ok || len(targets) != 1 {
@@ -401,5 +505,54 @@ func TestSkillSyncConfigResponseIncludesTargetServices(t *testing.T) {
 	values, ok := data["targetServices"].([]interface{})
 	if !ok || len(values) != 1 || values[0] != "oaf-demo" {
 		t.Fatalf("targetServices = %v, want [oaf-demo]", data["targetServices"])
+	}
+}
+
+func TestSkillSyncConfigResponseCarriesSourcesWithoutPasswords(t *testing.T) {
+	r, core, _, done := newTestServerToken(t, "admin-token")
+	defer done()
+	svc := store.ServiceEntity{K8sName: "oaf-demo", Status: store.StatusRunning, ClusterURL: "http://oaf-demo-svc.test.svc.cluster.local:8100", EnvJSON: `{"SKILL_STORAGE_TYPE":"s3"}`, ShortName: "demo"}
+	if err := core.DB.Create(&svc).Error; err != nil {
+		t.Fatalf("seed service: %v", err)
+	}
+	body := `{"sources":[{"proxyBaseUrl":"http://proxy-a.internal:18080","namespace":"public","username":"reader-a","password":"pw-alpha","proxyTimeout":"30s"},{"proxyBaseUrl":"http://proxy-b.internal:18080","namespace":"internal","username":"reader-b","password":"pw-beta","proxyTimeout":"45s"}],"targetServices":["oaf-demo"],"version":0}`
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/skill-sync/config", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("Content-Type", "application/json")
+	if w := doReq(t, r, req); w.Code != http.StatusOK {
+		t.Fatalf("put status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	get := httptest.NewRequest(http.MethodGet, "/api/v1/admin/skill-sync/config", nil)
+	get.Header.Set("Authorization", "Bearer admin-token")
+	w := doReq(t, r, get)
+	if w.Code != http.StatusOK {
+		t.Fatalf("get status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "pw-alpha") || strings.Contains(w.Body.String(), "pw-beta") || strings.Contains(w.Body.String(), "v1:") {
+		t.Fatalf("config response leaks password material: %s", w.Body.String())
+	}
+	data := decodeBody(t, w)["data"].(map[string]interface{})
+	sources, ok := data["sources"].([]interface{})
+	if !ok || len(sources) != 2 {
+		t.Fatalf("sources = %v, want 2 sources", data["sources"])
+	}
+	first, ok := sources[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("source shape = %v", sources[0])
+	}
+	if _, exists := first["password"]; exists {
+		t.Fatalf("source must not carry a password field: %v", first)
+	}
+	if first["passwordConfigured"] != true || first["sortOrder"].(float64) != 0 {
+		t.Fatalf("source[0] = %v, want passwordConfigured and sortOrder 0", first)
+	}
+	if first["id"].(float64) <= 0 {
+		t.Fatalf("source[0] id = %v, want a persisted id", first["id"])
+	}
+	if data["proxyBaseUrl"] != "http://proxy-a.internal:18080" || data["namespace"] != "public" {
+		t.Fatalf("mirror fields = %v, want source[0] mirrored", data)
+	}
+	if data["passwordConfigured"] != true {
+		t.Fatalf("mirror passwordConfigured = %v, want true", data["passwordConfigured"])
 	}
 }

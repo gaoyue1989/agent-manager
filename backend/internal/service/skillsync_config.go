@@ -19,26 +19,47 @@ import (
 var ErrSkillSyncConfigConflict = errors.New("skill-sync config version conflict (concurrent save)")
 
 type SkillSyncConfigView struct {
-	Configured         bool     `json:"configured"`
-	ProxyBaseURL       string   `json:"proxyBaseUrl"`
-	Namespace          string   `json:"namespace"`
-	Username           string   `json:"username"`
-	PasswordConfigured bool     `json:"passwordConfigured"`
-	ProxyTimeout       string   `json:"proxyTimeout"`
-	TargetServices     []string `json:"targetServices"`
-	Version            int64    `json:"version"`
-	UpdatedBy          string   `json:"updatedBy"`
-	UpdatedAt          string   `json:"updatedAt"`
+	Configured         bool                  `json:"configured"`
+	Sources            []SkillSyncSourceView `json:"sources"`
+	ProxyBaseURL       string                `json:"proxyBaseUrl"`
+	Namespace          string                `json:"namespace"`
+	Username           string                `json:"username"`
+	PasswordConfigured bool                  `json:"passwordConfigured"`
+	ProxyTimeout       string                `json:"proxyTimeout"`
+	TargetServices     []string              `json:"targetServices"`
+	Version            int64                 `json:"version"`
+	UpdatedBy          string                `json:"updatedBy"`
+	UpdatedAt          string                `json:"updatedAt"`
+}
+
+type SkillSyncSourceView struct {
+	ID                 int64  `json:"id"`
+	ProxyBaseURL       string `json:"proxyBaseUrl"`
+	Namespace          string `json:"namespace"`
+	Username           string `json:"username"`
+	PasswordConfigured bool   `json:"passwordConfigured"`
+	ProxyTimeout       string `json:"proxyTimeout"`
+	SortOrder          int    `json:"sortOrder"`
 }
 
 type SkillSyncConfigInput struct {
-	ProxyBaseURL   string   `json:"proxyBaseUrl"`
-	Namespace      string   `json:"namespace"`
-	Username       string   `json:"username"`
-	Password       string   `json:"password"`
-	ProxyTimeout   string   `json:"proxyTimeout"`
-	TargetServices []string `json:"targetServices"`
-	Version        *int64   `json:"version"`
+	Sources        []SkillSyncSourceInput `json:"sources"`
+	ProxyBaseURL   string                 `json:"proxyBaseUrl"`
+	Namespace      string                 `json:"namespace"`
+	Username       string                 `json:"username"`
+	Password       string                 `json:"password"`
+	ProxyTimeout   string                 `json:"proxyTimeout"`
+	TargetServices []string               `json:"targetServices"`
+	Version        *int64                 `json:"version"`
+}
+
+type SkillSyncSourceInput struct {
+	ID           int64  `json:"id"`
+	ProxyBaseURL string `json:"proxyBaseUrl"`
+	Namespace    string `json:"namespace"`
+	Username     string `json:"username"`
+	Password     string `json:"password"`
+	ProxyTimeout string `json:"proxyTimeout"`
 }
 
 type SkillSyncRuntimeConfig struct {
@@ -49,12 +70,31 @@ type SkillSyncRuntimeConfig struct {
 	ProxyTimeout string `json:"proxyTimeout"`
 }
 
+type SkillSyncRuntimeSource struct {
+	ID           int64  `json:"id"`
+	ProxyBaseURL string `json:"proxyBaseUrl"`
+	Namespace    string `json:"namespace"`
+	Username     string `json:"username"`
+	Password     string `json:"password"`
+	ProxyTimeout string `json:"proxyTimeout"`
+}
+
 type SkillSyncRuntimeView struct {
-	SchemaVersion int                     `json:"schemaVersion"`
-	GeneratedAt   string                  `json:"generatedAt"`
-	ConfigVersion int64                   `json:"configVersion"`
-	Config        *SkillSyncRuntimeConfig `json:"config"`
-	Targets       []SkillSyncTarget       `json:"targets"`
+	SchemaVersion int                      `json:"schemaVersion"`
+	GeneratedAt   string                   `json:"generatedAt"`
+	ConfigVersion int64                    `json:"configVersion"`
+	Sources       []SkillSyncRuntimeSource `json:"sources"`
+	Config        *SkillSyncRuntimeConfig  `json:"config"`
+	Targets       []SkillSyncTarget        `json:"targets"`
+}
+
+type skillSyncNormalizedSource struct {
+	id           int64
+	proxyBaseURL string
+	namespace    string
+	username     string
+	password     string
+	proxyTimeout string
 }
 
 func (c *Core) skillSyncKey() ([]byte, error) {
@@ -77,6 +117,26 @@ func (c *Core) skillSyncConfigRow(db *gorm.DB, forUpdate bool) (store.NacosSkill
 	return store.NacosSkillSyncConfig{}, false, err
 }
 
+func (c *Core) skillSyncSourceRows(db *gorm.DB) ([]store.NacosSkillSyncSource, error) {
+	rows := []store.NacosSkillSyncSource{}
+	if err := db.Order("sort_order asc, id asc").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (c *Core) skillSyncDefaultSourceID() (uint, error) {
+	row := store.NacosSkillSyncSource{}
+	err := c.DB.Order("sort_order asc, id asc").Take(&row).Error
+	if err == nil {
+		return row.ID, nil
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, errors.New("no skill-sync source configured")
+	}
+	return 0, err
+}
+
 func parseSkillSyncTargetServices(raw string) []string {
 	out := []string{}
 	trimmed := strings.TrimSpace(raw)
@@ -93,23 +153,49 @@ func parseSkillSyncTargetServices(raw string) []string {
 	return out
 }
 
-func skillSyncConfigView(row store.NacosSkillSyncConfig) SkillSyncConfigView {
-	return SkillSyncConfigView{
-		Configured:         true,
+func skillSyncSourceView(row store.NacosSkillSyncSource) SkillSyncSourceView {
+	return SkillSyncSourceView{
+		ID:                 int64(row.ID),
 		ProxyBaseURL:       row.ProxyBaseURL,
 		Namespace:          row.Namespace,
 		Username:           row.Username,
 		PasswordConfigured: row.PasswordCipher != "",
 		ProxyTimeout:       row.ProxyTimeout,
-		TargetServices:     parseSkillSyncTargetServices(row.TargetServices),
-		Version:            row.Version,
-		UpdatedBy:          row.UpdatedBy,
-		UpdatedAt:          row.UpdatedAt.UTC().Format(time.RFC3339),
+		SortOrder:          row.SortOrder,
 	}
 }
 
+func skillSyncConfigView(row store.NacosSkillSyncConfig, sources []store.NacosSkillSyncSource) SkillSyncConfigView {
+	view := SkillSyncConfigView{
+		Configured:     true,
+		Sources:        make([]SkillSyncSourceView, 0, len(sources)),
+		TargetServices: parseSkillSyncTargetServices(row.TargetServices),
+		Version:        row.Version,
+		UpdatedBy:      row.UpdatedBy,
+		UpdatedAt:      row.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+	for _, source := range sources {
+		view.Sources = append(view.Sources, skillSyncSourceView(source))
+	}
+	if len(sources) > 0 {
+		first := sources[0]
+		view.ProxyBaseURL = first.ProxyBaseURL
+		view.Namespace = first.Namespace
+		view.Username = first.Username
+		view.PasswordConfigured = first.PasswordCipher != ""
+		view.ProxyTimeout = first.ProxyTimeout
+		return view
+	}
+	view.ProxyBaseURL = row.ProxyBaseURL
+	view.Namespace = row.Namespace
+	view.Username = row.Username
+	view.PasswordConfigured = row.PasswordCipher != ""
+	view.ProxyTimeout = row.ProxyTimeout
+	return view
+}
+
 func (c *Core) SkillSyncConfig() (SkillSyncConfigView, error) {
-	view := SkillSyncConfigView{TargetServices: []string{}}
+	view := SkillSyncConfigView{Sources: []SkillSyncSourceView{}, TargetServices: []string{}}
 	row, found, err := c.skillSyncConfigRow(c.DB, false)
 	if err != nil {
 		return view, err
@@ -117,19 +203,23 @@ func (c *Core) SkillSyncConfig() (SkillSyncConfigView, error) {
 	if !found {
 		return view, nil
 	}
-	return skillSyncConfigView(row), nil
-}
-
-func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (SkillSyncConfigView, error) {
-	view := SkillSyncConfigView{}
-	if in.Version == nil {
-		return view, fmt.Errorf("%w: version is required", ErrInvalidForm)
-	}
-	normalized, err := validateSkillSyncConfigInput(in)
+	sources, err := c.skillSyncSourceRows(c.DB)
 	if err != nil {
 		return view, err
 	}
-	if err := c.validateSkillSyncTargetServices(normalized.TargetServices); err != nil {
+	return skillSyncConfigView(row, sources), nil
+}
+
+func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (SkillSyncConfigView, error) {
+	view := SkillSyncConfigView{Sources: []SkillSyncSourceView{}, TargetServices: []string{}}
+	if in.Version == nil {
+		return view, fmt.Errorf("%w: version is required", ErrInvalidForm)
+	}
+	targetServices, err := normalizeSkillSyncTargetServices(in.TargetServices)
+	if err != nil {
+		return view, fmt.Errorf("%w: %v", ErrInvalidForm, err)
+	}
+	if err := c.validateSkillSyncTargetServices(targetServices); err != nil {
 		return view, err
 	}
 	key, err := c.skillSyncKey()
@@ -138,6 +228,7 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 	}
 	expected := *in.Version
 	saved := store.NacosSkillSyncConfig{}
+	persisted := []store.NacosSkillSyncSource{}
 	err = c.DB.Transaction(func(tx *gorm.DB) error {
 		current, found, rowErr := c.skillSyncConfigRow(tx, true)
 		if rowErr != nil {
@@ -150,34 +241,118 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 		if expected != currentVersion {
 			return fmt.Errorf("%w: current version is %d", ErrSkillSyncConfigConflict, currentVersion)
 		}
-		cipher := current.PasswordCipher
-		if normalized.Password != "" {
-			encrypted, encryptErr := encryptSkillSyncSecret(key, normalized.Password)
-			if encryptErr != nil {
-				return encryptErr
+		existing, listErr := c.skillSyncSourceRows(tx)
+		if listErr != nil {
+			return listErr
+		}
+		inputs, inputErr := skillSyncConfigSourceInputs(in, existing)
+		if inputErr != nil {
+			return inputErr
+		}
+		existingByID := make(map[uint]store.NacosSkillSyncSource, len(existing))
+		for _, row := range existing {
+			existingByID[row.ID] = row
+		}
+		now := time.Now().UTC()
+		normalized := make([]skillSyncNormalizedSource, 0, len(inputs))
+		ciphertexts := make([]string, 0, len(inputs))
+		seenID := map[int64]int{}
+		seenEndpoint := map[string]int{}
+		for index, raw := range inputs {
+			item, normErr := normalizeSkillSyncSourceInput(index, raw)
+			if normErr != nil {
+				return normErr
 			}
-			cipher = encrypted
+			ciphertext := ""
+			if item.id > 0 {
+				stored, ok := existingByID[uint(item.id)]
+				if !ok {
+					return fmt.Errorf("%w: sources[%d]: source id %d not found", ErrInvalidForm, index, item.id)
+				}
+				if prev, duplicated := seenID[item.id]; duplicated {
+					return fmt.Errorf("%w: sources[%d]: source id %d is duplicated with sources[%d]", ErrInvalidForm, index, item.id, prev)
+				}
+				seenID[item.id] = index
+				ciphertext = stored.PasswordCipher
+				if item.password == "" && ciphertext == "" {
+					return fmt.Errorf("%w: sources[%d]: password is required", ErrInvalidForm, index)
+				}
+			} else if item.password == "" {
+				return fmt.Errorf("%w: sources[%d]: password is required for new source", ErrInvalidForm, index)
+			}
+			endpointKey := item.proxyBaseURL + "\x00" + item.namespace
+			if prev, duplicated := seenEndpoint[endpointKey]; duplicated {
+				return fmt.Errorf("%w: sources[%d]: proxyBaseUrl and namespace are duplicated with sources[%d]", ErrInvalidForm, index, prev)
+			}
+			seenEndpoint[endpointKey] = index
+			if item.password != "" {
+				encrypted, encryptErr := encryptSkillSyncSecret(key, item.password)
+				if encryptErr != nil {
+					return encryptErr
+				}
+				ciphertext = encrypted
+			}
+			normalized = append(normalized, item)
+			ciphertexts = append(ciphertexts, ciphertext)
 		}
-		if cipher == "" {
-			return fmt.Errorf("%w: password is required on first save", ErrInvalidForm)
+		kept := make([]uint, 0, len(normalized))
+		rows := make([]store.NacosSkillSyncSource, 0, len(normalized))
+		for index, item := range normalized {
+			row := store.NacosSkillSyncSource{
+				SortOrder:      index,
+				ProxyBaseURL:   item.proxyBaseURL,
+				Namespace:      item.namespace,
+				Username:       item.username,
+				PasswordCipher: ciphertexts[index],
+				ProxyTimeout:   item.proxyTimeout,
+				UpdatedAt:      now,
+			}
+			if item.id > 0 {
+				row.ID = uint(item.id)
+				row.CreatedAt = existingByID[row.ID].CreatedAt
+				if updateErr := tx.Model(&store.NacosSkillSyncSource{}).Where("id = ?", row.ID).
+					Updates(map[string]interface{}{
+						"sort_order":      index,
+						"proxy_base_url":  row.ProxyBaseURL,
+						"namespace":       row.Namespace,
+						"username":        row.Username,
+						"password_cipher": row.PasswordCipher,
+						"proxy_timeout":   row.ProxyTimeout,
+						"updated_at":      now,
+					}).Error; updateErr != nil {
+					return updateErr
+				}
+			} else {
+				row.CreatedAt = now
+				if createErr := tx.Create(&row).Error; createErr != nil {
+					return createErr
+				}
+			}
+			kept = append(kept, row.ID)
+			rows = append(rows, row)
 		}
+		if deleteErr := tx.Where("id NOT IN ?", kept).Delete(&store.NacosSkillSyncSource{}).Error; deleteErr != nil {
+			return deleteErr
+		}
+		first := rows[0]
 		next := store.NacosSkillSyncConfig{
 			ID:             skillSyncConfigRowID,
-			ProxyBaseURL:   normalized.ProxyBaseURL,
-			Namespace:      normalized.Namespace,
-			Username:       normalized.Username,
-			PasswordCipher: cipher,
-			ProxyTimeout:   normalized.ProxyTimeout,
-			TargetServices: mustJSON(normalized.TargetServices),
+			ProxyBaseURL:   first.ProxyBaseURL,
+			Namespace:      first.Namespace,
+			Username:       first.Username,
+			PasswordCipher: first.PasswordCipher,
+			ProxyTimeout:   first.ProxyTimeout,
+			TargetServices: mustJSON(targetServices),
 			Version:        currentVersion + 1,
 			UpdatedBy:      truncateToBytes(operator, skillSyncOperatorLimit),
-			UpdatedAt:      time.Now().UTC(),
+			UpdatedAt:      now,
 		}
 		if !found {
 			if createErr := tx.Create(&next).Error; createErr != nil {
 				return createErr
 			}
 			saved = next
+			persisted = rows
 			return nil
 		}
 		result := tx.Model(&store.NacosSkillSyncConfig{}).
@@ -200,55 +375,80 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 			return fmt.Errorf("%w: row changed during save", ErrSkillSyncConfigConflict)
 		}
 		saved = next
+		persisted = rows
 		return nil
 	})
 	if err != nil {
 		return view, err
 	}
-	return skillSyncConfigView(saved), nil
+	return skillSyncConfigView(saved, persisted), nil
 }
 
-func validateSkillSyncConfigInput(in SkillSyncConfigInput) (SkillSyncConfigInput, error) {
-	out := SkillSyncConfigInput{}
+func skillSyncConfigSourceInputs(in SkillSyncConfigInput, existing []store.NacosSkillSyncSource) ([]SkillSyncSourceInput, error) {
+	if len(in.Sources) == 0 {
+		if strings.TrimSpace(in.ProxyBaseURL) == "" {
+			return nil, fmt.Errorf("%w: sources must contain at least 1 source", ErrInvalidForm)
+		}
+		if len(existing) > 1 {
+			return nil, fmt.Errorf("%w: sources is required when multiple sources configured", ErrInvalidForm)
+		}
+		legacy := SkillSyncSourceInput{
+			ProxyBaseURL: in.ProxyBaseURL,
+			Namespace:    in.Namespace,
+			Username:     in.Username,
+			Password:     in.Password,
+			ProxyTimeout: in.ProxyTimeout,
+		}
+		if len(existing) == 1 {
+			legacy.ID = int64(existing[0].ID)
+		}
+		return []SkillSyncSourceInput{legacy}, nil
+	}
+	if len(in.Sources) > skillSyncSourceLimit {
+		return nil, fmt.Errorf("%w: sources must be at most %d sources", ErrInvalidForm, skillSyncSourceLimit)
+	}
+	return in.Sources, nil
+}
+
+func normalizeSkillSyncSourceInput(index int, in SkillSyncSourceInput) (skillSyncNormalizedSource, error) {
+	out := skillSyncNormalizedSource{id: in.ID}
+	if in.ID < 0 {
+		return out, fmt.Errorf("%w: sources[%d]: source id must not be negative", ErrInvalidForm, index)
+	}
 	baseURL, err := normalizeSkillSyncBaseURL(in.ProxyBaseURL)
 	if err != nil {
-		return out, fmt.Errorf("%w: proxyBaseUrl %v", ErrInvalidForm, err)
+		return out, fmt.Errorf("%w: sources[%d]: proxyBaseUrl %v", ErrInvalidForm, index, err)
 	}
-	out.ProxyBaseURL = baseURL
+	out.proxyBaseURL = baseURL
 	namespace := strings.TrimSpace(in.Namespace)
 	if namespace == "" {
 		namespace = skillSyncDefaultNamespace
 	}
 	if !skillSyncNamespacePattern.MatchString(namespace) {
-		return out, fmt.Errorf("%w: namespace %q must match %s", ErrInvalidForm, namespace, skillSyncNamespacePattern.String())
+		return out, fmt.Errorf("%w: sources[%d]: namespace %q must match %s", ErrInvalidForm, index, namespace, skillSyncNamespacePattern.String())
 	}
-	out.Namespace = namespace
+	out.namespace = namespace
 	username := strings.TrimSpace(in.Username)
 	if username == "" {
-		return out, fmt.Errorf("%w: username is required", ErrInvalidForm)
+		return out, fmt.Errorf("%w: sources[%d]: username is required", ErrInvalidForm, index)
 	}
 	if len(username) > skillSyncUsernameLimit {
-		return out, fmt.Errorf("%w: username must be at most %d bytes", ErrInvalidForm, skillSyncUsernameLimit)
+		return out, fmt.Errorf("%w: sources[%d]: username must be at most %d bytes", ErrInvalidForm, index, skillSyncUsernameLimit)
 	}
-	out.Username = username
+	out.username = username
 	if strings.TrimSpace(in.Password) == "" {
-		out.Password = ""
+		out.password = ""
 	} else {
 		if len(in.Password) > skillSyncPasswordLimit {
-			return out, fmt.Errorf("%w: password must be at most %d bytes", ErrInvalidForm, skillSyncPasswordLimit)
+			return out, fmt.Errorf("%w: sources[%d]: password must be at most %d bytes", ErrInvalidForm, index, skillSyncPasswordLimit)
 		}
-		out.Password = in.Password
+		out.password = in.Password
 	}
 	timeout, err := normalizeSkillSyncProxyTimeout(in.ProxyTimeout)
 	if err != nil {
-		return out, fmt.Errorf("%w: %v", ErrInvalidForm, err)
+		return out, fmt.Errorf("%w: sources[%d]: %v", ErrInvalidForm, index, err)
 	}
-	out.ProxyTimeout = timeout
-	targetServices, err := normalizeSkillSyncTargetServices(in.TargetServices)
-	if err != nil {
-		return out, fmt.Errorf("%w: %v", ErrInvalidForm, err)
-	}
-	out.TargetServices = targetServices
+	out.proxyTimeout = timeout
 	return out, nil
 }
 
@@ -336,8 +536,9 @@ func normalizeSkillSyncProxyTimeout(raw string) (string, error) {
 
 func (c *Core) SkillSyncRuntime() (SkillSyncRuntimeView, error) {
 	out := SkillSyncRuntimeView{
-		SchemaVersion: skillSyncSchemaVersion,
+		SchemaVersion: skillSyncRuntimeSchemaVersion,
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+		Sources:       []SkillSyncRuntimeSource{},
 		Targets:       []SkillSyncTarget{},
 	}
 	row, found, err := c.skillSyncConfigRow(c.DB, false)
@@ -345,24 +546,41 @@ func (c *Core) SkillSyncRuntime() (SkillSyncRuntimeView, error) {
 		return out, err
 	}
 	if found {
-		if row.PasswordCipher == "" {
-			return out, ErrSkillSyncConfigUnreadable
-		}
+		out.ConfigVersion = row.Version
+	}
+	sources, err := c.skillSyncSourceRows(c.DB)
+	if err != nil {
+		return out, err
+	}
+	if len(sources) > 0 {
 		key, keyErr := c.skillSyncKey()
 		if keyErr != nil {
 			return out, keyErr
 		}
-		plaintext, decryptErr := decryptSkillSyncSecret(key, row.PasswordCipher)
-		if decryptErr != nil {
-			return out, decryptErr
+		for _, source := range sources {
+			if source.PasswordCipher == "" {
+				return out, ErrSkillSyncConfigUnreadable
+			}
+			plaintext, decryptErr := decryptSkillSyncSecret(key, source.PasswordCipher)
+			if decryptErr != nil {
+				return out, decryptErr
+			}
+			out.Sources = append(out.Sources, SkillSyncRuntimeSource{
+				ID:           int64(source.ID),
+				ProxyBaseURL: source.ProxyBaseURL,
+				Namespace:    source.Namespace,
+				Username:     source.Username,
+				Password:     plaintext,
+				ProxyTimeout: source.ProxyTimeout,
+			})
 		}
-		out.ConfigVersion = row.Version
+		first := out.Sources[0]
 		out.Config = &SkillSyncRuntimeConfig{
-			ProxyBaseURL: row.ProxyBaseURL,
-			Namespace:    row.Namespace,
-			Username:     row.Username,
-			Password:     plaintext,
-			ProxyTimeout: row.ProxyTimeout,
+			ProxyBaseURL: first.ProxyBaseURL,
+			Namespace:    first.Namespace,
+			Username:     first.Username,
+			Password:     first.Password,
+			ProxyTimeout: first.ProxyTimeout,
 		}
 	}
 	targets, err := c.SkillSyncTargets(false)

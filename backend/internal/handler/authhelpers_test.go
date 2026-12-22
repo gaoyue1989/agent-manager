@@ -54,7 +54,7 @@ func newTestServerToken(t *testing.T, authToken string) (*gin.Engine, *service.C
 		&store.PlatformConfigEntity{}, &store.PlatformConfigEvent{},
 		&store.User{}, &store.Workspace{}, &store.WorkspaceMember{}, &store.ApiKey{},
 		&store.ModelConnection{}, &store.ModelDelivery{}, &store.McpConnector{}, &store.AgentIntegration{},
-		&store.NacosSkillCursor{}, &store.ServiceSkillBinding{}, &store.NacosSkillSyncConfig{}); err != nil {
+		&store.NacosSkillCursor{}, &store.ServiceSkillBinding{}, &store.NacosSkillSyncConfig{}, &store.NacosSkillSyncSource{}); err != nil {
 		t.Fatal(err)
 	}
 	dir, _ := os.MkdirTemp("", "oaffs-*")

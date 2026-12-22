@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -28,16 +29,25 @@ func registerSkillSync(g *gin.RouterGroup, core *service.Core) {
 			OK(c, out)
 		})
 		sg.GET("/cursor", func(c *gin.Context) {
-			rows, err := core.SkillSyncCursors(service.SkillSyncCursorFilter{
+			filter := service.SkillSyncCursorFilter{
 				Namespace: c.Query("namespace"),
 				Skill:     c.Query("skill"),
 				State:     c.Query("state"),
-			})
+			}
+			if raw := c.Query("source"); raw != "" {
+				source, parseErr := strconv.ParseInt(raw, 10, 64)
+				if parseErr != nil || source < 0 {
+					Fail(c, http.StatusBadRequest, "source must be a non-negative integer")
+					return
+				}
+				filter.Source = source
+			}
+			rows, err := core.SkillSyncCursors(filter)
 			if err != nil {
 				mapError(c, err)
 				return
 			}
-			OK(c, gin.H{"schemaVersion": 1, "rows": rows})
+			OK(c, gin.H{"schemaVersion": 2, "rows": rows})
 		})
 		sg.PUT("/cursor", func(c *gin.Context) {
 			var body struct {
@@ -83,6 +93,19 @@ func registerSkillSync(g *gin.RouterGroup, core *service.Core) {
 				return
 			}
 			OK(c, view)
+		})
+		sg.POST("/verify", func(c *gin.Context) {
+			var body service.SkillSyncVerifyInput
+			if err := c.ShouldBindJSON(&body); err != nil {
+				Fail(c, http.StatusBadRequest, err.Error())
+				return
+			}
+			out, err := core.SkillSyncVerify(body)
+			if err != nil {
+				mapError(c, err)
+				return
+			}
+			OK(c, out)
 		})
 	}
 }

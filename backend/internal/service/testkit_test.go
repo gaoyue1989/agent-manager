@@ -28,7 +28,7 @@ func newTestCore(t *testing.T) (*Core, *k8sfake.FakeK8s, func()) {
 		// store.Backfill 间接触发）
 		&store.ExportOrderEntity{}, &store.ExportPackageMarkEntity{}, &store.WorkspaceRuntimeDefaultEntity{},
 		&store.SandboxPoolConfigEntity{}, &store.NacosSkillCursor{}, &store.ServiceSkillBinding{},
-		&store.NacosSkillSyncConfig{}); err != nil {
+		&store.NacosSkillSyncConfig{}, &store.NacosSkillSyncSource{}); err != nil {
 		t.Fatal(err)
 	}
 	sqlDB, _ := db.DB()
