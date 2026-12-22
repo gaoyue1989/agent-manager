@@ -931,7 +931,7 @@ public class RemoteConfirmBridge {
             batch.add(new AguiEvent.TextMessageEnd(sessionId, replyId, replyId));
         }
         batch.add(new AguiEvent.RunFinished(sessionId, replyId));
-        emitAguiEvents(sessionId, replyId, "RUN_FINISHED", batch);
+        emitAguiEvents(sessionId, replyId, "AGENT_END", batch);
     }
 
     private void emitAguiError(String sessionId, String replyId, AguiWakeState state, String message) {
@@ -945,7 +945,7 @@ public class RemoteConfirmBridge {
             batch.add(new AguiEvent.TextMessageEnd(sessionId, replyId, replyId));
         }
         batch.add(new AguiEvent.RunError(sessionId, replyId, message, "PLATFORM_TURN_ERROR"));
-        emitAguiEvents(sessionId, replyId, "RUN_ERROR", batch);
+        emitAguiEvents(sessionId, replyId, "error", batch);
     }
 
     private void emitAguiEvents(String sessionId, String replyId, String type, java.util.List<AguiEvent> events) {
