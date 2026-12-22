@@ -41,12 +41,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if not .Values.control.url -}}
 {{- fail "control.url is required" -}}
 {{- end -}}
-{{- if not .Values.proxy.existingSecret -}}
+{{- if and .Values.proxy.baseUrl (not .Values.proxy.existingSecret) -}}
 {{- if not .Values.proxy.username -}}
-{{- fail "proxy.username is required when proxy.existingSecret is empty" -}}
+{{- fail "proxy.username is required when proxy.baseUrl is set and proxy.existingSecret is empty" -}}
 {{- end -}}
 {{- if not .Values.proxy.password -}}
-{{- fail "proxy.password is required when proxy.existingSecret is empty" -}}
+{{- fail "proxy.password is required when proxy.baseUrl is set and proxy.existingSecret is empty" -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -62,6 +62,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $proxySeconds := regexReplaceAll "[^0-9].*$" (.Values.proxy.timeout | toString) "" | atoi -}}
 {{- if and $proxySeconds (le $proxySeconds 20) -}}
 {{- $warnings = append $warnings "proxy.timeout must be greater than 20s: it only applies when the env fallback is used, the page config takes precedence" -}}
+{{- end -}}
+{{- if not .Values.proxy.baseUrl -}}
+{{- $warnings = append $warnings "proxy.baseUrl is empty: the syncer idles until the page config (/admin/skill-sync) is saved" -}}
 {{- end -}}
 {{- $warnings = append $warnings "proxy.* is fallback only: it is ignored as soon as the page config (/admin/skill-sync) exists" -}}
 {{- join "; " $warnings -}}

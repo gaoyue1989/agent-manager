@@ -183,10 +183,56 @@ func TestControlRuntimeUnsupportedOn404(t *testing.T) {
 
 func TestControlRuntimeUnsupportedOn405(t *testing.T) {
 	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusMethodNotAllowed)
+		switch r.URL.Path {
+		case runtimePath:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		default:
+			writeControlEnvelope(t, w, map[string]interface{}{
+				"schemaVersion": 1,
+				"generatedAt":   "2026-01-01T00:00:00Z",
+				"targets":       []interface{}{},
+			})
+		}
 	})
-	if _, err := client.Runtime(context.Background()); !errors.Is(err, ErrRuntimeUnsupported) {
+	response, err := client.Runtime(context.Background())
+	if !errors.Is(err, ErrRuntimeUnsupported) {
 		t.Fatalf("err = %v, want ErrRuntimeUnsupported", err)
+	}
+	if response.Targets == nil || len(response.Targets) != 0 {
+		t.Fatalf("targets = %#v, want empty slice from the fallback", response.Targets)
+	}
+}
+
+func TestControlRuntimeTargetsFallbackErrorIsNotUnsupported(t *testing.T) {
+	client, recorder := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case runtimePath:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":404,"message":"no such path"}`))
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"code":500,"message":"boom"}`))
+		}
+	})
+	response, err := client.Runtime(context.Background())
+	if err == nil {
+		t.Fatal("want error when the targets fallback also fails")
+	}
+	if errors.Is(err, ErrRuntimeUnsupported) {
+		t.Fatalf("targets fallback failure must not stay classified as unsupported: %v", err)
+	}
+	var statusErr *controlStatusError
+	if !errors.As(err, &statusErr) {
+		t.Fatalf("err = %v, want the targets *controlStatusError preserved", err)
+	}
+	if statusErr.Status != http.StatusInternalServerError {
+		t.Fatalf("preserved status = %d, want 500", statusErr.Status)
+	}
+	if response.Config != nil || len(response.Targets) != 0 {
+		t.Fatalf("response = %+v, want empty runtime response", response)
+	}
+	if recorder.count() != 2 {
+		t.Fatalf("requests = %d, want runtime + targets fallback", recorder.count())
 	}
 }
 

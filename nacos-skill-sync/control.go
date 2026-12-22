@@ -184,7 +184,7 @@ func (c *controlHTTPClient) Runtime(ctx context.Context) (RuntimeResponse, error
 		if errors.As(err, &statusErr) && statusErr.unsupported() {
 			targets, targetsErr := c.targets(ctx)
 			if targetsErr != nil {
-				return out, fmt.Errorf("%w: status %d", ErrRuntimeUnsupported, statusErr.Status)
+				return out, fmt.Errorf("control runtime unsupported (status %d), targets fallback failed: %w", statusErr.Status, targetsErr)
 			}
 			out.Targets = targets
 			return out, fmt.Errorf("%w: status %d", ErrRuntimeUnsupported, statusErr.Status)

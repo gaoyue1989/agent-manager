@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"testing"
@@ -218,8 +219,93 @@ func TestRunOnceIdleRoundCallsNoProxyAndWritesNoCursor(t *testing.T) {
 	if !strings.Contains(text, `nacos_skill_sync_cycle_total{result="idle"} 1`) {
 		t.Fatalf("metrics missing idle cycle: %s", text)
 	}
+	if !strings.Contains(text, "nacos_skill_sync_config_version 0") {
+		t.Fatalf("idle round must publish config version 0: %s", text)
+	}
 	if !strings.Contains(buffer.String(), "action=config_missing") {
 		t.Fatalf("logs missing config_missing: %s", buffer.String())
+	}
+}
+
+func TestRunOnceControlToIdleClearsConfigVersion(t *testing.T) {
+	cfg := testConfig()
+	cfg.ProxyBaseURL = ""
+	cfg.ProxyUsername = ""
+	cfg.ProxyPassword = ""
+	cfg.Apply = true
+	cfg.Allowlist = []string{"*"}
+	proxy := &fakeProxyClient{
+		details:   map[string]SkillDetail{"public|alpha": onlineDetail("1.0.0")},
+		downloads: map[string]ZipResult{"public|alpha": zipResultFor(t, "1.0.0")},
+	}
+	control := &fakeControlClient{runtime: &RuntimeResponse{
+		ConfigVersion: 5,
+		Config:        validRuntimeConfig(),
+		Targets:       []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})},
+	}}
+	syncer, buffer, _ := newControlRoundSyncer(cfg, control, proxy)
+	if _, err := syncer.RunOnce(context.Background()); err != nil {
+		t.Fatalf("first run once: %v", err)
+	}
+	if !strings.Contains(syncer.metrics.Render(), "nacos_skill_sync_config_version 5") {
+		t.Fatalf("metrics missing config version 5: %s", syncer.metrics.Render())
+	}
+	if syncer.runtimeSource != runtimeSourceControl {
+		t.Fatalf("runtimeSource = %q, want %q", syncer.runtimeSource, runtimeSourceControl)
+	}
+	control.runtime = &RuntimeResponse{ConfigVersion: 0, Config: nil, Targets: []Target{}}
+	if _, err := syncer.RunOnce(context.Background()); err != nil {
+		t.Fatalf("idle run once: %v", err)
+	}
+	if syncer.runtimeSource != "" {
+		t.Fatalf("runtimeSource = %q, want cleared on idle", syncer.runtimeSource)
+	}
+	text := syncer.metrics.Render()
+	if !strings.Contains(text, "nacos_skill_sync_config_version 0") {
+		t.Fatalf("idle round must reset config version to 0: %s", text)
+	}
+	if !strings.Contains(text, `nacos_skill_sync_cycle_total{result="idle"} 1`) {
+		t.Fatalf("metrics missing idle cycle: %s", text)
+	}
+	if !strings.Contains(buffer.String(), "action=config_missing") {
+		t.Fatalf("logs missing config_missing: %s", buffer.String())
+	}
+}
+
+func TestRunOnceRuntime404WithTargetsFallbackErrorAbortsRound(t *testing.T) {
+	cfg := testConfig()
+	cfg.ProxyBaseURL = "http://env-proxy.internal:18080"
+	cfg.ProxyUsername = "env-user"
+	cfg.ProxyPassword = "env-pw"
+	cfg.Namespace = "public"
+	cfg.Apply = true
+	cfg.Allowlist = []string{"*"}
+	proxy := &fakeProxyClient{
+		details:   map[string]SkillDetail{"public|alpha": onlineDetail("1.0.0")},
+		downloads: map[string]ZipResult{"public|alpha": zipResultFor(t, "1.0.0")},
+	}
+	fallbackErr := fmt.Errorf("control runtime unsupported (status 404), targets fallback failed: %w",
+		&controlStatusError{Status: 500, Path: "GET " + targetsPath, Body: "boom"})
+	control := &fakeControlClient{runtimeErr: fallbackErr}
+	syncer, buffer, _ := newControlRoundSyncer(cfg, control, proxy)
+	if _, err := syncer.RunOnce(context.Background()); err == nil {
+		t.Fatal("targets fallback failure must fail the round")
+	}
+	if proxy.detailCalls != 0 || proxy.downloadCalls != 0 {
+		t.Fatalf("failed round must not call proxy: detail=%d download=%d", proxy.detailCalls, proxy.downloadCalls)
+	}
+	if len(control.upsertCalls) != 0 {
+		t.Fatalf("failed round must not write cursors: %+v", control.upsertCalls)
+	}
+	text := syncer.metrics.Render()
+	if !strings.Contains(text, `nacos_skill_sync_cycle_total{result="error"} 1`) {
+		t.Fatalf("metrics missing error cycle: %s", text)
+	}
+	if strings.Contains(text, `nacos_skill_sync_cycle_total{result="ok"}`) {
+		t.Fatalf("targets fallback failure must not count as ok cycle: %s", text)
+	}
+	if !strings.Contains(buffer.String(), "targets fallback failed") {
+		t.Fatalf("logs missing targets fallback failure: %s", buffer.String())
 	}
 }
 

@@ -243,6 +243,8 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 		return report, resolveErr
 	}
 	if !ok {
+		s.runtimeSource = ""
+		s.metrics.ConfigVersion(0)
 		s.writeLog(logEntry{action: "config_missing", durationMs: durationMillis(time.Since(started))})
 		s.finishCycle(&report, started, upstreamResultIdle, 0)
 		return report, nil

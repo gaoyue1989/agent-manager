@@ -41,7 +41,7 @@
 |---|---|
 | 优先级 | 页面配置（存在则整组生效）> env（整组兜底）> idle；不做逐字段混用 |
 | 生效延迟 | ≤ `NACOS_SYNC_INTERVAL` + `NACOS_SYNC_JITTER`（默认约 70s）；不改 env、不重启 Pod |
-| 热更新 | 配置指纹（baseUrl/username/password/namespace/timeout 的哈希）变化才重建代理客户端；日志 `action=config_applied gateReason=<control\|env> revision=<configVersion> pin=<指纹> namespace=<生效 ns>` |
+| 热更新 | 配置指纹（baseUrl/username/password/namespace/timeout 的哈希）变化才重建代理客户端；日志 `action=config_applied gateReason=<control\|env> revision=<configVersion> pin=<指纹> namespace=<生效 ns>`。env 兜底在启动期已建好客户端，故首轮 env 路径不重复打 `config_applied`（生效配置见启动日志 `proxyBase= hasProxyCreds=`） |
 | 页面配置非法 | **本轮 fail-closed**：不调代理、不写游标、不回落 env；日志 `action=config_invalid`、`upstream_total{result="config"}`、`cycle_total{result="error"}` |
 | runtime 拉取失败（网络 / 5xx / 解码） | **本轮中止** + 退避，且**不沿用上一轮的有效配置** |
 | runtime 404 / 405 | 视为「控制面不提供页面配置」→ 走 env 兜底（无 env 则 idle）；同时回落 `GET /targets` 取目标，升级窗口与旧 backend 下继续可用 |
@@ -108,7 +108,7 @@ bash e2e/nacos-skill-sync-e2e.sh
 ## 观测与告警
 
 - `nacos_skill_sync_last_success_timestamp_seconds` 超过 15 分钟不更新 → Stalled（代理不可达 / 鉴权失败 / 控制面不可用）。
-- `nacos_skill_sync_config_version` → 当前生效的页面配置版本（env 兜底或未配置时为 0）；版本不再变化说明页面保存未生效，值停在 0 说明一直在用 env 或 idle。
+- `nacos_skill_sync_config_version` → 当前生效的页面配置版本；`0` = 未使用页面配置（env 兜底或 idle 轮，两种情形都会显式写 0，control→idle 不残留旧值）。版本长时间不变说明页面保存未生效。
 - `nacos_skill_sync_cycle_total{result="idle"}` 持续增长 → 没有可用配置（页面未保存且 env 兜底不完整），查日志 `action=config_missing`。
 - `nacos_skill_sync_cycle_total{result="error"}` 持续增长 → 查日志 `action=round_aborted` / `targets` / `cursors` / `config_invalid`。
 - `nacos_skill_sync_target_unavailable_total{reason="read_only"}` > 0 → 目标服务处于只读档，本批已记 `skipped_not_s3`，开写后下一轮自动重推。
