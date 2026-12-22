@@ -395,6 +395,11 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 		return report, nil
 	}
 	s.applySources(sources, runtime.ConfigVersion)
+	for i := range sources {
+		if entry, ok := s.sources[sources[i].ID]; ok && entry != nil {
+			sources[i].Proxy = entry.Proxy
+		}
+	}
 	s.metrics.ConfigVersion(runtime.ConfigVersion)
 	s.metrics.Sources(len(sources))
 	s.metrics.Targets(len(runtime.Targets))
