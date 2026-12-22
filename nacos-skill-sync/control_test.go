@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -69,11 +70,19 @@ func newControlTestClient(t *testing.T, handler http.HandlerFunc) (*controlHTTPC
 	}, recorder
 }
 
-func TestControlTargetsParsesInheritedNamespace(t *testing.T) {
+func TestControlRuntimeParsesInheritedNamespace(t *testing.T) {
 	client, recorder := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		writeControlEnvelope(t, w, map[string]interface{}{
 			"schemaVersion": 1,
 			"generatedAt":   "2026-01-01T00:00:00Z",
+			"configVersion": 3,
+			"config": map[string]interface{}{
+				"proxyBaseUrl": "http://proxy.internal:18080",
+				"namespace":    "public",
+				"username":     "reader-ro",
+				"password":     "runtime-pw",
+				"proxyTimeout": "30s",
+			},
 			"targets": []map[string]interface{}{{
 				"service":     "oaf-demo",
 				"shortName":   "demo",
@@ -88,9 +97,15 @@ func TestControlTargetsParsesInheritedNamespace(t *testing.T) {
 			}},
 		})
 	})
-	response, err := client.Targets(context.Background())
+	response, err := client.Runtime(context.Background())
 	if err != nil {
-		t.Fatalf("targets: %v", err)
+		t.Fatalf("runtime: %v", err)
+	}
+	if response.ConfigVersion != 3 {
+		t.Fatalf("configVersion = %d, want 3", response.ConfigVersion)
+	}
+	if response.Config == nil || response.Config.Password != "runtime-pw" || response.Config.ProxyTimeout != "30s" {
+		t.Fatalf("config = %+v", response.Config)
 	}
 	if len(response.Targets) != 1 {
 		t.Fatalf("targets = %+v", response.Targets)
@@ -109,7 +124,7 @@ func TestControlTargetsParsesInheritedNamespace(t *testing.T) {
 		t.Fatalf("explicit namespace entry = %+v", target.Skills[1])
 	}
 	call := recorder.last()
-	if call.path != targetsPath || call.method != http.MethodGet {
+	if call.path != runtimePath || call.method != http.MethodGet {
 		t.Fatalf("request = %s %s", call.method, call.path)
 	}
 	if call.auth != "Bearer control-token" {
@@ -117,16 +132,82 @@ func TestControlTargetsParsesInheritedNamespace(t *testing.T) {
 	}
 }
 
-func TestControlTargetsEmptyListIsNotNil(t *testing.T) {
+func TestControlRuntimeEmptyListIsNotNil(t *testing.T) {
 	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		writeControlEnvelope(t, w, map[string]interface{}{"schemaVersion": 1, "generatedAt": "2026-01-01T00:00:00Z", "targets": []interface{}{}})
+		writeControlEnvelope(t, w, map[string]interface{}{
+			"schemaVersion": 1, "generatedAt": "2026-01-01T00:00:00Z", "configVersion": 0, "config": nil, "targets": []interface{}{},
+		})
 	})
-	response, err := client.Targets(context.Background())
+	response, err := client.Runtime(context.Background())
 	if err != nil {
-		t.Fatalf("targets: %v", err)
+		t.Fatalf("runtime: %v", err)
+	}
+	if response.Config != nil {
+		t.Fatalf("config = %+v, want nil", response.Config)
 	}
 	if response.Targets == nil || len(response.Targets) != 0 {
 		t.Fatalf("targets = %#v, want empty slice", response.Targets)
+	}
+}
+
+func TestControlRuntimeUnsupportedOn404(t *testing.T) {
+	client, recorder := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case runtimePath:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":404,"message":"no such path"}`))
+		case targetsPath:
+			writeControlEnvelope(t, w, map[string]interface{}{
+				"schemaVersion": 1,
+				"generatedAt":   "2026-01-01T00:00:00Z",
+				"targets":       []map[string]interface{}{{"service": "oaf-demo", "storageType": "s3", "syncEnabled": true, "skills": []interface{}{}}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	response, err := client.Runtime(context.Background())
+	if !errors.Is(err, ErrRuntimeUnsupported) {
+		t.Fatalf("err = %v, want ErrRuntimeUnsupported", err)
+	}
+	if response.Config != nil {
+		t.Fatalf("config = %+v, want nil on unsupported runtime", response.Config)
+	}
+	if len(response.Targets) != 1 || response.Targets[0].Service != "oaf-demo" {
+		t.Fatalf("targets = %+v, want fallback to /targets", response.Targets)
+	}
+	if recorder.count() != 2 {
+		t.Fatalf("requests = %d, want runtime + targets fallback", recorder.count())
+	}
+}
+
+func TestControlRuntimeUnsupportedOn405(t *testing.T) {
+	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	})
+	if _, err := client.Runtime(context.Background()); !errors.Is(err, ErrRuntimeUnsupported) {
+		t.Fatalf("err = %v, want ErrRuntimeUnsupported", err)
+	}
+}
+
+func TestControlRuntimeStatusErrorCarriesStatus(t *testing.T) {
+	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"code":500,"message":"boom"}`))
+	})
+	_, err := client.Runtime(context.Background())
+	if err == nil {
+		t.Fatal("want error for backend 500")
+	}
+	if errors.Is(err, ErrRuntimeUnsupported) {
+		t.Fatalf("500 must not be classified as unsupported: %v", err)
+	}
+	var statusErr *controlStatusError
+	if !errors.As(err, &statusErr) {
+		t.Fatalf("err = %v, want *controlStatusError", err)
+	}
+	if statusErr.Status != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", statusErr.Status)
 	}
 }
 
@@ -244,7 +325,7 @@ func TestControlBackendErrorIsReturned(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"code":500,"message":"boom"}`))
 	})
-	if _, err := client.Targets(context.Background()); err == nil {
+	if _, err := client.Runtime(context.Background()); err == nil {
 		t.Fatal("want error for backend 500")
 	}
 	if _, err := client.Cursors(context.Background(), CursorFilter{}); err == nil {

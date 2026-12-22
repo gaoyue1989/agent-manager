@@ -66,9 +66,7 @@ const (
 )
 
 var (
-	errDisabledBaseURL     = errors.New("proxy base url not set")
-	errDisabledCredentials = errors.New("proxy credentials not set")
-	namespacePattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	namespacePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 )
 
 type Config struct {
@@ -94,10 +92,6 @@ type Config struct {
 	LogPath        string
 }
 
-func isDisabled(err error) bool {
-	return errors.Is(err, errDisabledBaseURL) || errors.Is(err, errDisabledCredentials)
-}
-
 func loadConfig(getenv func(string) string) (Config, error) {
 	cfg := Config{
 		Namespace:      defaultNamespace,
@@ -114,24 +108,24 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		LogPath:        strings.TrimSpace(getenv(envLog)),
 	}
 	base := strings.TrimSpace(getenv(envProxyBaseURL))
-	if base == "" {
-		return cfg, errDisabledBaseURL
+	if base != "" {
+		normalized, err := normalizeBaseURL(base)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid %s %q: %v", envProxyBaseURL, base, err)
+		}
+		cfg.ProxyBaseURL = normalized
 	}
 	username := strings.TrimSpace(getenv(envProxyUsername))
+	if username != "" {
+		if len(username) > maxProxyUsernameBytes {
+			return cfg, fmt.Errorf("invalid %s: must be at most %d bytes", envProxyUsername, maxProxyUsernameBytes)
+		}
+		cfg.ProxyUsername = username
+	}
 	password := getenv(envProxyPassword)
-	if username == "" || strings.TrimSpace(password) == "" {
-		return cfg, errDisabledCredentials
+	if strings.TrimSpace(password) != "" {
+		cfg.ProxyPassword = password
 	}
-	normalized, err := normalizeBaseURL(base)
-	if err != nil {
-		return cfg, fmt.Errorf("invalid %s %q: %v", envProxyBaseURL, base, err)
-	}
-	cfg.ProxyBaseURL = normalized
-	if len(username) > maxProxyUsernameBytes {
-		return cfg, fmt.Errorf("invalid %s: must be at most %d bytes", envProxyUsername, maxProxyUsernameBytes)
-	}
-	cfg.ProxyUsername = username
-	cfg.ProxyPassword = password
 
 	controlRaw := strings.TrimSpace(getenv(envControlURL))
 	if controlRaw == "" {
@@ -418,22 +412,14 @@ func runWith(getenv func(string) string) int {
 		fmt.Fprintf(os.Stderr, "nacos-skill-sync: log target %q: %v\n", cfg.LogPath, logErr)
 		return 1
 	}
-	if isDisabled(err) {
-		if errors.Is(err, errDisabledBaseURL) {
-			logger.Print("proxy base url not set, nacos skill sync disabled, exiting")
-			return 0
-		}
-		logger.Print("proxy credentials not set, nacos skill sync disabled, exiting")
-		return 0
-	}
 	if err != nil {
 		logger.Printf("invalid configuration: %s", redactSecret(err.Error(), cfg.ProxyPassword))
 		return 1
 	}
 	metrics := NewMetrics()
 	syncer := buildSyncer(cfg, metrics, logger)
-	logger.Printf("starting build=%s proxyBase=%s hasProxyCreds=true proxyUserLen=%d namespace=%s control=%s interval=%s jitter=%s proxyTimeout=%s controlTimeout=%s roundTimeout=%s apply=%t allowlist=%d evict=%t maxBatch=%d maxBatchBytes=%d maxZipBytes=%d httpAddr=%s once=%t",
-		buildSHA, cfg.ProxyBaseURL, len(cfg.ProxyUsername), cfg.Namespace, cfg.ControlURL,
+	logger.Printf("starting build=%s proxyBase=%s hasProxyCreds=%t proxyUserLen=%d namespace=%s control=%s interval=%s jitter=%s proxyTimeout=%s controlTimeout=%s roundTimeout=%s apply=%t allowlist=%d evict=%t maxBatch=%d maxBatchBytes=%d maxZipBytes=%d httpAddr=%s once=%t",
+		buildSHA, cfg.ProxyBaseURL, syncer.envProxyOK, len(cfg.ProxyUsername), cfg.Namespace, cfg.ControlURL,
 		cfg.Interval, cfg.Jitter, cfg.ProxyTimeout, cfg.ControlTimeout, cfg.RoundTimeout,
 		cfg.Apply, len(cfg.Allowlist), cfg.Evict, cfg.MaxBatch, cfg.MaxBatchBytes, cfg.MaxZipBytes,
 		cfg.HTTPAddr, cfg.Once)

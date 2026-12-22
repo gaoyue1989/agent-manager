@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -25,30 +24,39 @@ func envGetter(env map[string]string) func(string) string {
 	return func(key string) string { return env[key] }
 }
 
-func TestLoadConfigDisabledWhenProxyBaseURLEmpty(t *testing.T) {
+func TestLoadConfigAllowsEmptyProxyBaseURL(t *testing.T) {
 	env := validEnv()
 	delete(env, envProxyBaseURL)
-	_, err := loadConfig(envGetter(env))
-	if !errors.Is(err, errDisabledBaseURL) {
-		t.Fatalf("want errDisabledBaseURL, got %v", err)
+	cfg, err := loadConfig(envGetter(env))
+	if err != nil {
+		t.Fatalf("want nil error for empty proxy base url, got %v", err)
+	}
+	if cfg.ProxyBaseURL != "" {
+		t.Fatalf("proxy base url = %q, want empty", cfg.ProxyBaseURL)
 	}
 }
 
-func TestLoadConfigDisabledWhenProxyUsernameEmpty(t *testing.T) {
+func TestLoadConfigAllowsEmptyProxyUsername(t *testing.T) {
 	env := validEnv()
 	delete(env, envProxyUsername)
-	_, err := loadConfig(envGetter(env))
-	if !errors.Is(err, errDisabledCredentials) {
-		t.Fatalf("want errDisabledCredentials, got %v", err)
+	cfg, err := loadConfig(envGetter(env))
+	if err != nil {
+		t.Fatalf("want nil error for empty proxy username, got %v", err)
+	}
+	if cfg.ProxyUsername != "" {
+		t.Fatalf("proxy username = %q, want empty", cfg.ProxyUsername)
 	}
 }
 
-func TestLoadConfigDisabledWhenProxyPasswordEmpty(t *testing.T) {
+func TestLoadConfigAllowsEmptyProxyPassword(t *testing.T) {
 	env := validEnv()
 	env[envProxyPassword] = "   "
-	_, err := loadConfig(envGetter(env))
-	if !errors.Is(err, errDisabledCredentials) {
-		t.Fatalf("want errDisabledCredentials, got %v", err)
+	cfg, err := loadConfig(envGetter(env))
+	if err != nil {
+		t.Fatalf("want nil error for empty proxy password, got %v", err)
+	}
+	if cfg.ProxyPassword != "" {
+		t.Fatalf("proxy password = %q, want empty", cfg.ProxyPassword)
 	}
 }
 

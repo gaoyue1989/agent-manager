@@ -20,6 +20,7 @@ const (
 	metricUpstreamTotal     = "nacos_skill_sync_upstream_total"
 	metricTargetUnavailable = "nacos_skill_sync_target_unavailable_total"
 	metricBatchTotal        = "nacos_skill_sync_batch_total"
+	metricConfigVersion     = "nacos_skill_sync_config_version"
 )
 
 type metricDefinition struct {
@@ -38,6 +39,7 @@ var metricDefinitions = []metricDefinition{
 	{name: metricUpstreamTotal, kind: "counter", labelKeys: []string{"result"}},
 	{name: metricTargetUnavailable, kind: "counter", labelKeys: []string{"reason"}},
 	{name: metricBatchTotal, kind: "counter", labelKeys: []string{"service", "result"}},
+	{name: metricConfigVersion, kind: "gauge"},
 }
 
 type Metrics struct {
@@ -110,6 +112,10 @@ func (m *Metrics) TargetUnavailable(reason string) {
 
 func (m *Metrics) BatchTotal(service, result string) {
 	m.addSample(metricBatchTotal, []string{"service", "result"}, []string{service, result}, 1)
+}
+
+func (m *Metrics) ConfigVersion(version int64) {
+	m.setSample(metricConfigVersion, nil, nil, float64(version))
 }
 
 func (m *Metrics) sampleKeysFor(name string) []string {

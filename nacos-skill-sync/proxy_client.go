@@ -111,12 +111,12 @@ type proxyHTTPClient struct {
 	onRetry  func()
 }
 
-func newProxyHTTPClient(cfg Config) *proxyHTTPClient {
+func newProxyHTTPClient(settings proxySettings) *proxyHTTPClient {
 	return &proxyHTTPClient{
-		baseURL:  strings.TrimRight(cfg.ProxyBaseURL, "/"),
-		username: cfg.ProxyUsername,
-		password: cfg.ProxyPassword,
-		client:   &http.Client{Timeout: cfg.ProxyTimeout},
+		baseURL:  strings.TrimRight(settings.BaseURL, "/"),
+		username: settings.Username,
+		password: settings.Password,
+		client:   &http.Client{Timeout: settings.Timeout},
 		retries:  defaultProxyRetries,
 		backoff:  proxyBackoff,
 		sleep:    sleepCtx,
