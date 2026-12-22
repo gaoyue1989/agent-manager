@@ -197,7 +197,7 @@ func TestRunOnceIdleRoundCallsNoProxyAndWritesNoCursor(t *testing.T) {
 	cfg.ProxyUsername = ""
 	cfg.ProxyPassword = ""
 	proxy := &fakeProxyClient{}
-	control := &fakeControlClient{runtime: &RuntimeResponse{Config: nil, Targets: []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})}}}
+	control := &fakeControlClient{runtime: &RuntimeResponse{Config: nil, Targets: []Target{testTarget("oaf-demo")}}}
 	syncer, buffer, builder := newControlRoundSyncer(cfg, control, proxy)
 	report, err := syncer.RunOnce(context.Background())
 	if err != nil {
@@ -241,7 +241,7 @@ func TestRunOnceControlToIdleClearsConfigVersion(t *testing.T) {
 	control := &fakeControlClient{runtime: &RuntimeResponse{
 		ConfigVersion: 5,
 		Config:        validRuntimeConfig(),
-		Targets:       []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})},
+		Targets:       []Target{testTarget("oaf-demo")},
 	}}
 	syncer, buffer, _ := newControlRoundSyncer(cfg, control, proxy)
 	if _, err := syncer.RunOnce(context.Background()); err != nil {
@@ -325,7 +325,7 @@ func TestRunOnceAppliesControlConfigAndRebuildsProxy(t *testing.T) {
 	runtime := RuntimeResponse{
 		ConfigVersion: 2,
 		Config:        pageConfig,
-		Targets:       []Target{testTarget("oaf-demo", SkillRef{Namespace: "team-b", Name: "alpha", Version: "1.0.0", Mode: modeApply})},
+		Targets:       []Target{testTarget("oaf-demo")},
 	}
 	control := &fakeControlClient{runtime: &runtime}
 	syncer, buffer, builder := newControlRoundSyncer(cfg, control, proxy)
@@ -375,7 +375,7 @@ func TestRunOnceNamespaceChangeFlowsIntoProxyAndCursor(t *testing.T) {
 	control := &fakeControlClient{runtime: &RuntimeResponse{
 		ConfigVersion: 5,
 		Config:        pageConfig,
-		Targets:       []Target{testTarget("oaf-demo", SkillRef{Namespace: "", Name: "alpha", Version: "1.0.0", Mode: modeApply})},
+		Targets:       []Target{testTarget("oaf-demo")},
 	}}
 	syncer, _, _ := newControlRoundSyncer(cfg, control, proxy)
 	if _, err := syncer.RunOnce(context.Background()); err != nil {
@@ -403,7 +403,7 @@ func TestRunOnceConfigInvalidAbortsRound(t *testing.T) {
 	control := &fakeControlClient{runtime: &RuntimeResponse{
 		ConfigVersion: 1,
 		Config:        broken,
-		Targets:       []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})},
+		Targets:       []Target{testTarget("oaf-demo")},
 	}}
 	syncer, buffer, builder := newControlRoundSyncer(cfg, control, proxy)
 	if _, err := syncer.RunOnce(context.Background()); err == nil {
@@ -467,7 +467,7 @@ func TestRunOnceRuntime404FallsBackToEnv(t *testing.T) {
 	}
 	control := &fakeControlClient{
 		runtimeErr: ErrRuntimeUnsupported,
-		runtime:    &RuntimeResponse{Targets: []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})}},
+		runtime:    &RuntimeResponse{Targets: []Target{testTarget("oaf-demo")}},
 	}
 	syncer, _, _ := newControlRoundSyncer(cfg, control, proxy)
 	report, err := syncer.RunOnce(context.Background())
@@ -490,7 +490,7 @@ func TestRunOnceRuntime404WithoutEnvGoesIdle(t *testing.T) {
 	proxy := &fakeProxyClient{}
 	control := &fakeControlClient{
 		runtimeErr: ErrRuntimeUnsupported,
-		runtime:    &RuntimeResponse{Targets: []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})}},
+		runtime:    &RuntimeResponse{Targets: []Target{testTarget("oaf-demo")}},
 	}
 	syncer, _, _ := newControlRoundSyncer(cfg, control, proxy)
 	report, err := syncer.RunOnce(context.Background())
@@ -523,7 +523,7 @@ func TestRunOnceLogsNeverContainConfiguredPassword(t *testing.T) {
 	control := &fakeControlClient{runtime: &RuntimeResponse{
 		ConfigVersion: 7,
 		Config:        validRuntimeConfig(),
-		Targets:       []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})},
+		Targets:       []Target{testTarget("oaf-demo")},
 	}}
 	syncer, buffer, _ := newControlRoundSyncer(cfg, control, proxy)
 	if _, err := syncer.RunOnce(context.Background()); err != nil {
@@ -555,7 +555,7 @@ func TestRunBetweenRoundsAppliesConfigChange(t *testing.T) {
 	control := &fakeControlClient{runtime: &RuntimeResponse{
 		ConfigVersion: 1,
 		Config:        first,
-		Targets:       []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})},
+		Targets:       []Target{testTarget("oaf-demo")},
 	}}
 	syncer, buffer, builder := newControlRoundSyncer(cfg, control, proxy)
 	if _, err := syncer.RunOnce(context.Background()); err != nil {
@@ -567,7 +567,7 @@ func TestRunBetweenRoundsAppliesConfigChange(t *testing.T) {
 	control.runtime = &RuntimeResponse{
 		ConfigVersion: 2,
 		Config:        second,
-		Targets:       []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})},
+		Targets:       []Target{testTarget("oaf-demo")},
 	}
 	if _, err := syncer.RunOnce(context.Background()); err != nil {
 		t.Fatalf("second run once: %v", err)

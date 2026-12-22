@@ -39,21 +39,12 @@ func (e *controlStatusError) unsupported() bool {
 }
 
 type Target struct {
-	Service     string     `json:"service"`
-	ShortName   string     `json:"shortName"`
-	WorkspaceID uint64     `json:"workspaceId"`
-	BaseURL     string     `json:"baseUrl"`
-	StorageType string     `json:"storageType"`
-	SyncEnabled bool       `json:"syncEnabled"`
-	Skills      []SkillRef `json:"skills"`
-}
-
-type SkillRef struct {
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	Version   string `json:"version"`
-	Label     string `json:"label"`
-	Mode      string `json:"mode"`
+	Service     string `json:"service"`
+	ShortName   string `json:"shortName"`
+	WorkspaceID uint64 `json:"workspaceId"`
+	BaseURL     string `json:"baseUrl"`
+	StorageType string `json:"storageType"`
+	SyncEnabled bool   `json:"syncEnabled"`
 }
 
 type TargetsResponse struct {

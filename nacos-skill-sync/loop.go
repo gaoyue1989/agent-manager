@@ -20,7 +20,7 @@ const (
 
 type CycleReport struct {
 	Targets, Skills, Hits, Pushed, Failed, SkippedNotS3, UpstreamGone, WouldPush int
-	Blocked, BlockedDisabled, BlockedNotOnline, Conflicts                        int
+	Blocked, BlockedDisabled, BlockedNotOnline, Discovered                       int
 	Batches                                                                      int
 	Duration                                                                     time.Duration
 }
@@ -213,7 +213,6 @@ func (s *Syncer) applySettings(next proxySettings, version int64) {
 		action:     "config_applied",
 		gateReason: s.runtimeSource,
 		revision:   strconv.FormatInt(version, 10),
-		pin:        fingerprint,
 		namespace:  next.Namespace,
 		durationMs: durationMillis(next.Timeout),
 	})
@@ -266,11 +265,28 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 	}
 	index := newCursorIndex(cursors)
 	changes := newCursorChanges()
+	skillSet, err := discoverSkills(roundCtx, s.proxy, s.cfg.Namespace)
+	if err != nil {
+		s.metrics.UpstreamTotal(upstreamResultForError(err))
+		s.finishCycle(&report, started, upstreamResultError, 0)
+		s.writeLog(logEntry{
+			level: levelError, action: "list_failed", namespace: s.cfg.Namespace,
+			gateReason: abortReason(err), err: err.Error(),
+		})
+		return report, err
+	}
+	report.Discovered = len(skillSet.Skills)
+	s.metrics.Discovered(len(skillSet.Skills))
+	s.writeLog(logEntry{
+		action: "skills_discovered", namespace: s.cfg.Namespace,
+		count: strconv.Itoa(len(skillSet.Skills)), pages: strconv.Itoa(skillSet.Pages),
+	})
+	cache := newDetailCache()
 	ordered := make([]Target, len(runtime.Targets))
 	copy(ordered, runtime.Targets)
 	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Service < ordered[j].Service })
 	for _, target := range ordered {
-		if err := s.syncTarget(roundCtx, target, index, changes, &report); err != nil {
+		if err := s.syncTarget(roundCtx, target, skillSet, index, changes, cache, &report); err != nil {
 			s.finishCycle(&report, started, upstreamResultError, 0)
 			s.writeLog(logEntry{level: levelError, action: "round_aborted", service: target.Service, err: err.Error()})
 			return report, err
@@ -290,36 +306,11 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 		}
 	}
 	s.finishCycle(&report, started, upstreamResultOK, pending)
-	s.log.Printf("ts=%s level=%s cycle=%d action=round_summary targets=%d skills=%d hits=%d pushed=%d wouldPush=%d blocked=%d failed=%d skipped=%d batches=%d durationMs=%s",
+	s.log.Printf("ts=%s level=%s cycle=%d action=round_summary targets=%d skills=%d hits=%d pushed=%d wouldPush=%d blocked=%d failed=%d skipped=%d batches=%d discovered=%d durationMs=%s",
 		stamp(), levelInfo, s.cycle, report.Targets, report.Skills, report.Hits, report.Pushed,
 		report.WouldPush, report.Blocked, report.Failed, report.SkippedNotS3, report.Batches,
-		durationMillis(report.Duration))
+		report.Discovered, durationMillis(report.Duration))
 	return report, nil
-}
-
-func sortedRefs(refs []SkillRef, globalNamespace string) []SkillRef {
-	ordered := make([]SkillRef, len(refs))
-	copy(ordered, refs)
-	sort.SliceStable(ordered, func(i, j int) bool {
-		left := effectiveNamespace(ordered[i], globalNamespace) + "|" + ordered[i].Name
-		right := effectiveNamespace(ordered[j], globalNamespace) + "|" + ordered[j].Name
-		return left < right
-	})
-	return ordered
-}
-
-func pinValue(ref SkillRef) string {
-	if strings.TrimSpace(ref.Version) != "" {
-		return ref.Version
-	}
-	return ref.Label
-}
-
-func pinKind(ref SkillRef) string {
-	if strings.TrimSpace(ref.Version) != "" {
-		return "version"
-	}
-	return "label"
 }
 
 func observedVersions(detail SkillDetail) string {
@@ -337,78 +328,80 @@ func abortReason(err error) string {
 	return ""
 }
 
-func (s *Syncer) syncTarget(ctx context.Context, target Target, index cursorIndex, changes *cursorChanges, report *CycleReport) error {
-	refs := sortedRefs(target.Skills, s.cfg.Namespace)
+func (s *Syncer) syncTarget(ctx context.Context, target Target, set SkillSet, index cursorIndex, changes *cursorChanges, cache *detailCache, report *CycleReport) error {
 	if target.StorageType != storageTypeS3 || !target.SyncEnabled {
 		reason := unavailableNotS3
 		if target.StorageType == storageTypeS3 {
 			reason = unavailableUnreach
 		}
 		s.metrics.TargetUnavailable(reason)
-		for _, ref := range refs {
+		for _, item := range set.Skills {
 			report.Skills++
 			report.SkippedNotS3++
 			s.metrics.SkillTotal(string(ActionSkippedNotS3))
 			s.writeLog(logEntry{
-				action: string(ActionSkippedNotS3), service: target.Service, skill: ref.Name,
-				namespace: effectiveNamespace(ref, s.cfg.Namespace), gateReason: reason,
+				action: string(ActionSkippedNotS3), service: target.Service, skill: item.Name,
+				namespace: s.cfg.Namespace, gateReason: reason,
 			})
 		}
 		return nil
 	}
-	claims := newBindingClaims()
 	pending := []pendingSkill{}
-	for _, ref := range refs {
-		effective := effectiveNamespace(ref, s.cfg.Namespace)
-		key := cursorKey{Namespace: effective, SkillName: ref.Name, Target: target.Service}
+	for _, item := range set.Skills {
+		name := item.Name
+		key := cursorKey{Namespace: s.cfg.Namespace, SkillName: name, Target: target.Service}
 		current := index.get(key)
 		report.Skills++
-		if !claims.claim(effective, ref.Name) {
-			report.Blocked++
-			report.Conflicts++
-			s.metrics.SkillTotal(string(ActionBlocked))
-			s.metrics.UpstreamTotal(upstreamResultConfig)
+		if !item.Enable {
+			s.recordBlocked(target, name, Decision{Action: ActionBlocked, Reason: gateReasonDisabled, EffectiveNS: s.cfg.Namespace}, item, report)
+			continue
+		}
+		latest := strings.TrimSpace(item.Labels[latestLabelName])
+		if latest != "" && current.State == stateApplied && current.ResolvedVersion == latest {
+			report.Hits++
+			s.metrics.SkillTotal(string(ActionHit))
+			s.metrics.UpstreamTotal(upstreamResultOK)
 			s.writeLog(logEntry{
-				action: string(ActionBlocked), service: target.Service, skill: ref.Name,
-				namespace: effective, pin: pinValue(ref), pinKind: pinKind(ref), gateReason: gateReasonConflict,
+				action: string(ActionHit), service: target.Service, skill: name,
+				namespace: s.cfg.Namespace, resolvedVersion: latest, appliedVersion: current.AppliedVersion,
 			})
 			continue
 		}
-		detail, detailErr := s.proxy.Detail(ctx, effective, ref.Name)
-		if detailErr != nil && !errors.Is(detailErr, ErrUpstreamNotFound) {
+		detail, detailErr := cache.get(ctx, s.proxy, s.cfg.Namespace, name)
+		if detailErr != nil {
 			if errors.Is(detailErr, ErrProxyAuth) || errors.Is(detailErr, ErrProxyConfig) {
 				s.metrics.UpstreamTotal(upstreamResultForError(detailErr))
 				s.writeLog(logEntry{
-					level: levelError, action: "round_aborted", service: target.Service, skill: ref.Name,
-					namespace: effective, gateReason: abortReason(detailErr), err: detailErr.Error(),
+					level: levelError, action: "round_aborted", service: target.Service,
+					skill: name, namespace: s.cfg.Namespace, gateReason: abortReason(detailErr), err: detailErr.Error(),
 				})
 				return detailErr
 			}
 			report.Failed++
+			s.metrics.SkillTotal(string(ActionPushFailed))
 			s.metrics.UpstreamTotal(upstreamResultError)
 			s.writeLog(logEntry{
-				level: levelWarn, action: string(ActionPushFailed), service: target.Service, skill: ref.Name,
-				namespace: effective, err: detailErr.Error(),
+				level: levelWarn, action: string(ActionPushFailed), service: target.Service,
+				skill: name, namespace: s.cfg.Namespace, err: detailErr.Error(),
 			})
 			continue
 		}
-		decision := Decide(target, ref, detail, detailErr, current, s.planOptions())
+		decision := Decide(target, name, detail, nil, current, s.planOptions())
 		switch decision.Action {
 		case ActionBlocked:
-			s.recordBlocked(target, ref, decision, detail, report)
+			s.recordBlocked(target, name, decision, detail, report)
 			continue
 		case ActionHit:
 			report.Hits++
 			s.metrics.SkillTotal(string(ActionHit))
 			s.metrics.UpstreamTotal(upstreamResultOK)
 			s.writeLog(logEntry{
-				action: string(ActionHit), service: target.Service, skill: ref.Name, namespace: effective,
-				pin: pinValue(ref), pinKind: pinKind(ref), resolvedVersion: decision.Resolved,
-				appliedVersion: current.AppliedVersion,
+				action: string(ActionHit), service: target.Service, skill: name, namespace: decision.EffectiveNS,
+				resolvedVersion: decision.Resolved, appliedVersion: current.AppliedVersion,
 			})
 			continue
 		case ActionUpstreamGone, ActionWouldEvict:
-			s.handleEvict(ctx, target, ref, key, current, decision, changes, report)
+			s.handleEvict(ctx, target, name, key, current, decision, changes, report)
 			continue
 		}
 		if !decision.NeedPush {
@@ -424,43 +417,42 @@ func (s *Syncer) syncTarget(ctx context.Context, target Target, index cursorInde
 			row.LastError = ""
 			changes.set(key, row)
 			s.writeLog(logEntry{
-				action: string(ActionWouldPush), service: target.Service, skill: ref.Name, namespace: effective,
-				pin: pinValue(ref), pinKind: pinKind(ref), resolvedVersion: decision.Resolved,
-				gateReason: decision.Reason,
+				action: string(ActionWouldPush), service: target.Service, skill: name, namespace: decision.EffectiveNS,
+				resolvedVersion: decision.Resolved, gateReason: decision.Reason,
 			})
 			continue
 		}
 		s.metrics.UpstreamTotal(upstreamResultOK)
-		zipResult, downloadErr := s.proxy.Download(ctx, effective, ref.Name, decision.Resolved)
+		zipResult, downloadErr := s.proxy.Download(ctx, s.cfg.Namespace, name, decision.Resolved)
 		if downloadErr != nil {
 			if errors.Is(downloadErr, ErrUpstreamNotFound) {
-				s.handleEvict(ctx, target, ref, key, current, Decide(target, ref, SkillDetail{}, downloadErr, current, s.planOptions()), changes, report)
+				s.handleEvict(ctx, target, name, key, current, Decide(target, name, SkillDetail{}, downloadErr, current, s.planOptions()), changes, report)
 				continue
 			}
 			if errors.Is(downloadErr, ErrProxyAuth) || errors.Is(downloadErr, ErrProxyConfig) {
 				s.metrics.UpstreamTotal(upstreamResultForError(downloadErr))
 				s.writeLog(logEntry{
-					level: levelError, action: "round_aborted", service: target.Service, skill: ref.Name,
-					namespace: effective, gateReason: abortReason(downloadErr), err: downloadErr.Error(),
+					level: levelError, action: "round_aborted", service: target.Service, skill: name,
+					namespace: s.cfg.Namespace, gateReason: abortReason(downloadErr), err: downloadErr.Error(),
 				})
 				return downloadErr
 			}
 			report.Failed++
 			s.metrics.UpstreamTotal(upstreamResultError)
 			s.writeLog(logEntry{
-				level: levelWarn, action: string(ActionPushFailed), service: target.Service, skill: ref.Name,
-				namespace: effective, err: downloadErr.Error(),
+				level: levelWarn, action: string(ActionPushFailed), service: target.Service, skill: name,
+				namespace: s.cfg.Namespace, err: downloadErr.Error(),
 			})
 			continue
 		}
 		s.metrics.UpstreamTotal(upstreamResultOK)
 		if zipResult.ResolvedVersion != decision.Resolved {
 			s.writeLog(logEntry{
-				level: levelWarn, action: "resolved_version_mismatch", service: target.Service, skill: ref.Name,
-				namespace: effective, resolvedVersion: zipResult.ResolvedVersion, observedVersion: decision.Resolved,
+				level: levelWarn, action: "resolved_version_mismatch", service: target.Service, skill: name,
+				namespace: s.cfg.Namespace, resolvedVersion: zipResult.ResolvedVersion, observedVersion: decision.Resolved,
 			})
 		}
-		if err := checkZip(ref.Name, zipResult.Bytes, s.cfg.MaxZipBytes); err != nil {
+		if err := checkZip(name, zipResult.Bytes, s.cfg.MaxZipBytes); err != nil {
 			report.Failed++
 			s.metrics.SkillTotal(string(ActionPushFailed))
 			row := current
@@ -472,8 +464,8 @@ func (s *Syncer) syncTarget(ctx context.Context, target Target, index cursorInde
 			row.LastError = err.Error()
 			changes.set(key, row)
 			s.writeLog(logEntry{
-				level: levelWarn, action: string(ActionPushFailed), service: target.Service, skill: ref.Name,
-				namespace: effective, resolvedVersion: decision.Resolved, err: err.Error(),
+				level: levelWarn, action: string(ActionPushFailed), service: target.Service, skill: name,
+				namespace: s.cfg.Namespace, resolvedVersion: decision.Resolved, err: err.Error(),
 			})
 			continue
 		}
@@ -483,7 +475,7 @@ func (s *Syncer) syncTarget(ctx context.Context, target Target, index cursorInde
 		}
 		pending = append(pending, pendingSkill{
 			key:             key,
-			file:            ZipFile{Name: ref.Name, Body: zipResult.Bytes},
+			file:            ZipFile{Name: name, Body: zipResult.Bytes},
 			md5:             zipResult.MD5,
 			md5Source:       md5Source,
 			resolvedVersion: decision.Resolved,
@@ -491,27 +483,64 @@ func (s *Syncer) syncTarget(ctx context.Context, target Target, index cursorInde
 			current:         current,
 		})
 	}
+	if err := s.handleAbsent(ctx, target, set, index, changes, report); err != nil {
+		return err
+	}
 	return s.pushPending(ctx, target, pending, changes, report)
 }
 
-func (s *Syncer) recordBlocked(target Target, ref SkillRef, decision Decision, detail SkillDetail, report *CycleReport) {
+func (s *Syncer) handleAbsent(ctx context.Context, target Target, set SkillSet, index cursorIndex, changes *cursorChanges, report *CycleReport) error {
+	known := make(map[string]bool, len(set.Skills))
+	for _, item := range set.Skills {
+		known[item.Name] = true
+	}
+	names := []string{}
+	for key, row := range index {
+		if key.Target != target.Service || key.Namespace != s.cfg.Namespace {
+			continue
+		}
+		if row.State == stateEvicted || row.AppliedName == "" {
+			continue
+		}
+		if known[key.SkillName] {
+			continue
+		}
+		names = append(names, key.SkillName)
+	}
+	sort.Strings(names)
+	if len(names) > evictBurstLimit {
+		s.writeLog(logEntry{
+			level: levelWarn, action: "evict_refused", service: target.Service,
+			namespace: s.cfg.Namespace, gateReason: "evict_burst_limit", count: strconv.Itoa(len(names)),
+		})
+		return nil
+	}
+	for _, name := range names {
+		key := cursorKey{Namespace: s.cfg.Namespace, SkillName: name, Target: target.Service}
+		current := index.get(key)
+		decision := Decide(target, name, SkillDetail{}, ErrUpstreamNotFound, current, s.planOptions())
+		s.handleEvict(ctx, target, name, key, current, decision, changes, report)
+	}
+	return nil
+}
+
+func (s *Syncer) recordBlocked(target Target, name string, decision Decision, detail SkillDetail, report *CycleReport) {
 	report.Blocked++
 	if decision.Reason == gateReasonDisabled {
 		report.BlockedDisabled++
 	}
-	if strings.HasPrefix(decision.Reason, gateReasonStatusPrefix) {
+	if strings.HasPrefix(decision.Reason, gateReasonStatusPrefix) || decision.Reason == gateReasonNoOnlineVersion {
 		report.BlockedNotOnline++
 	}
 	s.metrics.SkillTotal(string(ActionBlocked))
 	s.metrics.UpstreamTotal(gateResultKey(decision.Reason))
 	s.writeLog(logEntry{
-		action: string(ActionBlocked), service: target.Service, skill: ref.Name, namespace: decision.EffectiveNS,
-		pin: pinValue(ref), pinKind: pinKind(ref), resolvedVersion: decision.Resolved,
-		observedVersion: observedVersions(detail), gateReason: decision.Reason,
+		action: string(ActionBlocked), service: target.Service, skill: name, namespace: decision.EffectiveNS,
+		resolvedVersion: decision.Resolved, observedVersion: observedVersions(detail), gateReason: decision.Reason,
 	})
 }
 
-func (s *Syncer) handleEvict(ctx context.Context, target Target, ref SkillRef, key cursorKey, current Cursor, decision Decision, changes *cursorChanges, report *CycleReport) {
+func (s *Syncer) handleEvict(ctx context.Context, target Target, name string, key cursorKey, current Cursor, decision Decision, changes *cursorChanges, report *CycleReport) {
 	report.UpstreamGone++
 	s.metrics.UpstreamTotal(upstreamResultMissing)
 	row := current
@@ -524,7 +553,7 @@ func (s *Syncer) handleEvict(ctx context.Context, target Target, ref SkillRef, k
 		changes.set(key, row)
 		s.metrics.SkillTotal(string(ActionUpstreamGone))
 		s.writeLog(logEntry{
-			action: string(ActionUpstreamGone), service: target.Service, skill: ref.Name, namespace: key.Namespace,
+			action: string(ActionUpstreamGone), service: target.Service, skill: name, namespace: key.Namespace,
 			appliedVersion: current.AppliedVersion, gateReason: reasonNotFound,
 		})
 		return
@@ -536,7 +565,7 @@ func (s *Syncer) handleEvict(ctx context.Context, target Target, ref SkillRef, k
 		report.Failed++
 		s.metrics.SkillTotal(string(ActionUpstreamGone))
 		s.writeLog(logEntry{
-			level: levelWarn, action: string(ActionUpstreamGone), service: target.Service, skill: ref.Name,
+			level: levelWarn, action: string(ActionUpstreamGone), service: target.Service, skill: name,
 			namespace: key.Namespace, appliedVersion: current.AppliedVersion, err: err.Error(),
 		})
 		return
@@ -546,7 +575,7 @@ func (s *Syncer) handleEvict(ctx context.Context, target Target, ref SkillRef, k
 	changes.set(key, row)
 	s.metrics.SkillTotal(string(ActionEvicted))
 	s.writeLog(logEntry{
-		action: string(ActionEvicted), service: target.Service, skill: ref.Name, namespace: key.Namespace,
+		action: string(ActionEvicted), service: target.Service, skill: name, namespace: key.Namespace,
 		appliedVersion: current.AppliedVersion, gateReason: reasonNotFound,
 	})
 }

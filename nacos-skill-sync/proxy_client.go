@@ -13,12 +13,14 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
 	detailPath                = "/api/nacos/ai/skills"
+	listPath                  = "/api/nacos/ai/skills/list"
 	downloadPath              = "/api/nacos/ai/skills/version/download"
 	defaultProxyRetries       = 3
 	maxProxyBodyBytes         = int64(64) << 20
@@ -79,9 +81,17 @@ type ZipResult struct {
 	ContentType     string
 }
 
+type SkillListPage struct {
+	Total    int           `json:"total"`
+	PageNo   int           `json:"pageNo"`
+	PageSize int           `json:"pageSize"`
+	Skills   []SkillDetail `json:"skills"`
+}
+
 type ProxyClient interface {
 	Detail(ctx context.Context, namespace, skillName string) (SkillDetail, error)
 	Download(ctx context.Context, namespace, skillName, version string) (ZipResult, error)
+	List(ctx context.Context, namespace string, pageNo, pageSize int) (SkillListPage, error)
 }
 
 type TransientError struct {
@@ -98,6 +108,7 @@ var (
 	ErrUpstreamNotFound = errors.New("proxy: upstream skill not found (code=20004)")
 	ErrProxyAuth        = errors.New("proxy: nacos login/permission failed (code=403/401)")
 	ErrProxyConfig      = errors.New("proxy: request or deployment error (code=400/404/405)")
+	ErrListIncomplete   = errors.New("proxy: skill list incomplete or inconsistent")
 )
 
 type proxyHTTPClient struct {
@@ -257,6 +268,34 @@ func (c *proxyHTTPClient) Detail(ctx context.Context, namespace, skillName strin
 			return &TransientError{Code: "decode", Message: err.Error()}
 		}
 		out = detail
+		return nil
+	})
+	return out, err
+}
+
+func (c *proxyHTTPClient) List(ctx context.Context, namespace string, pageNo, pageSize int) (SkillListPage, error) {
+	var out SkillListPage
+	query := url.Values{}
+	query.Set("namespaceId", namespace)
+	query.Set("pageNo", strconv.Itoa(pageNo))
+	query.Set("pageSize", strconv.Itoa(pageSize))
+	err := c.withRetry(ctx, func() error {
+		body, err := c.fetch(ctx, listPath, query)
+		if err != nil {
+			return err
+		}
+		envelope, err := decodeEnvelope(body)
+		if err != nil {
+			return err
+		}
+		if err := classifyEnvelope(envelope); err != nil {
+			return err
+		}
+		page := SkillListPage{}
+		if err := json.Unmarshal(envelope.Data, &page); err != nil {
+			return &TransientError{Code: "decode", Message: err.Error()}
+		}
+		out = page
 		return nil
 	})
 	return out, err

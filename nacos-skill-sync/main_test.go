@@ -264,6 +264,24 @@ func TestParseAllowlistEmptyStaysEmpty(t *testing.T) {
 	}
 }
 
+func TestParseAllowlistAcceptsServiceWildcard(t *testing.T) {
+	entries, err := parseAllowlist("oaf-demo/*, oaf-other/alpha")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(entries) != 2 || entries[0] != "oaf-demo/*" || entries[1] != "oaf-other/alpha" {
+		t.Fatalf("entries = %v, want service wildcard kept", entries)
+	}
+}
+
+func TestParseAllowlistRejectsWildcardService(t *testing.T) {
+	for _, raw := range []string{"*/alpha", "*/ skill"} {
+		if entries, err := parseAllowlist(raw); err == nil {
+			t.Fatalf("entry %q accepted as %v, want error", raw, entries)
+		}
+	}
+}
+
 func TestRedactSecretReplacesPassword(t *testing.T) {
 	got := redactSecret("request failed password=hunter2 retry", "hunter2")
 	if strings.Contains(got, "hunter2") {
