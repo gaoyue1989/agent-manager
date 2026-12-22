@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   SKILL_SYNC_NAMESPACE_RE,
-  bindingsHaveApply,
-  buildBindingsPayload,
   buildConfigPayload,
-  emptyBindingRow,
+  dedupeTargets,
+  filterTargetServices,
+  missingTargetServices,
   parseDurationSeconds,
   passwordPlaceholder,
+  targetListGrew,
+  toggleTargetService,
   validateSyncConfigForm,
 } from "./skill-sync.ts";
 
@@ -17,6 +19,7 @@ const baseForm = {
   username: "reader-ro",
   password: "secret",
   proxyTimeout: "30s",
+  targetServices: ["oaf-verify-agent"],
 };
 
 test("parseDurationSeconds supports go duration units and rejects malformed input", () => {
@@ -74,6 +77,20 @@ test("validateSyncConfigForm enforces password on first save and timeout > 20s",
   assert.equal(validateSyncConfigForm({ ...baseForm, proxyTimeout: "21s" }, false), null);
 });
 
+test("validateSyncConfigForm requires between 1 and 20 target services", () => {
+  assert.notEqual(validateSyncConfigForm({ ...baseForm, targetServices: [] }, false), null);
+  assert.notEqual(validateSyncConfigForm({ ...baseForm, targetServices: ["  ", ""] }, false), null);
+  assert.equal(validateSyncConfigForm({ ...baseForm, targetServices: ["svc-1"] }, false), null);
+  assert.equal(
+    validateSyncConfigForm({ ...baseForm, targetServices: Array.from({ length: 20 }, (_, i) => `svc-${i}`) }, false),
+    null,
+  );
+  assert.notEqual(
+    validateSyncConfigForm({ ...baseForm, targetServices: Array.from({ length: 21 }, (_, i) => `svc-${i}`) }, false),
+    null,
+  );
+});
+
 test("buildConfigPayload trims fields, keeps blank password empty and uses view version", () => {
   const payload = buildConfigPayload({
     proxyBaseUrl: "  http://proxy.example:18080  ",
@@ -81,6 +98,7 @@ test("buildConfigPayload trims fields, keeps blank password empty and uses view 
     username: " reader ",
     password: " keep-me ",
     proxyTimeout: " 30s ",
+    targetServices: [" oaf-verify-agent "],
   }, { version: 7 });
   assert.deepEqual(payload, {
     proxyBaseUrl: "http://proxy.example:18080",
@@ -88,6 +106,7 @@ test("buildConfigPayload trims fields, keeps blank password empty and uses view 
     username: "reader",
     password: " keep-me ",
     proxyTimeout: "30s",
+    targetServices: ["oaf-verify-agent"],
     version: 7,
   });
   const blank = buildConfigPayload({ ...baseForm, password: "" }, { version: 3 });
@@ -95,38 +114,48 @@ test("buildConfigPayload trims fields, keeps blank password empty and uses view 
   assert.equal(blank.version, 3);
 });
 
-test("emptyBindingRow returns expected defaults", () => {
-  assert.deepEqual(emptyBindingRow("oaf-demo"), {
-    serviceK8sName: "oaf-demo",
-    skillNamespace: "",
-    skillName: "",
-    versionPin: "",
-    labelPin: "",
-    mode: "dry-run",
-    enabled: true,
-    note: "",
-  });
+test("buildConfigPayload dedupes target services while keeping selection order", () => {
+  const payload = buildConfigPayload({ ...baseForm, targetServices: [" b ", "a", "b", ""] }, { version: 1 });
+  assert.deepEqual(payload.targetServices, ["b", "a"]);
 });
 
-test("buildBindingsPayload strips ui fields and honors pin kind", () => {
-  const rows = [
-    { id: 9, serviceK8sName: "oaf-demo", skillNamespace: " public ", skillName: " alpha ", versionPin: " 1.0.0 ", labelPin: "ignored", mode: "", enabled: true, note: " note ", createdAt: "t", updatedAt: "t" },
-    { id: 10, serviceK8sName: "oaf-demo", skillNamespace: "", skillName: "beta", versionPin: "ignored", labelPin: " latest ", mode: "apply", enabled: false, note: "", createdAt: "t", updatedAt: "t" },
+test("dedupeTargets trims, drops blanks and keeps first occurrence order", () => {
+  assert.deepEqual(dedupeTargets([" a ", "b", "a", "", "  ", "c"]), ["a", "b", "c"]);
+  assert.deepEqual(dedupeTargets([]), []);
+});
+
+test("toggleTargetService adds at the end and removes when already selected", () => {
+  assert.deepEqual(toggleTargetService(["a"], "b"), ["a", "b"]);
+  assert.deepEqual(toggleTargetService(["a", "b"], "a"), ["b"]);
+  assert.deepEqual(toggleTargetService(["a"], " a "), []);
+  assert.deepEqual(toggleTargetService(["a"], "  "), ["a"]);
+});
+
+test("targetListGrew only reports newly added services", () => {
+  assert.equal(targetListGrew(["a", "b"], ["a"]), false);
+  assert.equal(targetListGrew(["a"], ["a", "b"]), true);
+  assert.equal(targetListGrew(["a"], ["b"]), true);
+  assert.equal(targetListGrew(["a", "b"], ["b", "a"]), false);
+  assert.equal(targetListGrew([], []), false);
+});
+
+test("missingTargetServices reports selected services absent from the known list", () => {
+  assert.deepEqual(missingTargetServices(["a", "gone"], ["a", "b"]), ["gone"]);
+  assert.deepEqual(missingTargetServices(["a"], ["a"]), []);
+  assert.deepEqual(missingTargetServices([], ["a"]), []);
+});
+
+test("filterTargetServices matches k8sName and displayName and returns all on blank keyword", () => {
+  const services = [
+    { k8sName: "oaf-verify-agent", displayName: "验证 Agent", status: "Running" },
+    { k8sName: "oaf-demo", displayName: "Demo", status: "Stopped" },
   ];
-  const payload = buildBindingsPayload(rows, ["version", "label"]);
-  assert.deepEqual(payload, [
-    { serviceK8sName: "oaf-demo", skillNamespace: "public", skillName: "alpha", versionPin: "1.0.0", labelPin: "", mode: "dry-run", enabled: true, note: "note" },
-    { serviceK8sName: "oaf-demo", skillNamespace: "", skillName: "beta", versionPin: "", labelPin: "latest", mode: "apply", enabled: false, note: "" },
-  ]);
-  assert.equal("id" in payload[0], false);
-  assert.equal("createdAt" in payload[0], false);
-});
-
-test("bindingsHaveApply detects enabled apply rows only", () => {
-  assert.equal(bindingsHaveApply([{ mode: "dry-run", enabled: true }]), false);
-  assert.equal(bindingsHaveApply([{ mode: "apply", enabled: false }]), false);
-  assert.equal(bindingsHaveApply([{ mode: "dry-run", enabled: true }, { mode: "apply", enabled: true }]), true);
-  assert.equal(bindingsHaveApply([]), false);
+  assert.deepEqual(filterTargetServices(services, ""), services);
+  assert.deepEqual(filterTargetServices(services, "   "), services);
+  assert.deepEqual(filterTargetServices(services, "VERIFY"), [services[0]]);
+  assert.deepEqual(filterTargetServices(services, "demo"), [services[1]]);
+  assert.deepEqual(filterTargetServices(services, "验证"), [services[0]]);
+  assert.deepEqual(filterTargetServices(services, "nope"), []);
 });
 
 test("passwordPlaceholder reflects configured state", () => {

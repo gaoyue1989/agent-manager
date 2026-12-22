@@ -2,14 +2,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type ServiceRec, type SkillSyncConfigView, type SkillSyncCursorRow, type SkillSyncTargetsView } from "@/lib/api";
 import {
-  bindingsHaveApply,
-  buildBindingsPayload,
   buildConfigPayload,
-  emptyBindingRow,
+  dedupeTargets,
+  filterTargetServices,
+  missingTargetServices,
   passwordPlaceholder,
+  targetListGrew,
+  toggleTargetService,
   validateSyncConfigForm,
-  type BindingRow,
-  type PinKind,
   type SyncConfigForm,
 } from "@/lib/skill-sync";
 import { formatDateTime } from "@/lib/time";
@@ -21,6 +21,7 @@ const EMPTY_FORM: SyncConfigForm = {
   username: "",
   password: "",
   proxyTimeout: "",
+  targetServices: [],
 };
 
 export default function SkillSyncPage() {
@@ -31,10 +32,8 @@ export default function SkillSyncPage() {
   const [savingConfig, setSavingConfig] = useState(false);
 
   const [services, setServices] = useState<ServiceRec[]>([]);
-  const [bindings, setBindings] = useState<BindingRow[]>([]);
-  const [pinKinds, setPinKinds] = useState<PinKind[]>([]);
-  const [bindingsMsg, setBindingsMsg] = useState("");
-  const [savingBindings, setSavingBindings] = useState(false);
+  const [servicesMsg, setServicesMsg] = useState("");
+  const [targetSearch, setTargetSearch] = useState("");
 
   const [targets, setTargets] = useState<SkillSyncTargetsView | null>(null);
   const [cursors, setCursors] = useState<SkillSyncCursorRow[]>([]);
@@ -49,6 +48,7 @@ export default function SkillSyncPage() {
         username: view.username ?? "",
         password: "",
         proxyTimeout: view.proxyTimeout ?? "",
+        targetServices: dedupeTargets(view.targetServices ?? []),
       });
       setConfigConflict(false);
     } catch (e: unknown) {
@@ -56,28 +56,19 @@ export default function SkillSyncPage() {
     }
   }, []);
 
-  const loadBindings = useCallback(async () => {
-    try {
-      const res = await api.admin.skillSync.bindings();
-      const rows = res.bindings ?? [];
-      setBindings(rows);
-      setPinKinds(rows.map((row) => (row.labelPin ? "label" : "version")));
-    } catch (e: unknown) {
-      setBindingsMsg(`加载绑定失败: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }, []);
-
   const loadServices = useCallback(async () => {
     try {
       setServices(await api.listServices());
+      setServicesMsg("");
     } catch (e: unknown) {
-      setBindingsMsg(`加载服务失败: ${e instanceof Error ? e.message : String(e)}`);
+      setServices([]);
+      setServicesMsg(`加载服务失败: ${e instanceof Error ? e.message : String(e)}`);
     }
   }, []);
 
   const loadTargets = useCallback(async () => {
     try {
-      setTargets(await api.admin.skillSync.targets());
+      setTargets(await api.admin.skillSync.targets(true));
     } catch {
       setTargets(null);
     }
@@ -93,8 +84,8 @@ export default function SkillSyncPage() {
   }, []);
 
   useEffect(() => {
-    Promise.all([loadConfig(), loadBindings(), loadServices(), loadTargets(), loadCursors()]).catch(() => {});
-  }, [loadConfig, loadBindings, loadServices, loadTargets, loadCursors]);
+    Promise.all([loadConfig(), loadServices(), loadTargets(), loadCursors()]).catch(() => {});
+  }, [loadConfig, loadServices, loadTargets, loadCursors]);
 
   const saveConfig = async () => {
     if (!config) return;
@@ -104,14 +95,18 @@ export default function SkillSyncPage() {
       setConfigConflict(false);
       return;
     }
+    const selected = dedupeTargets(form.targetServices ?? []);
+    if (targetListGrew(config.targetServices ?? [], selected)) {
+      if (!confirm("新增目标服务后，下一轮将向该服务同步该 namespace 的全部技能，确认？")) return;
+    }
     setSavingConfig(true);
     setConfigMsg("");
     setConfigConflict(false);
     try {
-      await api.admin.skillSync.saveConfig(buildConfigPayload(form, config));
+      await api.admin.skillSync.saveConfig(buildConfigPayload({ ...form, targetServices: selected }, config));
       setForm((prev) => ({ ...prev, password: "" }));
-      setConfigMsg("已保存，同步器将在下一轮生效（约 1 分钟内）");
-      await loadConfig();
+      setConfigMsg("已保存，同步器将在下一轮自动同步该 namespace 下的全部技能（约 1 分钟内生效）");
+      await Promise.all([loadConfig(), loadTargets(), loadCursors()]);
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : String(e);
       if (/conflict/i.test(message)) {
@@ -131,42 +126,9 @@ export default function SkillSyncPage() {
     await loadConfig();
   };
 
-  const patchBinding = (index: number, patch: Partial<BindingRow>) => {
-    setBindings((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
-  };
-
-  const changePinKind = (index: number, kind: PinKind) => {
-    setPinKinds((kinds) => kinds.map((k, i) => (i === index ? kind : k)));
-    setBindings((rows) => rows.map((row, i) => (i === index ? { ...row, versionPin: "", labelPin: "" } : row)));
-  };
-
-  const addBinding = () => {
-    const firstService = services[0]?.k8sName ?? "";
-    setBindings((rows) => [...rows, emptyBindingRow(firstService)]);
-    setPinKinds((kinds) => [...kinds, "version"]);
-  };
-
-  const removeBinding = (index: number) => {
-    setBindings((rows) => rows.filter((_, i) => i !== index));
-    setPinKinds((kinds) => kinds.filter((_, i) => i !== index));
-  };
-
-  const saveBindings = async () => {
-    if (bindingsHaveApply(bindings)) {
-      if (!confirm("包含 apply 模式绑定，保存后将真实写入目标服务技能，确认？")) return;
-    }
-    setSavingBindings(true);
-    setBindingsMsg("");
-    try {
-      await api.admin.skillSync.saveBindings(buildBindingsPayload(bindings, pinKinds));
-      await Promise.all([loadBindings(), loadTargets(), loadCursors()]);
-      setBindingsMsg("已保存");
-    } catch (e: unknown) {
-      setBindingsMsg(`保存失败: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setSavingBindings(false);
-    }
-  };
+  const selectedTargets = dedupeTargets(form.targetServices ?? []);
+  const missingTargets = missingTargetServices(selectedTargets, services.map((service) => service.k8sName));
+  const visibleServices = filterTargetServices(services, targetSearch);
 
   return (
     <div className="space-y-6" data-testid="skill-sync-page">
@@ -236,140 +198,73 @@ export default function SkillSyncPage() {
             />
           </label>
         </div>
+
+        <div className="mt-4 border-t border-gray-100 pt-3">
+          <h3 className="text-[13px] font-semibold">目标服务</h3>
+          <p data-testid="sync-targets-hint" className="mt-1 text-xs text-gray-500">
+            {"保存后同步器会自动同步该 namespace 下的全部技能，并跟随 `latest` 标签追新版本。真实写入仍受集群环境变量 `NACOS_SYNC_APPLY` / `NACOS_SYNC_ALLOWLIST` / `NACOS_SYNC_EVICT` 控制，页面不可开关。"}
+          </p>
+          <div data-testid="sync-targets-selected" className="mt-2 flex flex-wrap items-center gap-1.5">
+            {selectedTargets.map((name) => {
+              const missing = missingTargets.includes(name);
+              return (
+                <span
+                  key={name}
+                  data-testid="sync-target-chip"
+                  data-missing={missing ? "1" : undefined}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] ${missing ? "border-red-200 bg-red-50 text-red-700" : "border-gray-200 bg-gray-50 text-gray-700"}`}
+                >
+                  <span data-testid="sync-target-chip-name" className="font-mono">{missing ? `${name}（不存在）` : name}</span>
+                  <button
+                    type="button"
+                    data-testid="sync-target-chip-remove"
+                    onClick={() => setForm((prev) => ({ ...prev, targetServices: toggleTargetService(prev.targetServices, name) }))}
+                    className="text-gray-400 hover:text-gray-700"
+                  >
+                    ×
+                  </button>
+                </span>
+              );
+            })}
+            {selectedTargets.length === 0 && (
+              <span className="text-xs text-gray-400">至少选择一个目标服务</span>
+            )}
+          </div>
+          <input
+            data-testid="sync-target-search"
+            value={targetSearch}
+            onChange={(e) => setTargetSearch(e.target.value)}
+            placeholder="搜索服务名"
+            className="mt-2 w-full rounded border p-1.5 text-[13px] md:w-1/2"
+          />
+          {servicesMsg && <div className="mt-2 text-xs text-red-600">{servicesMsg}</div>}
+          <div data-testid="sync-targets-picker" className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded border border-gray-100 p-2">
+            {visibleServices.map((service) => (
+              <label
+                key={service.k8sName}
+                data-testid="sync-target-option"
+                className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-[13px] hover:bg-gray-50"
+              >
+                <input
+                  data-testid="sync-target-option-checkbox"
+                  type="checkbox"
+                  checked={selectedTargets.includes(service.k8sName)}
+                  onChange={() => setForm((prev) => ({ ...prev, targetServices: toggleTargetService(prev.targetServices, service.k8sName) }))}
+                />
+                <span>{`${service.displayName || service.k8sName}（${service.status}）`}</span>
+              </label>
+            ))}
+            {visibleServices.length === 0 && (
+              <div className="p-2 text-center text-xs text-gray-400">没有匹配的服务</div>
+            )}
+          </div>
+        </div>
+
         <div className="mt-3 flex gap-2">
           <Btn kind="pri" testid="sync-config-save" disabled={savingConfig || !config} onClick={saveConfig}>保存</Btn>
           {configConflict && (
             <Btn testid="sync-config-reload" onClick={reloadConfig}>刷新</Btn>
           )}
-        </div>
-      </section>
-
-      <section data-testid="sync-bindings" className="rounded-xl border border-gray-200 bg-white p-4">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <h2 className="text-[13px] font-semibold">绑定表</h2>
-          <div className="flex gap-2">
-            <Btn sm testid="sync-binding-add" disabled={savingBindings} onClick={addBinding}>新增绑定</Btn>
-            <Btn sm kind="pri" testid="sync-bindings-save" disabled={savingBindings} onClick={saveBindings}>保存绑定</Btn>
-          </div>
-        </div>
-        {bindingsMsg && (
-          <div data-testid="sync-bindings-msg" className="mb-3 rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-700">
-            {bindingsMsg}
-          </div>
-        )}
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-gray-200 bg-gray-50 text-left text-xs text-gray-500">
-                <th className="p-2">服务</th>
-                <th className="p-2">技能 namespace</th>
-                <th className="p-2">技能名</th>
-                <th className="p-2">pin 类型</th>
-                <th className="p-2">pin 值</th>
-                <th className="p-2">mode</th>
-                <th className="p-2">启用</th>
-                <th className="p-2">备注</th>
-                <th className="p-2"></th>
-              </tr>
-            </thead>
-            <tbody>
-              {bindings.map((row, index) => {
-                const kind: PinKind = pinKinds[index] ?? "version";
-                const missingService = !!row.serviceK8sName && !services.some((s) => s.k8sName === row.serviceK8sName);
-                return (
-                  <tr key={`${row.id ?? "new"}-${index}`} data-testid="sync-binding-row" className="border-b border-gray-100 align-top last:border-0">
-                    <td className="p-2">
-                      <select
-                        data-testid="sync-binding-service"
-                        value={row.serviceK8sName}
-                        onChange={(e) => patchBinding(index, { serviceK8sName: e.target.value })}
-                        className="w-full rounded border p-1.5 text-[12px]"
-                      >
-                        {!row.serviceK8sName && <option value="">请选择服务</option>}
-                        {missingService && <option value={row.serviceK8sName}>{row.serviceK8sName}（不存在）</option>}
-                        {services.map((service) => (
-                          <option key={service.k8sName} value={service.k8sName}>
-                            {`${service.displayName || service.k8sName}（${service.status}）`}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="p-2">
-                      <input
-                        data-testid="sync-binding-namespace"
-                        value={row.skillNamespace}
-                        onChange={(e) => patchBinding(index, { skillNamespace: e.target.value })}
-                        placeholder="继承默认"
-                        className="w-full rounded border p-1.5 text-[12px]"
-                      />
-                    </td>
-                    <td className="p-2">
-                      <input
-                        data-testid="sync-binding-skill"
-                        value={row.skillName}
-                        onChange={(e) => patchBinding(index, { skillName: e.target.value })}
-                        className="w-full rounded border p-1.5 text-[12px]"
-                      />
-                    </td>
-                    <td className="p-2">
-                      <select
-                        data-testid="sync-binding-pin-kind"
-                        value={kind}
-                        onChange={(e) => changePinKind(index, e.target.value as PinKind)}
-                        className="w-full rounded border p-1.5 text-[12px]"
-                      >
-                        <option value="version">version</option>
-                        <option value="label">label</option>
-                      </select>
-                    </td>
-                    <td className="p-2">
-                      <input
-                        data-testid="sync-binding-pin"
-                        value={kind === "label" ? row.labelPin : row.versionPin}
-                        onChange={(e) => patchBinding(index, kind === "label" ? { labelPin: e.target.value } : { versionPin: e.target.value })}
-                        className="w-full rounded border p-1.5 text-[12px]"
-                      />
-                    </td>
-                    <td className="p-2">
-                      <select
-                        data-testid="sync-binding-mode"
-                        value={row.mode || "dry-run"}
-                        onChange={(e) => patchBinding(index, { mode: e.target.value })}
-                        className="w-full rounded border p-1.5 text-[12px]"
-                      >
-                        <option value="dry-run">dry-run</option>
-                        <option value="apply">apply</option>
-                      </select>
-                    </td>
-                    <td className="p-2 text-center">
-                      <input
-                        data-testid="sync-binding-enabled"
-                        type="checkbox"
-                        checked={row.enabled}
-                        onChange={(e) => patchBinding(index, { enabled: e.target.checked })}
-                      />
-                    </td>
-                    <td className="p-2">
-                      <input
-                        data-testid="sync-binding-note"
-                        value={row.note}
-                        onChange={(e) => patchBinding(index, { note: e.target.value })}
-                        className="w-full rounded border p-1.5 text-[12px]"
-                      />
-                    </td>
-                    <td className="p-2 text-right">
-                      <Btn sm kind="danger" testid="sync-binding-remove" disabled={savingBindings} onClick={() => removeBinding(index)}>删除</Btn>
-                    </td>
-                  </tr>
-                );
-              })}
-              {bindings.length === 0 && (
-                <tr>
-                  <td colSpan={9} className="p-4 text-center text-sm text-gray-400">暂无绑定</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
         </div>
       </section>
 
@@ -383,7 +278,6 @@ export default function SkillSyncPage() {
                   <th className="p-2">服务</th>
                   <th className="p-2">storageType</th>
                   <th className="p-2">syncEnabled</th>
-                  <th className="p-2">技能数</th>
                 </tr>
               </thead>
               <tbody>
@@ -392,12 +286,11 @@ export default function SkillSyncPage() {
                     <td className="p-2 font-mono text-[12px]">{target.service}</td>
                     <td className="p-2">{target.storageType}</td>
                     <td className="p-2">{target.syncEnabled ? "是" : "否"}</td>
-                    <td className="p-2">{target.skills?.length ?? 0}</td>
                   </tr>
                 ))}
                 {(targets?.targets ?? []).length === 0 && (
                   <tr>
-                    <td colSpan={4} className="p-4 text-center text-sm text-gray-400">暂无生效目标</td>
+                    <td colSpan={3} className="p-4 text-center text-sm text-gray-400">暂无生效目标</td>
                   </tr>
                 )}
               </tbody>

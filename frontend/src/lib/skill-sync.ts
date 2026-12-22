@@ -1,42 +1,24 @@
 export const SKILL_SYNC_NAMESPACE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
+export const SKILL_SYNC_TARGET_SERVICE_LIMIT = 20;
+
 export interface SyncConfigForm {
   proxyBaseUrl: string;
   namespace: string;
   username: string;
   password: string;
   proxyTimeout: string;
+  targetServices: string[];
 }
 
 export interface SyncConfigViewLike {
   version: number;
 }
 
-export type PinKind = "version" | "label";
-
-export interface BindingRow {
-  id?: number;
-  serviceK8sName: string;
-  skillNamespace: string;
-  skillName: string;
-  versionPin: string;
-  labelPin: string;
-  mode: string;
-  enabled: boolean;
-  note: string;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-export interface BindingPayload {
-  serviceK8sName: string;
-  skillNamespace: string;
-  skillName: string;
-  versionPin: string;
-  labelPin: string;
-  mode: string;
-  enabled: boolean;
-  note: string;
+export interface TargetServiceOption {
+  k8sName: string;
+  displayName?: string;
+  status?: string;
 }
 
 const DURATION_UNIT_SECONDS: Record<string, number> = {
@@ -64,6 +46,45 @@ export function parseDurationSeconds(raw: string): number | null {
     index += match[0].length;
   }
   return index === text.length && index > 0 ? total : null;
+}
+
+export function dedupeTargets(names: string[]): string[] {
+  const seen: string[] = [];
+  names.forEach((raw) => {
+    const name = raw.trim();
+    if (!name) return;
+    if (seen.includes(name)) return;
+    seen.push(name);
+  });
+  return seen;
+}
+
+export function toggleTargetService(selected: string[], name: string): string[] {
+  const trimmed = name.trim();
+  if (!trimmed) return dedupeTargets(selected);
+  const current = dedupeTargets(selected);
+  if (current.includes(trimmed)) return current.filter((item) => item !== trimmed);
+  return [...current, trimmed];
+}
+
+export function targetListGrew(prev: string[], next: string[]): boolean {
+  const previous = dedupeTargets(prev);
+  return dedupeTargets(next).some((name) => !previous.includes(name));
+}
+
+export function missingTargetServices(selected: string[], known: string[]): string[] {
+  const knownSet = known.map((item) => item.trim());
+  return dedupeTargets(selected).filter((name) => !knownSet.includes(name));
+}
+
+export function filterTargetServices<T extends TargetServiceOption>(services: T[], keyword: string): T[] {
+  const needle = keyword.trim().toLowerCase();
+  if (!needle) return services;
+  return services.filter((service) => {
+    const name = service.k8sName.toLowerCase();
+    const display = (service.displayName ?? "").toLowerCase();
+    return name.includes(needle) || display.includes(needle);
+  });
 }
 
 export function validateSyncConfigForm(form: SyncConfigForm, configured: boolean): string | null {
@@ -94,6 +115,12 @@ export function validateSyncConfigForm(form: SyncConfigForm, configured: boolean
     const seconds = parseDurationSeconds(timeout);
     if (seconds === null || seconds <= 20) return "proxyTimeout 必须大于 20s";
   }
+
+  const targets = dedupeTargets(form.targetServices ?? []);
+  if (targets.length === 0) return "至少选择一个目标服务";
+  if (targets.length > SKILL_SYNC_TARGET_SERVICE_LIMIT) {
+    return `最多选择 ${SKILL_SYNC_TARGET_SERVICE_LIMIT} 个目标服务`;
+  }
   return null;
 }
 
@@ -104,41 +131,9 @@ export function buildConfigPayload(form: SyncConfigForm, view: SyncConfigViewLik
     username: form.username.trim(),
     password: form.password.trim() ? form.password : "",
     proxyTimeout: form.proxyTimeout.trim(),
+    targetServices: dedupeTargets(form.targetServices ?? []),
     version: view.version,
   };
-}
-
-export function emptyBindingRow(serviceK8sName: string): BindingRow {
-  return {
-    serviceK8sName,
-    skillNamespace: "",
-    skillName: "",
-    versionPin: "",
-    labelPin: "",
-    mode: "dry-run",
-    enabled: true,
-    note: "",
-  };
-}
-
-export function buildBindingsPayload(rows: BindingRow[], pinKinds: PinKind[]): BindingPayload[] {
-  return rows.map((row, index) => {
-    const kind = pinKinds[index];
-    return {
-      serviceK8sName: row.serviceK8sName.trim(),
-      skillNamespace: row.skillNamespace.trim(),
-      skillName: row.skillName.trim(),
-      versionPin: kind === "label" ? "" : row.versionPin.trim(),
-      labelPin: kind === "label" ? row.labelPin.trim() : "",
-      mode: row.mode.trim() || "dry-run",
-      enabled: row.enabled,
-      note: row.note.trim(),
-    };
-  });
-}
-
-export function bindingsHaveApply(rows: { mode: string; enabled: boolean }[]): boolean {
-  return rows.some((row) => row.mode === "apply" && row.enabled);
 }
 
 export function passwordPlaceholder(configured: boolean): string {
