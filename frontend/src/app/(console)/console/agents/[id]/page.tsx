@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { api, type ApiKeyView, type ServiceDetail, type PackageRec, type PodInfo } from "@/lib/api";
+import { normalizeRuntimeSkills, type RuntimeSkill } from "@/lib/agent-skills";
 import { useConsoleWs, useConsoleWsRole, useMe } from "@/lib/useMe";
 import { Badge, Btn, Card, CopyBtn, Note, PageHead, Tag } from "@/components/ui";
 import { buildAguiClientSnippet, buildAguiRunsEndpoint, isAguiProtocol, normalizeThreadProtocol, type ThreadProtocol } from "@/lib/thread-protocol";
@@ -132,7 +133,7 @@ export default function AgentDetailPage() {
         </>
       )}
       {tab === "threads" && <ThreadsTab shortName={detail.shortName || ""} uid={`u-${me?.user.id ?? 0}`} />}
-      {tab === "skills" && <SkillsTab detail={detail} shortName={detail.shortName || ""} />}
+      {tab === "skills" && <SkillsTab shortName={detail.shortName || ""} />}
       {tab === "versions" && <VersionsTab ws={ws} sid={sid} detail={detail} writable={writable} isPlatformAdmin={me?.user.role === "admin"} onReload={load} />}
       {tab === "credentials" && <CredentialsTab ws={ws} sid={sid} detail={detail} writable={writable} />}
       {tab === "memory" && <MemoryTab ws={ws} sid={sid} detail={detail} />}
@@ -296,9 +297,12 @@ function ThreadsTab({ shortName, uid }: { shortName: string; uid: string }) {
   );
 }
 
-function SkillsTab({ detail, shortName }: { detail: ServiceDetail; shortName: string }) {
+function SkillsTab({ shortName }: { shortName: string }) {
   const [l4, setL4] = useState<{ name: string; description?: string }[]>([]);
   const [l4Err, setL4Err] = useState("");
+  const [pkgSkills, setPkgSkills] = useState<RuntimeSkill[]>([]);
+  const [pkgLoading, setPkgLoading] = useState(true);
+  const [pkgErr, setPkgErr] = useState("");
   useEffect(() => {
     fetch(`/agent/${shortName}/skills/users`)
       .then(async (r) => {
@@ -310,9 +314,29 @@ function SkillsTab({ detail, shortName }: { detail: ServiceDetail; shortName: st
       .then((d) => setL4(d))
       .catch(() => setL4Err("用户技能加载失败（网络错误）"));
   }, [shortName]);
-  const pkgSkills = (() => {
-    try { return JSON.parse(detail.skillsJson || "[]"); } catch { return []; }
-  })();
+  useEffect(() => {
+    let cancelled = false;
+    setPkgLoading(true);
+    setPkgErr("");
+    setPkgSkills([]);
+    fetch(`/agent/${shortName}/skills`)
+      .then(async (r) => {
+        if (cancelled) return;
+        if (!r.ok) { setPkgErr(`运行时技能加载失败（HTTP ${r.status}）`); setPkgSkills([]); setPkgLoading(false); return; }
+        const d = await r.json();
+        if (cancelled) return;
+        setPkgSkills(normalizeRuntimeSkills(d));
+        setPkgErr("");
+        setPkgLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setPkgErr("运行时技能加载失败（网络错误）");
+        setPkgSkills([]);
+        setPkgLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [shortName]);
   const removeL4 = async (name: string) => {
     if (!confirm(`确认删除用户技能 ${name}？`)) return;
     await fetch(`/agent/${shortName}/skills/users/${encodeURIComponent(name)}`, { method: "DELETE" }).catch(() => {});
@@ -321,22 +345,24 @@ function SkillsTab({ detail, shortName }: { detail: ServiceDetail; shortName: st
   return (
     <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
       <Card title="包级技能（L2/L3 · 随包只读）">
-        {(pkgSkills.length ?? 0) === 0 ? <p className="text-sm text-gray-400">当前包未声明技能</p> : (
-          <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead><tr className="border-b text-left text-xs text-gray-500"><th className="p-2">技能</th><th className="p-2">来源</th><th className="p-2">状态</th></tr></thead>
-            <tbody>
-              {pkgSkills.map((s: any, i: number) => (
-                <tr key={i} className="border-b last:border-0">
-                  <td className="p-2 font-medium">{s.name}</td>
-                  <td className="p-2 font-mono text-xs text-gray-500">skills/{s.name}</td>
-                  <td className="p-2"><Badge status="running">启用</Badge></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
-        )}
+        <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead><tr className="border-b text-left text-xs text-gray-500"><th className="p-2">技能</th><th className="p-2">来源</th><th className="p-2">状态</th></tr></thead>
+          <tbody>
+            {pkgSkills.map((s, i) => (
+              <tr key={`${s.name}-${i}`} className="border-b last:border-0">
+                <td className="p-2 font-medium">{s.name}</td>
+                <td className="p-2 font-mono text-xs text-gray-500">{s.source}</td>
+                <td className="p-2">{s.enabled ? <Badge status="running">启用</Badge> : <Badge status="disabled">停用</Badge>}</td>
+              </tr>
+            ))}
+            {pkgErr ? <tr><td colSpan={3} className="p-4 text-xs text-red-600">{pkgErr}</td></tr>
+              : pkgLoading ? <tr><td colSpan={3} className="p-4 text-xs text-gray-400">加载中…</td></tr>
+              : pkgSkills.length === 0 && <tr><td colSpan={3} className="p-4 text-xs text-gray-400">当前无可用技能</td></tr>}
+          </tbody>
+        </table>
+        </div>
+        <div className="mt-2.5 text-xs text-gray-400">来源：运行时 GET /skills（/config/skills 目录实时扫描）；沙箱模式下于下次会话沙箱启动时生效</div>
       </Card>
       <Card title="用户级技能（L4 · 当前登录用户的技能集）">
         <div className="overflow-x-auto">
