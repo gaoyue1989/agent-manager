@@ -702,4 +702,24 @@ class RemoteConfirmBridgeTest {
         org.mockito.Mockito.verify(runtimeService, org.mockito.Mockito.timeout(3000).times(1))
             .invokeStream(anyString(), eq(SID), any());
     }
+
+    @Test
+    void aguiWakePersistsTerminalEventTypesRecognizedByTailer() {
+        when(sessionUserStore.findProtocolBySession(SID)).thenReturn(SessionUserStore.PROTOCOL_AGUI);
+        when(runtimeService.invokeStream(anyString(), anyString(), any()))
+            .thenReturn(Flux.just(Map.of("type", "token", "token", "hi"), Map.of("type", "done")));
+
+        bridge.wakeLead(SID, "task-agui-ok", "成功完成");
+
+        verify(eventStore, timeout(3000)).append(eq(SID), anyString(), eq("AGENT_END"), argThat(p -> p.contains("RUN_FINISHED")));
+        assertTrue(SessionEventTailer.isTerminalType("AGENT_END"));
+
+        when(runtimeService.invokeStream(anyString(), anyString(), any()))
+            .thenReturn(Flux.error(new RuntimeException("boom")));
+
+        bridge.wakeLead(SID, "task-agui-err", "失败");
+
+        verify(eventStore, timeout(3000)).append(eq(SID), anyString(), eq("error"), argThat(p -> p.contains("RUN_ERROR")));
+        assertTrue(SessionEventTailer.isTerminalType("error"));
+    }
 }

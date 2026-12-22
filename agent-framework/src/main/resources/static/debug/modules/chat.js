@@ -1273,7 +1273,6 @@ function syncOutputSchemaAvailability() {
       : 'Output Schema (JSON, 可选)';
   }
   if (isAgui) {
-    input.value = '';
     box.open = false;
   }
 }

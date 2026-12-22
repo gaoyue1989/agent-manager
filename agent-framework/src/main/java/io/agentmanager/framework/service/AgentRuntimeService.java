@@ -621,24 +621,26 @@ public class AgentRuntimeService {
         var resumeMsg = buildResumeMsg(confirmCtx, results);
 
         io.agentscope.core.message.Msg result = null;
+        com.fasterxml.jackson.databind.JsonNode schemaNode = null;
         if (confirmCtx.outputSchemaJson() != null && !confirmCtx.outputSchemaJson().isBlank()) {
             try {
-                var schemaNode = new com.fasterxml.jackson.databind.ObjectMapper()
+                schemaNode = new com.fasterxml.jackson.databind.ObjectMapper()
                     .readTree(confirmCtx.outputSchemaJson());
-                result = io.agentmanager.framework.controller.StructuredEventBridge
-                    .streamStructured(
-                        getAgent(fullThreadId), List.of(resumeMsg), schemaNode, ctx, resolveActiveModel(ctx))
-                    .filter(ev -> ev != null
-                        && ev.getType() == io.agentscope.core.agent.EventType.AGENT_RESULT
-                        && ev.getMessage() != null)
-                    .map(io.agentscope.core.agent.Event::getMessage)
-                    .last()
-                    .block();
             } catch (Exception e) {
                 log.warn("[resume-confirm] failed to parse persisted outputSchema for {}: {}",
                     fullThreadId, e.getMessage());
-                result = getAgent(fullThreadId).call(List.of(resumeMsg), ctx).block();
             }
+        }
+        if (schemaNode != null) {
+            result = io.agentmanager.framework.controller.StructuredEventBridge
+                .streamStructured(
+                    getAgent(fullThreadId), List.of(resumeMsg), schemaNode, ctx, resolveActiveModel(ctx))
+                .filter(ev -> ev != null
+                    && ev.getType() == io.agentscope.core.agent.EventType.AGENT_RESULT
+                    && ev.getMessage() != null)
+                .map(io.agentscope.core.agent.Event::getMessage)
+                .last()
+                .block();
         } else {
             result = getAgent(fullThreadId).call(List.of(resumeMsg), ctx).block();
         }
