@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # E2E：nacos-skill-sync（独立 Go 同步器，零第三方依赖）
-# 场景 S1–S19、S11b、S20–S29：
+# 既有场景 S1–S29、S11b
 #   S1  dry-run 只报告            S12 凭据只走 multipart body（首请求为 list）
 #   S2  apply 单服务              S13 下载返回 JSON(20004)
 #   S3  命中走快速路径（连跑两轮）  S14 页面配置覆盖 env
@@ -115,9 +115,10 @@ PY
 }
 control_reset() { curl -s -X POST "http://127.0.0.1:$CONTROL_PORT/__reset" >/dev/null; }
 control_preset() {
-  PRESET_EXPR="$1" CONTROL_BASE="http://127.0.0.1:$CONTROL_PORT" python3 - <<'PY' | curl -s -X POST "http://127.0.0.1:$CONTROL_PORT/__preset" -d @- >/dev/null
+  PRESET_EXPR="$1" CONTROL_BASE="http://127.0.0.1:$CONTROL_PORT" PROXY_BASE="http://127.0.0.1:$PROXY_PORT" python3 - <<'PY' | curl -s -X POST "http://127.0.0.1:$CONTROL_PORT/__preset" -d @- >/dev/null
 import json, os
 base = os.environ["CONTROL_BASE"]
+proxy_base = os.environ["PROXY_BASE"]
 
 def target(service="oaf-demo", storage="s3", enabled=True, baseUrl=None):
     return {
@@ -129,8 +130,19 @@ def target(service="oaf-demo", storage="s3", enabled=True, baseUrl=None):
         "syncEnabled": enabled,
     }
 
-def cursor(namespace="public", skill="alpha", target="oaf-demo", **kwargs):
+def source(id=1, baseUrl=None, namespace="public", username=None, password=None, proxyTimeout="30s"):
+    return {
+        "id": id,
+        "proxyBaseUrl": baseUrl or proxy_base,
+        "namespace": namespace,
+        "username": username or ("src-%d-user" % id),
+        "password": password or ("src-%d-pass" % id),
+        "proxyTimeout": proxyTimeout,
+    }
+
+def cursor(namespace="public", skill="alpha", target="oaf-demo", source=1, **kwargs):
     row = {
+        "source": source,
         "namespace": namespace,
         "skillName": skill,
         "target": target,
@@ -145,7 +157,7 @@ def cursor(namespace="public", skill="alpha", target="oaf-demo", **kwargs):
     row.update(kwargs)
     return row
 
-env = {"target": target, "cursor": cursor}
+env = {"target": target, "cursor": cursor, "source": source}
 print(json.dumps(eval(os.environ["PRESET_EXPR"], env)))
 PY
 }
