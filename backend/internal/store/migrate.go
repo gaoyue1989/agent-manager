@@ -214,6 +214,9 @@ func Backfill(db *gorm.DB, adminUser, adminPassword string) error {
 		if err := importLegacySkillSyncSource(tx); err != nil {
 			return err
 		}
+		if err := backfillSkillSyncSourceTargetServices(tx); err != nil {
+			return err
+		}
 		return nil
 	})
 }

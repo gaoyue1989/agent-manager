@@ -415,6 +415,60 @@ func TestControlRuntimeParsesSources(t *testing.T) {
 	}
 }
 
+func TestControlRuntimeParsesPerSourceTargets(t *testing.T) {
+	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeControlEnvelope(t, w, map[string]interface{}{
+			"schemaVersion": 4,
+			"generatedAt":   "2026-01-01T00:00:00Z",
+			"configVersion": 9,
+			"sources": []map[string]interface{}{
+				{
+					"id": 1, "proxyBaseUrl": "http://proxy-a.internal:18080", "namespace": "public",
+					"username": "reader-a", "password": "pw-a", "proxyTimeout": "30s",
+					"targets": []map[string]interface{}{
+						{"service": "oaf-a", "shortName": "a", "workspaceId": 1, "baseUrl": httpURL("oaf-a.test:8100"), "storageType": "s3", "syncEnabled": true},
+						{"service": "oaf-b", "shortName": "b", "workspaceId": 2, "baseUrl": httpURL("oaf-b.test:8100"), "storageType": "s3", "syncEnabled": true},
+					},
+				},
+				{
+					"id": 2, "proxyBaseUrl": "http://proxy-b.internal:18080", "namespace": "internal",
+					"username": "reader-b", "password": "pw-b", "proxyTimeout": "45s",
+				},
+			},
+			"config": map[string]interface{}{
+				"proxyBaseUrl": "http://proxy-a.internal:18080", "namespace": "public",
+				"username": "reader-a", "password": "pw-a", "proxyTimeout": "30s",
+			},
+			"targets": []map[string]interface{}{
+				{"service": "oaf-a", "shortName": "a", "workspaceId": 1, "baseUrl": httpURL("oaf-a.test:8100"), "storageType": "s3", "syncEnabled": true},
+				{"service": "oaf-b", "shortName": "b", "workspaceId": 2, "baseUrl": httpURL("oaf-b.test:8100"), "storageType": "s3", "syncEnabled": true},
+			},
+		})
+	})
+	response, err := client.Runtime(context.Background())
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	if response.SchemaVersion != 4 {
+		t.Fatalf("schemaVersion = %d, want 4", response.SchemaVersion)
+	}
+	if len(response.Sources) != 2 {
+		t.Fatalf("sources = %+v, want 2", response.Sources)
+	}
+	if len(response.Sources[0].Targets) != 2 || response.Sources[0].Targets[0].Service != "oaf-a" || response.Sources[0].Targets[1].Service != "oaf-b" {
+		t.Fatalf("source 1 targets = %+v, want oaf-a and oaf-b", response.Sources[0].Targets)
+	}
+	if !response.Sources[0].Targets[0].SyncEnabled || response.Sources[0].Targets[0].BaseURL == "" {
+		t.Fatalf("source 1 target = %+v, want the full target payload", response.Sources[0].Targets[0])
+	}
+	if response.Sources[1].Targets == nil || len(response.Sources[1].Targets) != 0 {
+		t.Fatalf("source 2 targets = %#v, want a non-nil empty slice", response.Sources[1].Targets)
+	}
+	if len(response.Targets) != 2 {
+		t.Fatalf("top-level targets = %+v, want the compatibility union", response.Targets)
+	}
+}
+
 func TestControlRuntimeSourcesAreNeverNil(t *testing.T) {
 	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		writeControlEnvelope(t, w, map[string]interface{}{

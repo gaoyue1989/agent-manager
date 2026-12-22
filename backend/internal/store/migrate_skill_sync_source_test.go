@@ -260,6 +260,9 @@ func TestImportLegacySkillSyncSourceCreatesFirstSource(t *testing.T) {
 		source.ProxyTimeout != "30s" {
 		t.Fatalf("source = %+v, want legacy config columns", source)
 	}
+	if source.TargetServices != `["oaf-demo"]` {
+		t.Fatalf("source target_services = %q, want [\"oaf-demo\"]", source.TargetServices)
+	}
 	if !source.CreatedAt.Equal(stamp) || !source.UpdatedAt.Equal(stamp) {
 		t.Fatalf("source timestamps = %s/%s, want %s", source.CreatedAt, source.UpdatedAt, stamp)
 	}
@@ -381,6 +384,9 @@ func TestBackfillImportsLegacySkillSyncSource(t *testing.T) {
 	if len(sources) != 1 || sources[0].ID != 1 || sources[0].Username != "reader-ro" {
 		t.Fatalf("sources = %+v, want backfilled id=1 source", sources)
 	}
+	if sources[0].TargetServices != "[]" {
+		t.Fatalf("source target_services = %q, want [] when legacy config has no targets", sources[0].TargetServices)
+	}
 	if err := Backfill(db, "", ""); err != nil {
 		t.Fatalf("second backfill: %v", err)
 	}
@@ -390,5 +396,162 @@ func TestBackfillImportsLegacySkillSyncSource(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("sources after second backfill = %d, want 1", count)
+	}
+}
+
+func insertRawSkillSyncSourceRow(t *testing.T, db *gorm.DB, id uint, sortOrder int, targetServices interface{}, updatedAt time.Time) {
+	t.Helper()
+	err := db.Exec("INSERT INTO nacos_skill_sync_source (id, sort_order, proxy_base_url, namespace, username, password_cipher, proxy_timeout, target_services, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		id, sortOrder, fmt.Sprintf("http://proxy-%d.internal:18080", id), fmt.Sprintf("ns-%d", id),
+		fmt.Sprintf("reader-%d", id), "cipher-value", "30s", targetServices, updatedAt, updatedAt).Error
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackfillSkillSyncSourceTargetServicesFromNullRows(t *testing.T) {
+	db := newSkillSyncMigrateDB(t)
+	stamp := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	parent := NacosSkillSyncConfig{ID: 1, ProxyBaseURL: "http://proxy.internal:18080", Namespace: "public", Username: "reader-ro", PasswordCipher: "cipher-value", ProxyTimeout: "30s", TargetServices: `["oaf-a","oaf-b"]`, Version: 5, UpdatedBy: "alice", UpdatedAt: stamp}
+	if err := db.Create(&parent).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertRawSkillSyncSourceRow(t, db, 10, 1, nil, stamp)
+	insertRawSkillSyncSourceRow(t, db, 20, 0, nil, stamp)
+	if err := backfillSkillSyncSourceTargetServices(db); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	rows := []NacosSkillSyncSource{}
+	if err := db.Order("sort_order asc, id asc").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("sources = %d, want 2", len(rows))
+	}
+	if rows[0].ID != 20 || rows[0].TargetServices != `["oaf-a","oaf-b"]` {
+		t.Fatalf("first source = %+v, want id 20 with parent targets", rows[0])
+	}
+	if rows[1].ID != 10 || rows[1].TargetServices != "[]" {
+		t.Fatalf("second source = %+v, want id 10 with []", rows[1])
+	}
+	for _, row := range rows {
+		if !row.UpdatedAt.Equal(stamp) {
+			t.Fatalf("source %d updated_at = %s, want %s untouched", row.ID, row.UpdatedAt, stamp)
+		}
+	}
+	var nullCount int64
+	if err := db.Model(&NacosSkillSyncSource{}).Where("target_services IS NULL").Count(&nullCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if nullCount != 0 {
+		t.Fatalf("NULL target_services rows = %d, want 0", nullCount)
+	}
+	if err := db.Model(&NacosSkillSyncSource{}).Where("id = ?", 10).
+		UpdateColumn("target_services", `["oaf-sentinel"]`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillSkillSyncSourceTargetServices(db); err != nil {
+		t.Fatalf("second backfill: %v", err)
+	}
+	after := []NacosSkillSyncSource{}
+	if err := db.Order("sort_order asc, id asc").Find(&after).Error; err != nil {
+		t.Fatal(err)
+	}
+	if after[0].ID != 20 || after[0].TargetServices != `["oaf-a","oaf-b"]` || after[1].ID != 10 || after[1].TargetServices != `["oaf-sentinel"]` {
+		t.Fatalf("second backfill wrote rows: %+v", after)
+	}
+	for _, row := range after {
+		if !row.UpdatedAt.Equal(stamp) {
+			t.Fatalf("second backfill updated source %d updated_at = %s, want %s", row.ID, row.UpdatedAt, stamp)
+		}
+	}
+}
+
+func TestBackfillSkillSyncSourceTargetServicesKeepsExplicitValues(t *testing.T) {
+	db := newSkillSyncMigrateDB(t)
+	stamp := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	parent := NacosSkillSyncConfig{ID: 1, ProxyBaseURL: "http://proxy.internal:18080", Namespace: "public", Username: "reader-ro", PasswordCipher: "cipher-value", ProxyTimeout: "30s", TargetServices: `["oaf-a"]`, Version: 5, UpdatedBy: "alice", UpdatedAt: stamp}
+	if err := db.Create(&parent).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertRawSkillSyncSourceRow(t, db, 1, 0, "[]", stamp)
+	insertRawSkillSyncSourceRow(t, db, 2, 1, "", stamp)
+	insertRawSkillSyncSourceRow(t, db, 3, 2, `["oaf-keep"]`, stamp)
+	if err := backfillSkillSyncSourceTargetServices(db); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	rows := []NacosSkillSyncSource{}
+	if err := db.Order("sort_order asc, id asc").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("sources = %d, want 3", len(rows))
+	}
+	if rows[0].TargetServices != "[]" || rows[1].TargetServices != "" || rows[2].TargetServices != `["oaf-keep"]` {
+		t.Fatalf("explicit target_services overwritten: %q/%q/%q", rows[0].TargetServices, rows[1].TargetServices, rows[2].TargetServices)
+	}
+	for _, row := range rows {
+		if !row.UpdatedAt.Equal(stamp) {
+			t.Fatalf("source %d updated_at = %s, want %s untouched", row.ID, row.UpdatedAt, stamp)
+		}
+	}
+	after := NacosSkillSyncConfig{}
+	if err := db.First(&after, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if after.TargetServices != `["oaf-a"]` || after.Version != 5 || after.UpdatedBy != "alice" || !after.UpdatedAt.Equal(stamp) {
+		t.Fatalf("parent row changed: %+v", after)
+	}
+}
+
+func TestBackfillSkillSyncSourceTargetServicesSkipsMissingSourceTable(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	if err := db.AutoMigrate(&NacosSkillSyncConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if db.Migrator().HasTable(&NacosSkillSyncSource{}) {
+		t.Fatal("fixture must not create nacos_skill_sync_source")
+	}
+	if err := backfillSkillSyncSourceTargetServices(db); err != nil {
+		t.Fatalf("backfill helper: %v", err)
+	}
+	if db.Migrator().HasTable(&NacosSkillSyncSource{}) {
+		t.Fatal("backfill helper must not create nacos_skill_sync_source")
+	}
+}
+
+func TestBackfillThroughBackfillFillsNullSourceTargetServices(t *testing.T) {
+	db := newSkillSyncMigrateDB(t)
+	stamp := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	parent := NacosSkillSyncConfig{ID: 1, ProxyBaseURL: "http://proxy.internal:18080", Namespace: "public", Username: "reader-ro", PasswordCipher: "cipher-value", ProxyTimeout: "30s", TargetServices: `["oaf-a","oaf-b"]`, Version: 5, UpdatedBy: "alice", UpdatedAt: stamp}
+	if err := db.Create(&parent).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertRawSkillSyncSourceRow(t, db, 1, 0, nil, stamp)
+	insertRawSkillSyncSourceRow(t, db, 2, 1, nil, stamp)
+	if err := Backfill(db, "", ""); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	rows := []NacosSkillSyncSource{}
+	if err := db.Order("sort_order asc, id asc").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("sources = %d, want 2", len(rows))
+	}
+	if rows[0].ID != 1 || rows[0].TargetServices != `["oaf-a","oaf-b"]` {
+		t.Fatalf("source[0] = %+v, want parent targets", rows[0])
+	}
+	if rows[1].ID != 2 || rows[1].TargetServices != "[]" {
+		t.Fatalf("source[1] = %+v, want []", rows[1])
+	}
+	if !rows[0].UpdatedAt.Equal(stamp) || !rows[1].UpdatedAt.Equal(stamp) {
+		t.Fatalf("source updated_at changed: %s/%s, want %s", rows[0].UpdatedAt, rows[1].UpdatedAt, stamp)
 	}
 }

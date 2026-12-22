@@ -13,11 +13,11 @@ export interface SyncSourceForm {
   password: string;
   passwordConfigured: boolean;
   proxyTimeout: string;
+  targetServices: string[];
 }
 
 export interface SyncConfigForm {
   sources: SyncSourceForm[];
-  targetServices: string[];
 }
 
 export interface SkillSyncSourceViewLike {
@@ -28,6 +28,7 @@ export interface SkillSyncSourceViewLike {
   passwordConfigured: boolean;
   proxyTimeout: string;
   sortOrder?: number;
+  targetServices?: string[];
 }
 
 export interface SyncConfigViewLike {
@@ -56,6 +57,7 @@ export interface SkillSyncSourcePayloadLike {
   username: string;
   password: string;
   proxyTimeout: string;
+  targetServices: string[];
 }
 
 export interface SkillSyncConfigPayloadLike {
@@ -156,6 +158,7 @@ export function blankSource(localKey?: string): SyncSourceForm {
     password: "",
     passwordConfigured: false,
     proxyTimeout: "",
+    targetServices: [],
   };
 }
 
@@ -172,6 +175,7 @@ export function isNewSource(source: SyncSourceForm): boolean {
 export function sourcesFromView(view: SyncConfigViewLike | null | undefined): SyncSourceForm[] {
   if (!view) return [blankSource()];
   const rows = view.sources ?? [];
+  const legacyTargets = dedupeTargets(view.targetServices ?? []);
   const mapped: SyncSourceForm[] = rows.map((src) => ({
     id: src.id,
     proxyBaseUrl: src.proxyBaseUrl ?? "",
@@ -180,8 +184,13 @@ export function sourcesFromView(view: SyncConfigViewLike | null | undefined): Sy
     password: "",
     passwordConfigured: !!src.passwordConfigured,
     proxyTimeout: src.proxyTimeout ?? "",
+    targetServices: dedupeTargets(src.targetServices ?? []),
   }));
-  if (mapped.length > 0) return mapped;
+  if (mapped.length > 0) {
+    const legacyBackend = rows.every((src) => src.targetServices === undefined);
+    if (legacyBackend && legacyTargets.length > 0) mapped[0].targetServices = legacyTargets;
+    return mapped;
+  }
 
   const legacyUrl = view.proxyBaseUrl ?? "";
   const legacyNamespace = view.namespace ?? "";
@@ -195,6 +204,7 @@ export function sourcesFromView(view: SyncConfigViewLike | null | undefined): Sy
       password: "",
       passwordConfigured: !!view.passwordConfigured,
       proxyTimeout: view.proxyTimeout ?? "",
+      targetServices: legacyTargets,
     },
   ];
 }
@@ -243,6 +253,42 @@ export function toggleTargetService(selected: string[], name: string): string[] 
   const current = dedupeTargets(selected);
   if (current.includes(trimmed)) return current.filter((item) => item !== trimmed);
   return [...current, trimmed];
+}
+
+export function targetOwnerSource(sources: SyncSourceForm[], serviceName: string, exceptIndex?: number): number {
+  const name = (serviceName ?? "").trim();
+  if (!name) return -1;
+  for (let index = 0; index < sources.length; index += 1) {
+    if (exceptIndex !== undefined && index === exceptIndex) continue;
+    if (dedupeTargets(sources[index].targetServices ?? []).includes(name)) return index;
+  }
+  return -1;
+}
+
+export function allSourceTargets(sources: SyncSourceForm[]): string[] {
+  const result: string[] = [];
+  (sources ?? []).forEach((source) => {
+    dedupeTargets(source.targetServices ?? []).forEach((name) => {
+      if (!result.includes(name)) result.push(name);
+    });
+  });
+  return result;
+}
+
+export function sourcesTargetsUniqueError(sources: SyncSourceForm[]): string | null {
+  const owners: { name: string; index: number }[] = [];
+  for (let index = 0; index < sources.length; index += 1) {
+    const targets = dedupeTargets(sources[index].targetServices ?? []);
+    for (let t = 0; t < targets.length; t += 1) {
+      const name = targets[t];
+      const hit = owners.filter((item) => item.name === name);
+      if (hit.length > 0) {
+        return `目标服务 "${name}" 只能绑定一个同步源，已在同步源 #${hit[0].index + 1} 与同步源 #${index + 1} 中选中`;
+      }
+      owners.push({ name, index });
+    }
+  }
+  return null;
 }
 
 export function targetListGrew(prev: string[], next: string[]): boolean {
@@ -327,11 +373,15 @@ export function validateSyncConfigForm(form: SyncConfigForm, configured = false)
   const duplicate = sourcesUniqueError(sources);
   if (duplicate) return duplicate;
 
-  const targets = dedupeTargets(form.targetServices ?? []);
-  if (targets.length === 0) return "至少选择一个目标服务";
-  if (targets.length > SKILL_SYNC_TARGET_SERVICE_LIMIT) {
-    return `最多选择 ${SKILL_SYNC_TARGET_SERVICE_LIMIT} 个目标服务`;
+  for (let index = 0; index < sources.length; index += 1) {
+    const targets = dedupeTargets(sources[index].targetServices ?? []);
+    if (targets.length === 0) return `同步源 #${index + 1}：至少选择一个目标服务`;
+    if (targets.length > SKILL_SYNC_TARGET_SERVICE_LIMIT) {
+      return `同步源 #${index + 1}：最多选择 ${SKILL_SYNC_TARGET_SERVICE_LIMIT} 个目标服务`;
+    }
   }
+  const duplicateTarget = sourcesTargetsUniqueError(sources);
+  if (duplicateTarget) return duplicateTarget;
   return null;
 }
 
@@ -343,13 +393,14 @@ export function buildConfigPayload(form: SyncConfigForm, view: SyncConfigViewLik
       username: source.username.trim(),
       password: source.password.trim() ? source.password : "",
       proxyTimeout: source.proxyTimeout.trim(),
+      targetServices: dedupeTargets(source.targetServices ?? []),
     };
     if (source.id && source.id > 0) item.id = source.id;
     return item;
   });
   return {
     version: view.version,
-    targetServices: dedupeTargets(form.targetServices ?? []),
+    targetServices: allSourceTargets(form.sources ?? []),
     sources,
   };
 }

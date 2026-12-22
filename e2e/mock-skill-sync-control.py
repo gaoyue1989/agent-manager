@@ -4,15 +4,15 @@
 模拟 platform-backend 的 /api/v1/admin/skill-sync/* 与目标服务的写入口，供本地 e2e 使用：
 
   GET    /api/v1/admin/skill-sync/targets    目标列表（信封 data.targets，schemaVersion 2，不含 skills）
-  GET    /api/v1/admin/skill-sync/runtime    运行时配置 + 目标（信封 data.sources/data.config/data.targets，schemaVersion 3；config 为 sources[0] 镜像）
-  GET    /api/v1/admin/skill-sync/config     同步源配置视图（脱敏，data.sources[] + 顶层镜像字段）
-  PUT    /api/v1/admin/skill-sync/config     同步源配置整表替换（数组顺序 = 优先级，缺失的源即删除）
+  GET    /api/v1/admin/skill-sync/runtime    运行时配置 + 目标（信封 data.sources/data.config/data.targets；schemaVersion 默认 3，可预设 4：>=4 时每源携带 targets——优先源预设 targets，其次按源 targetServices 名称从 STATE targets 按名序过滤，全部源均未声明时沿用顶层 targets；顶层 targets 在预设显式给 targets 时取 STATE targets，否则取各源 targets 首现去重并集；schemaVersion<=3 保持现状）
+  GET    /api/v1/admin/skill-sync/config     同步源配置视图（脱敏，data.sources[] 每项含 targetServices：取自源记录，缺失时单源回落 STATE 顶层 targetServices、多源为空列表；顶层镜像字段 + targetServices 并集）
+  PUT    /api/v1/admin/skill-sync/config     同步源配置整表替换（数组顺序 = 优先级，缺失的源即删除；每源 targetServices 落 STATE runtimeSources，全部源均未带时回落请求顶层 targetServices 给首源；顶层 targetServices 在存在 sources 时取各源首现并集，无 sources 时取请求顶层值；校验与后端同文案（空/超限/重复/跨源重复/并集为空返回 400 且不落盘））
   GET    /api/v1/admin/skill-sync/cursor     游标（信封 data.rows，支持 source/namespace/skill/state 过滤，schemaVersion 2，行含 source）
   PUT    /api/v1/admin/skill-sync/cursor     游标 upsert（全字段覆盖，按 (source,namespace,skillName,target) 归并，source 缺省兜底为第一源）
   POST   /skills/batch                       目标服务批量写入（multipart 字段 files）
   DELETE /skills/{name}                      目标服务删除（淘汰路径）
   GET    /__stats                            计数、请求明细与当前游标行
-  POST   /__preset                           设置 targets/runtime/sources/cursors 与故障队列
+  POST   /__preset                           设置 targets/runtime/sources（sources 可带 targetServices 名称列表或 targets 目标对象列表）/cursors/runtimeSchemaVersion（默认 3）与故障队列
   POST   /__reset                            清空全部状态
 
 用法：python3 mock-skill-sync-control.py [port]
@@ -42,6 +42,7 @@ LOCK = threading.Lock()
 def fresh_state():
     return {
         "targets": [],
+        "targetsExplicit": False,
         "runtimeConfig": None,
         "runtimeSources": [],
         "runtimeSchemaVersion": 3,
@@ -92,13 +93,92 @@ def cursor_key(row):
     return "%s|%s|%s|%s" % (row_source(row), row.get("namespace", ""), row.get("skillName", ""), row.get("target", ""))
 
 
+def source_declares_targets(row):
+    return row.get("targets") is not None or row.get("targetServices") is not None
+
+
+def resolve_source_targets(row, targets, declared):
+    if row.get("targets") is not None:
+        return [dict(item) for item in row.get("targets") or []]
+    if row.get("targetServices") is not None:
+        by_service = {}
+        for target in targets:
+            service = target.get("service")
+            if service not in by_service:
+                by_service[service] = target
+        out = []
+        for name in row.get("targetServices") or []:
+            target = by_service.get(name)
+            if target is not None:
+                out.append(dict(target))
+        return out
+    if not declared:
+        return [dict(item) for item in targets]
+    return []
+
+
+def union_services(sources):
+    names = []
+    for source in sources:
+        for name in source.get("targetServices") or []:
+            if name not in names:
+                names.append(name)
+        for target in source.get("targets") or []:
+            service = target.get("service")
+            if service and service not in names:
+                names.append(service)
+    return names
+
+
+def validate_target_services(sources):
+    owner = {}
+    for index, source in enumerate(sources):
+        names = source.get("targetServices") or []
+        if len(names) > 20:
+            return "invalid form: sources[%d]: targetServices must be at most 20 services" % index
+        seen = set()
+        for position, name in enumerate(names):
+            if not name:
+                return "invalid form: sources[%d]: targetServices[%d] must not be empty" % (index, position)
+            if len(name) > 63:
+                return "invalid form: sources[%d]: targetServices[%d] must be at most 63 chars" % (index, position)
+            if name in seen:
+                return 'invalid form: sources[%d]: targetServices[%d] "%s" is duplicated' % (index, position, name)
+            if name in owner:
+                return 'invalid form: sources[%d]: targetServices[%d] "%s" is already bound to sources[%d]' % (index, position, name, owner[name])
+            seen.add(name)
+            owner[name] = index
+    return None
+
+
 def runtime_payload():
     with LOCK:
         schema = STATE["runtimeSchemaVersion"]
         sources = [dict(item) for item in STATE["runtimeSources"]]
+        targets = [dict(item) for item in STATE["targets"]]
+        explicit = STATE["targetsExplicit"]
         config = STATE["runtimeConfig"]
         version = STATE["configVersion"]
     ordered = sorted(sources, key=lambda item: (item.get("sortOrder", 0), item.get("id", 0)))
+    payload_targets = [dict(item) for item in targets]
+    if schema >= 4:
+        declared = any(source_declares_targets(item) for item in ordered)
+        annotated = []
+        for item in ordered:
+            row = dict(item)
+            row["targets"] = resolve_source_targets(item, targets, declared)
+            annotated.append(row)
+        ordered = annotated
+        if not explicit:
+            payload_targets = []
+            seen = set()
+            for item in ordered:
+                for target in item["targets"]:
+                    service = target.get("service")
+                    if service in seen:
+                        continue
+                    seen.add(service)
+                    payload_targets.append(target)
     if ordered:
         first = ordered[0]
         config = {
@@ -116,10 +196,18 @@ def runtime_payload():
         "configVersion": version,
         "sources": ordered,
         "config": config,
+        "targets": payload_targets,
     }
 
 
-def source_view(row, index):
+def source_view(row, index, total):
+    services = row.get("targetServices")
+    if services is None:
+        if total == 1:
+            with LOCK:
+                services = list(STATE["targetServices"])
+        else:
+            services = []
     return {
         "id": row.get("id", index + 1),
         "proxyBaseUrl": row.get("proxyBaseUrl", ""),
@@ -128,12 +216,14 @@ def source_view(row, index):
         "passwordConfigured": bool(row.get("password")),
         "proxyTimeout": row.get("proxyTimeout", "30s"),
         "sortOrder": index,
+        "targetServices": list(services),
     }
 
 
 def config_payload():
     payload = runtime_payload()
-    sources = [source_view(row, index) for index, row in enumerate(payload["sources"])]
+    rows = payload["sources"]
+    sources = [source_view(row, index, len(rows)) for index, row in enumerate(rows)]
     view = {
         "configured": bool(sources),
         "sources": sources,
@@ -165,14 +255,25 @@ def apply_config(payload):
     with LOCK:
         current = {item.get("id"): item for item in STATE["runtimeSources"]}
         next_id = max([item.get("id", 0) for item in STATE["runtimeSources"]] or [0])
+        raws = list(payload.get("sources") or [])
+        explicit = [raw.get("targetServices") for raw in raws]
+        top_services = list(payload.get("targetServices") or [])
+        if raws and all(item is None for item in explicit) and top_services:
+            explicit[0] = top_services
         replaced = []
-        for index, raw in enumerate(payload.get("sources") or []):
+        for index, raw in enumerate(raws):
             source_id = raw.get("id") or 0
             stored = current.get(source_id) or {}
             if not source_id:
                 next_id += 1
                 source_id = next_id
             password = raw.get("password") or stored.get("password", "")
+            if explicit[index] is not None:
+                services = [str(item).strip() for item in explicit[index]]
+            elif stored.get("targetServices") is not None:
+                services = list(stored.get("targetServices") or [])
+            else:
+                services = []
             replaced.append({
                 "id": source_id,
                 "sortOrder": index,
@@ -181,12 +282,23 @@ def apply_config(payload):
                 "username": raw.get("username", ""),
                 "password": password,
                 "proxyTimeout": raw.get("proxyTimeout", "30s"),
+                "targetServices": services,
             })
+        conflict = validate_target_services(replaced)
+        if conflict:
+            return conflict
+        if replaced and not union_services(replaced):
+            return "invalid form: targetServices must contain at least 1 service"
         STATE["runtimeSources"] = replaced
-        if "targetServices" in payload:
-            STATE["targetServices"] = list(payload.get("targetServices") or [])
+        if replaced:
+            STATE["targetServices"] = union_services(replaced)
+        elif "targetServices" in payload:
+            STATE["targetServices"] = list(top_services)
+        else:
+            STATE["targetServices"] = []
         STATE["configVersion"] += 1
         STATE["configUpdatedBy"] = "mock"
+    return None
 
 
 def snapshot():
@@ -300,8 +412,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"code": status, "message": "injected"}, status=int(status))
                 return
             payload = runtime_payload()
-            with LOCK:
-                payload["targets"] = list(STATE["targets"])
             self._envelope(payload)
             return
         if parsed.path == CONFIG_PATH:
@@ -349,7 +459,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == CONFIG_PATH:
             self._record_auth()
-            apply_config(json.loads(body.decode("utf-8") or "{}"))
+            error_message = apply_config(json.loads(body.decode("utf-8") or "{}"))
+            if error_message:
+                self._json({"code": 400, "message": error_message}, status=400)
+                return
             self._envelope(config_payload())
             return
         self._json({"code": 404, "message": "no such control path"}, status=404)
@@ -393,6 +506,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _preset(self, payload):
         with LOCK:
+            STATE["targetsExplicit"] = "targets" in payload
             if "targets" in payload:
                 STATE["targets"] = payload["targets"]
             if "cursors" in payload:
@@ -405,11 +519,14 @@ class Handler(BaseHTTPRequestHandler):
             STATE["batchReadOnly"] = bool(payload.get("batchReadOnly", False))
             STATE["deleteReadOnly"] = bool(payload.get("deleteReadOnly", False))
             STATE["runtimeConfig"] = payload.get("runtime", None)
-            STATE["runtimeSources"] = list(payload.get("sources") or [])
+            STATE["runtimeSources"] = [dict(item) for item in (payload.get("sources") or [])]
             STATE["runtimeSchemaVersion"] = int(payload.get("runtimeSchemaVersion", 3))
             STATE["runtimeStatus"] = int(payload.get("runtimeStatus", 0))
             STATE["configVersion"] = int(payload.get("configVersion", 1))
-            STATE["targetServices"] = list(payload.get("targetServices") or [])
+            if "targetServices" in payload:
+                STATE["targetServices"] = list(payload.get("targetServices") or [])
+            else:
+                STATE["targetServices"] = union_services(STATE["runtimeSources"])
 
     def _handle_batch(self, body):
         content_type = self.headers.get("Content-Type", "")

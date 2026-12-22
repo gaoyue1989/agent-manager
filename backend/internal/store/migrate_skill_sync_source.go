@@ -1,7 +1,10 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
+	"log"
+	"strings"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -84,6 +87,10 @@ func importLegacySkillSyncSource(tx *gorm.DB) error {
 	if cfg.ProxyBaseURL == "" || cfg.Username == "" || cfg.PasswordCipher == "" {
 		return nil
 	}
+	targetServices := strings.TrimSpace(cfg.TargetServices)
+	if targetServices == "" {
+		targetServices = "[]"
+	}
 	source := NacosSkillSyncSource{
 		ID:             legacySkillSyncSourceID,
 		SortOrder:      0,
@@ -92,8 +99,84 @@ func importLegacySkillSyncSource(tx *gorm.DB) error {
 		Username:       cfg.Username,
 		PasswordCipher: cfg.PasswordCipher,
 		ProxyTimeout:   cfg.ProxyTimeout,
+		TargetServices: targetServices,
 		CreatedAt:      cfg.UpdatedAt,
 		UpdatedAt:      cfg.UpdatedAt,
 	}
 	return tx.Create(&source).Error
+}
+
+func parseSkillSyncTargetServicesJSON(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return []string{}
+	}
+	parsed := []string{}
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return []string{}
+	}
+	if parsed == nil {
+		return []string{}
+	}
+	return parsed
+}
+
+func encodeSkillSyncTargetServices(names []string) string {
+	if names == nil {
+		names = []string{}
+	}
+	encoded, err := json.Marshal(names)
+	if err != nil {
+		return "[]"
+	}
+	return string(encoded)
+}
+
+func backfillSkillSyncSourceTargetServices(tx *gorm.DB) error {
+	if !tx.Migrator().HasTable(&NacosSkillSyncSource{}) {
+		return nil
+	}
+	if !tx.Migrator().HasColumn(&NacosSkillSyncSource{}, "target_services") {
+		return nil
+	}
+	var nullCount int64
+	if err := tx.Model(&NacosSkillSyncSource{}).
+		Where("target_services IS NULL").
+		Count(&nullCount).Error; err != nil {
+		return err
+	}
+	if nullCount == 0 {
+		return nil
+	}
+	parentTargets := []string{}
+	var cfg NacosSkillSyncConfig
+	err := tx.Select("id, target_services").Where("id = ?", legacySkillSyncSourceID).Take(&cfg).Error
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	} else {
+		parentTargets = parseSkillSyncTargetServicesJSON(cfg.TargetServices)
+	}
+	rows := []NacosSkillSyncSource{}
+	if err := tx.Order("sort_order asc, id asc").Find(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	firstJSON := encodeSkillSyncTargetServices(parentTargets)
+	for index, row := range rows {
+		value := "[]"
+		if index == 0 {
+			value = firstJSON
+		}
+		if err := tx.Model(&NacosSkillSyncSource{}).Where("id = ?", row.ID).
+			UpdateColumn("target_services", value).Error; err != nil {
+			return err
+		}
+	}
+	log.Printf("[migrate] skill-sync source target_services backfilled: first source id=%d targets=%v other sources=%d",
+		rows[0].ID, parentTargets, len(rows)-1)
+	return nil
 }

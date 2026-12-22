@@ -539,6 +539,7 @@ type NacosSkillSyncSource struct {
 	Username       string    `gorm:"size:128" json:"username"`
 	PasswordCipher string    `gorm:"size:512" json:"-"`
 	ProxyTimeout   string    `gorm:"size:16" json:"proxyTimeout"`
+	TargetServices string    `gorm:"size:4096"`
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
 }

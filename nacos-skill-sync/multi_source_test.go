@@ -35,6 +35,17 @@ func multiSourceRuntime(version int64, targets []Target, sources ...RuntimeSourc
 	}
 }
 
+func multiSourceRuntimeV4(version int64, targets []Target, sources ...RuntimeSource) *RuntimeResponse {
+	runtime := multiSourceRuntime(version, targets, sources...)
+	runtime.SchemaVersion = 4
+	return runtime
+}
+
+func runtimeSourceWithTargets(source RuntimeSource, targets ...Target) RuntimeSource {
+	source.Targets = targets
+	return source
+}
+
 func multiSourceConfig() Config {
 	cfg := testConfig()
 	cfg.Apply = true
@@ -759,21 +770,29 @@ func TestMultiSourceSourceAbortKeepsOtherSourceProgress(t *testing.T) {
 	}
 }
 
-func TestClaimTableFirstSourceWins(t *testing.T) {
+func TestClaimTableFirstSourceWinsPerTarget(t *testing.T) {
+	targetA := testTarget("oaf-a")
+	targetB := testTarget("oaf-b")
 	claims := newClaimTable()
-	claims.claim(1, []SkillDetail{listItem("alpha", "1.0.0"), {Name: "beta", Enable: false}})
-	claims.claim(2, []SkillDetail{listItem("alpha", "1.0.0"), listItem("gamma", "1.0.0")})
-	if got := claims.owner("alpha"); got != 1 {
-		t.Fatalf("alpha owner = %d, want the first claiming source", got)
+	claims.claim(1, []SkillDetail{listItem("alpha", "1.0.0"), {Name: "beta", Enable: false}}, []Target{targetA})
+	claims.claim(2, []SkillDetail{listItem("alpha", "1.0.0"), listItem("gamma", "1.0.0")}, []Target{targetA, targetB})
+	if got := claims.owner("alpha", targetA.Service); got != 1 {
+		t.Fatalf("alpha owner on target A = %d, want the first claiming source", got)
 	}
-	if got := claims.owner("beta"); got != 1 {
+	if got := claims.owner("alpha", targetB.Service); got != 2 {
+		t.Fatalf("alpha owner on target B = %d, want the only source covering target B", got)
+	}
+	if got := claims.owner("beta", targetA.Service); got != 1 {
 		t.Fatalf("beta owner = %d, want the claim recorded regardless of the gate", got)
 	}
-	if got := claims.owner("gamma"); got != 2 {
+	if got := claims.owner("gamma", targetA.Service); got != 2 {
 		t.Fatalf("gamma owner = %d, want the only claiming source", got)
 	}
-	if got := claims.owner("delta"); got != 0 {
+	if got := claims.owner("delta", targetA.Service); got != 0 {
 		t.Fatalf("unclaimed skill owner = %d, want 0", got)
+	}
+	if got := claims.owner("alpha", "oaf-c"); got != 0 {
+		t.Fatalf("owner on an uncovered target = %d, want 0", got)
 	}
 }
 
@@ -865,5 +884,429 @@ func TestMultiSourceCursorUpsertFailureIsolatesSource(t *testing.T) {
 	}
 	if !strings.Contains(buffer.String(), "action=cursor_upsert") {
 		t.Fatalf("logs missing cursor_upsert: %s", buffer.String())
+	}
+}
+
+func rowTargetSet(rows []Cursor) map[string]string {
+	out := map[string]string{}
+	for _, row := range rows {
+		out[row.Target] = row.State
+	}
+	return out
+}
+
+func TestResolveSourcesV4TargetsArePerSourceAndSorted(t *testing.T) {
+	syncer := sourcesSyncer(testConfig())
+	targetA := testTarget("oaf-a")
+	targetB := testTarget("oaf-b")
+	runtime := RuntimeResponse{
+		SchemaVersion: 4,
+		Sources: []RuntimeSource{
+			runtimeSourceWithTargets(runtimeSourceFixture(1, testSourceOneURL, "public"), targetB, targetA),
+			runtimeSourceFixture(2, testSourceTwoURL, "internal"),
+		},
+		Targets: []Target{targetA, targetB},
+	}
+	sources, problems := syncer.resolveSources(runtime)
+	if len(problems) != 0 || len(sources) != 2 {
+		t.Fatalf("sources = %+v problems = %+v, want two valid sources", sources, problems)
+	}
+	if len(sources[0].Targets) != 2 || sources[0].Targets[0].Service != "oaf-a" || sources[0].Targets[1].Service != "oaf-b" {
+		t.Fatalf("source 1 targets = %+v, want oaf-a then oaf-b", sources[0].Targets)
+	}
+	if sources[1].Targets == nil || len(sources[1].Targets) != 0 {
+		t.Fatalf("source 2 targets = %#v, want a non-nil empty slice", sources[1].Targets)
+	}
+	runtime.SchemaVersion = 3
+	sources, problems = syncer.resolveSources(runtime)
+	if len(problems) != 0 || len(sources) != 2 {
+		t.Fatalf("sources = %+v problems = %+v, want two valid legacy sources", sources, problems)
+	}
+	for _, source := range sources {
+		if len(source.Targets) != 2 || source.Targets[0].Service != "oaf-a" || source.Targets[1].Service != "oaf-b" {
+			t.Fatalf("source %d targets = %+v, want the shared top-level targets on schemaVersion 3", source.ID, source.Targets)
+		}
+	}
+}
+
+func TestResolveSourcesSingleSourceCarriesTopLevelTargets(t *testing.T) {
+	syncer := sourcesSyncer(testConfig())
+	runtime := RuntimeResponse{
+		SchemaVersion: 2,
+		Config: &RuntimeConfig{
+			ProxyBaseURL: testSourceOneURL, Namespace: "team-b", Username: "reader-ro",
+			Password: testProxySecret, ProxyTimeout: "45s",
+		},
+		Targets: []Target{testTarget("oaf-b"), testTarget("oaf-a")},
+	}
+	sources, problems := syncer.resolveSources(runtime)
+	if len(problems) != 0 || len(sources) != 1 {
+		t.Fatalf("sources = %+v problems = %+v, want one legacy source", sources, problems)
+	}
+	if len(sources[0].Targets) != 2 || sources[0].Targets[0].Service != "oaf-a" || sources[0].Targets[1].Service != "oaf-b" {
+		t.Fatalf("targets = %+v, want the sorted top-level targets", sources[0].Targets)
+	}
+}
+
+func TestMultiSourceV4SyncsPerSourceTargets(t *testing.T) {
+	proxy := &fakeProxyClient{
+		lists: map[string][]SkillDetail{
+			"public":   {listItem("alpha", "1.0.0")},
+			"internal": {listItem("gamma", "1.0.0")},
+		},
+		details: map[string]SkillDetail{
+			"public|alpha":   onlineDetail("1.0.0"),
+			"internal|gamma": namedDetail("gamma", "1.0.0"),
+		},
+		downloads: map[string]ZipResult{
+			"public|alpha":   zipResultFor(t, "1.0.0"),
+			"internal|gamma": zipResultFor(t, "1.0.0"),
+		},
+	}
+	targetA := testTarget("oaf-a")
+	targetB := testTarget("oaf-b")
+	control := &fakeControlClient{runtime: multiSourceRuntimeV4(4,
+		[]Target{targetA, targetB},
+		runtimeSourceWithTargets(runtimeSourceFixture(1, testSourceOneURL, "public"), targetA),
+		runtimeSourceWithTargets(runtimeSourceFixture(2, testSourceTwoURL, "internal"), targetB),
+	)}
+	writer := &fakeBatchWriter{}
+	syncer, _ := newRoundSyncer(multiSourceConfig(), proxy, control, writer)
+	report, err := syncer.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if report.Pushed != 2 || report.Batches != 2 || report.Targets != 2 || report.BlockedConflict != 0 {
+		t.Fatalf("report = %+v, want one push per source on its own target", report)
+	}
+	if len(control.upsertCalls) != 2 {
+		t.Fatalf("upsert calls = %d, want one batch per source", len(control.upsertCalls))
+	}
+	rows := rowsBySource(control)
+	if len(rows[1]) != 1 || rows[1][0].Target != "oaf-a" || rows[1][0].SkillName != "alpha" || rows[1][0].State != stateApplied {
+		t.Fatalf("source 1 rows = %+v, want alpha applied on oaf-a only", rows[1])
+	}
+	if len(rows[2]) != 1 || rows[2][0].Target != "oaf-b" || rows[2][0].SkillName != "gamma" || rows[2][0].State != stateApplied {
+		t.Fatalf("source 2 rows = %+v, want gamma applied on oaf-b only", rows[2])
+	}
+	text := syncer.metrics.Render()
+	expected := []string{
+		"nacos_skill_sync_targets 2",
+		`nacos_skill_sync_source_rounds_total{result="ok"} 2`,
+		`nacos_skill_sync_cycle_total{result="ok"} 1`,
+	}
+	for _, sample := range expected {
+		if !strings.Contains(text, sample) {
+			t.Fatalf("metrics missing %q:\n%s", sample, text)
+		}
+	}
+}
+
+func TestMultiSourceV4SameSkillOnDisjointTargetsIsNotConflict(t *testing.T) {
+	proxy := &fakeProxyClient{
+		lists: map[string][]SkillDetail{
+			"public":   {listItem("shared", "1.0.0")},
+			"internal": {listItem("shared", "1.0.0")},
+		},
+		details: map[string]SkillDetail{
+			"public|shared":   namedDetail("shared", "1.0.0"),
+			"internal|shared": namedDetail("shared", "1.0.0"),
+		},
+		downloads: map[string]ZipResult{
+			"public|shared":   zipResultFor(t, "1.0.0"),
+			"internal|shared": zipResultFor(t, "1.0.0"),
+		},
+	}
+	targetA := testTarget("oaf-a")
+	targetB := testTarget("oaf-b")
+	control := &fakeControlClient{runtime: multiSourceRuntimeV4(4,
+		[]Target{targetA, targetB},
+		runtimeSourceWithTargets(runtimeSourceFixture(1, testSourceOneURL, "public"), targetA),
+		runtimeSourceWithTargets(runtimeSourceFixture(2, testSourceTwoURL, "internal"), targetB),
+	)}
+	writer := &fakeBatchWriter{}
+	syncer, _ := newRoundSyncer(multiSourceConfig(), proxy, control, writer)
+	report, err := syncer.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if report.Pushed != 2 || report.Batches != 2 || report.BlockedConflict != 0 || report.Blocked != 0 {
+		t.Fatalf("report = %+v, want both sources pushing the same skill name", report)
+	}
+	if proxy.downloadCalls != 2 {
+		t.Fatalf("download calls = %d, want both sources to download", proxy.downloadCalls)
+	}
+	rows := rowsBySource(control)
+	if len(rows[1]) != 1 || rows[1][0].Target != "oaf-a" || rows[1][0].State != stateApplied {
+		t.Fatalf("source 1 rows = %+v, want applied shared on oaf-a", rows[1])
+	}
+	if len(rows[2]) != 1 || rows[2][0].Target != "oaf-b" || rows[2][0].State != stateApplied {
+		t.Fatalf("source 2 rows = %+v, want applied shared on oaf-b", rows[2])
+	}
+	text := syncer.metrics.Render()
+	if hasMetricSample(text, "nacos_skill_sync_conflict_total") {
+		t.Fatalf("disjoint targets must not report conflicts:\n%s", text)
+	}
+	if strings.Contains(text, `nacos_skill_sync_upstream_total{result="name_conflict"}`) {
+		t.Fatalf("disjoint targets must not report name_conflict:\n%s", text)
+	}
+}
+
+func TestMultiSourceV4SharedTargetConflictFirstWins(t *testing.T) {
+	proxy := &fakeProxyClient{
+		lists: map[string][]SkillDetail{
+			"public":   {listItem("shared", "1.0.0")},
+			"internal": {listItem("shared", "1.0.0")},
+		},
+		details: map[string]SkillDetail{
+			"public|shared":   namedDetail("shared", "1.0.0"),
+			"internal|shared": namedDetail("shared", "1.0.0"),
+		},
+		downloads: map[string]ZipResult{
+			"public|shared":   zipResultFor(t, "1.0.0"),
+			"internal|shared": zipResultFor(t, "1.0.0"),
+		},
+	}
+	targetA := testTarget("oaf-a")
+	control := &fakeControlClient{runtime: multiSourceRuntimeV4(4,
+		[]Target{targetA},
+		runtimeSourceWithTargets(runtimeSourceFixture(1, testSourceOneURL, "public"), targetA),
+		runtimeSourceWithTargets(runtimeSourceFixture(2, testSourceTwoURL, "internal"), targetA),
+	)}
+	writer := &fakeBatchWriter{}
+	syncer, buffer := newRoundSyncer(multiSourceConfig(), proxy, control, writer)
+	report, err := syncer.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if report.Pushed != 1 || report.BlockedConflict != 1 || report.Blocked != 1 {
+		t.Fatalf("report = %+v, want one pushed and one blocked conflict on the shared target", report)
+	}
+	rows := rowsBySource(control)
+	if len(rows[1]) != 1 || rows[1][0].State != stateApplied || rows[1][0].Target != "oaf-a" {
+		t.Fatalf("source 1 rows = %+v, want applied shared on oaf-a", rows[1])
+	}
+	if len(rows[2]) != 1 || rows[2][0].State != stateBlockedConflict || rows[2][0].Target != "oaf-a" || rows[2][0].SkillName != "shared" {
+		t.Fatalf("source 2 rows = %+v, want blocked_conflict on oaf-a", rows[2])
+	}
+	if !strings.Contains(rows[2][0].LastError, "name_conflict: owned by source 1") {
+		t.Fatalf("conflict lastError = %q, want the owner reference", rows[2][0].LastError)
+	}
+	text := syncer.metrics.Render()
+	if !strings.Contains(text, "nacos_skill_sync_conflict_total 1") {
+		t.Fatalf("metrics missing conflict_total:\n%s", text)
+	}
+	if !strings.Contains(buffer.String(), "gateReason=name_conflict") {
+		t.Fatalf("logs missing conflict gate reason: %s", buffer.String())
+	}
+}
+
+func TestMultiSourceV4SourceWithoutTargetsIsSkipped(t *testing.T) {
+	proxy := &fakeProxyClient{
+		lists: map[string][]SkillDetail{
+			"public":   {listItem("alpha", "1.0.0")},
+			"internal": {listItem("beta", "1.0.0")},
+		},
+		details: map[string]SkillDetail{
+			"public|alpha":  onlineDetail("1.0.0"),
+			"internal|beta": namedDetail("beta", "1.0.0"),
+		},
+		downloads: map[string]ZipResult{
+			"public|alpha":  zipResultFor(t, "1.0.0"),
+			"internal|beta": zipResultFor(t, "1.0.0"),
+		},
+	}
+	targetA := testTarget("oaf-a")
+	control := &fakeControlClient{runtime: multiSourceRuntimeV4(4,
+		[]Target{targetA},
+		runtimeSourceWithTargets(runtimeSourceFixture(1, testSourceOneURL, "public"), targetA),
+		runtimeSourceFixture(2, testSourceTwoURL, "internal"),
+	)}
+	writer := &fakeBatchWriter{}
+	syncer, buffer := newRoundSyncer(multiSourceConfig(), proxy, control, writer)
+	report, err := syncer.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("skipping a targetless source must not fail the cycle: %v", err)
+	}
+	if report.Sources != 2 || report.Pushed != 1 || report.Targets != 1 || report.SourcesInvalid != 0 {
+		t.Fatalf("report = %+v, want the bound source to finish and the targetless source skipped", report)
+	}
+	if proxy.listCalls != 1 || proxy.detailCalls != 1 || proxy.downloadCalls != 1 {
+		t.Fatalf("proxy calls list=%d detail=%d download=%d, want only the bound source", proxy.listCalls, proxy.detailCalls, proxy.downloadCalls)
+	}
+	if len(control.upsertCalls) != 1 {
+		t.Fatalf("upsert calls = %d, want only the bound source flushed", len(control.upsertCalls))
+	}
+	rows := rowsBySource(control)
+	if len(rows[1]) != 1 || rows[1][0].Target != "oaf-a" {
+		t.Fatalf("source 1 rows = %+v, want alpha applied on oaf-a", rows[1])
+	}
+	if len(rows[2]) != 0 {
+		t.Fatalf("source 2 rows = %+v, targetless source must not write cursors", rows[2])
+	}
+	text := syncer.metrics.Render()
+	expected := []string{
+		`nacos_skill_sync_source_rounds_total{result="no_targets"} 1`,
+		`nacos_skill_sync_source_rounds_total{result="ok"} 1`,
+		`nacos_skill_sync_cycle_total{result="ok"} 1`,
+		"nacos_skill_sync_targets 1",
+	}
+	for _, sample := range expected {
+		if !strings.Contains(text, sample) {
+			t.Fatalf("metrics missing %q:\n%s", sample, text)
+		}
+	}
+	if strings.Contains(text, `nacos_skill_sync_cycle_total{result="partial"}`) || strings.Contains(text, `nacos_skill_sync_cycle_total{result="error"}`) {
+		t.Fatalf("targetless skip must keep the cycle ok:\n%s", text)
+	}
+	logText := buffer.String()
+	for _, want := range []string{"action=source_skipped", "source=2", "gateReason=no_targets", "no target services bound to source"} {
+		if !strings.Contains(logText, want) {
+			t.Fatalf("logs missing %q: %s", want, logText)
+		}
+	}
+}
+
+func TestMultiSourceV4AllSourcesWithoutTargetsGoesTargetsEmpty(t *testing.T) {
+	proxy := &fakeProxyClient{}
+	control := &fakeControlClient{runtime: multiSourceRuntimeV4(4,
+		[]Target{testTarget("oaf-a")},
+		runtimeSourceFixture(1, testSourceOneURL, "public"),
+		runtimeSourceFixture(2, testSourceTwoURL, "internal"),
+	)}
+	writer := &fakeBatchWriter{}
+	syncer, buffer := newRoundSyncer(multiSourceConfig(), proxy, control, writer)
+	report, err := syncer.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if report.Targets != 0 || report.Sources != 2 {
+		t.Fatalf("report = %+v, want two sources and zero effective targets", report)
+	}
+	if proxy.listCalls != 0 || proxy.detailCalls != 0 || proxy.downloadCalls != 0 {
+		t.Fatalf("proxy must not be called: list=%d detail=%d download=%d", proxy.listCalls, proxy.detailCalls, proxy.downloadCalls)
+	}
+	if len(control.upsertCalls) != 0 {
+		t.Fatalf("cursor upsert must be skipped: %+v", control.upsertCalls)
+	}
+	if len(writer.batches) != 0 || len(writer.deletes) != 0 {
+		t.Fatalf("writer must not be called: %+v %+v", writer.batches, writer.deletes)
+	}
+	text := syncer.metrics.Render()
+	if !strings.Contains(text, `nacos_skill_sync_cycle_total{result="ok"} 1`) {
+		t.Fatalf("metrics missing ok cycle:\n%s", text)
+	}
+	if !strings.Contains(text, "nacos_skill_sync_targets 0") {
+		t.Fatalf("metrics missing zero targets gauge:\n%s", text)
+	}
+	if hasMetricSample(text, "nacos_skill_sync_source_rounds_total") {
+		t.Fatalf("targets_empty must not run source rounds:\n%s", text)
+	}
+	if !strings.Contains(buffer.String(), "action=targets_empty") {
+		t.Fatalf("logs missing targets_empty: %s", buffer.String())
+	}
+}
+
+func TestMultiSourceV4TargetsGaugeCountsUniqueServices(t *testing.T) {
+	targetA := testTarget("oaf-a")
+	targetB := testTarget("oaf-b")
+	cases := []struct {
+		name        string
+		sourceOne   []Target
+		sourceTwo   []Target
+		wantGauge   string
+		wantTargets int
+	}{
+		{name: "shared service", sourceOne: []Target{targetA}, sourceTwo: []Target{targetA}, wantGauge: "nacos_skill_sync_targets 1", wantTargets: 1},
+		{name: "disjoint services", sourceOne: []Target{targetA}, sourceTwo: []Target{targetB}, wantGauge: "nacos_skill_sync_targets 2", wantTargets: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy := &fakeProxyClient{
+				lists: map[string][]SkillDetail{
+					"public":   {listItem("alpha", "1.0.0")},
+					"internal": {listItem("beta", "1.0.0")},
+				},
+				details: map[string]SkillDetail{
+					"public|alpha":  onlineDetail("1.0.0"),
+					"internal|beta": namedDetail("beta", "1.0.0"),
+				},
+				downloads: map[string]ZipResult{
+					"public|alpha":  zipResultFor(t, "1.0.0"),
+					"internal|beta": zipResultFor(t, "1.0.0"),
+				},
+			}
+			control := &fakeControlClient{runtime: multiSourceRuntimeV4(4,
+				[]Target{targetA, targetB},
+				runtimeSourceWithTargets(runtimeSourceFixture(1, testSourceOneURL, "public"), tc.sourceOne...),
+				runtimeSourceWithTargets(runtimeSourceFixture(2, testSourceTwoURL, "internal"), tc.sourceTwo...),
+			)}
+			writer := &fakeBatchWriter{}
+			syncer, _ := newRoundSyncer(multiSourceConfig(), proxy, control, writer)
+			report, err := syncer.RunOnce(context.Background())
+			if err != nil {
+				t.Fatalf("run once: %v", err)
+			}
+			if report.Pushed != 2 || report.Targets != tc.wantTargets {
+				t.Fatalf("report = %+v, want two pushes across %d unique targets", report, tc.wantTargets)
+			}
+			text := syncer.metrics.Render()
+			if !strings.Contains(text, tc.wantGauge) {
+				t.Fatalf("metrics missing %q:\n%s", tc.wantGauge, text)
+			}
+		})
+	}
+}
+
+func TestMultiSourceV3FallbackSharesTopLevelTargets(t *testing.T) {
+	proxy := &fakeProxyClient{
+		lists: map[string][]SkillDetail{
+			"public":   {listItem("alpha", "1.0.0")},
+			"internal": {listItem("beta", "1.0.0")},
+		},
+		details: map[string]SkillDetail{
+			"public|alpha":  onlineDetail("1.0.0"),
+			"internal|beta": namedDetail("beta", "1.0.0"),
+		},
+		downloads: map[string]ZipResult{
+			"public|alpha":  zipResultFor(t, "1.0.0"),
+			"internal|beta": zipResultFor(t, "1.0.0"),
+		},
+	}
+	targetA := testTarget("oaf-a")
+	targetB := testTarget("oaf-b")
+	runtime := multiSourceRuntime(4,
+		[]Target{targetA, targetB},
+		runtimeSourceWithTargets(runtimeSourceFixture(1, testSourceOneURL, "public"), targetA),
+		runtimeSourceWithTargets(runtimeSourceFixture(2, testSourceTwoURL, "internal"), targetB),
+	)
+	if runtime.SchemaVersion != 3 {
+		t.Fatalf("schemaVersion = %d, want the legacy schemaVersion 3 fixture", runtime.SchemaVersion)
+	}
+	control := &fakeControlClient{runtime: runtime}
+	writer := &fakeBatchWriter{}
+	syncer, _ := newRoundSyncer(multiSourceConfig(), proxy, control, writer)
+	report, err := syncer.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if report.Pushed != 4 || report.Batches != 4 || report.Targets != 2 {
+		t.Fatalf("report = %+v, want two sources times two shared top-level targets", report)
+	}
+	if proxy.listCalls != 2 || proxy.downloadCalls != 4 {
+		t.Fatalf("proxy calls list=%d download=%d, want both sources on both targets", proxy.listCalls, proxy.downloadCalls)
+	}
+	rows := rowsBySource(control)
+	first := rowTargetSet(rows[1])
+	if len(rows[1]) != 2 || first["oaf-a"] != stateApplied || first["oaf-b"] != stateApplied {
+		t.Fatalf("source 1 rows = %+v, want alpha applied on both top-level targets", rows[1])
+	}
+	second := rowTargetSet(rows[2])
+	if len(rows[2]) != 2 || second["oaf-a"] != stateApplied || second["oaf-b"] != stateApplied {
+		t.Fatalf("source 2 rows = %+v, want beta applied on both top-level targets", rows[2])
+	}
+	text := syncer.metrics.Render()
+	if !strings.Contains(text, "nacos_skill_sync_targets 2") {
+		t.Fatalf("metrics missing unique targets gauge:\n%s", text)
 	}
 }

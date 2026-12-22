@@ -19,7 +19,7 @@ import (
 
 const (
 	skillSyncTargetsSchemaVersion = 2
-	skillSyncRuntimeSchemaVersion = 3
+	skillSyncRuntimeSchemaVersion = 4
 	skillSyncCursorSchemaVersion  = 2
 	skillSyncCursorRowLimit       = 500
 	skillSyncLastErrorLimit       = 512
@@ -106,6 +106,13 @@ func emptySkillSyncTargets() SkillSyncTargets {
 }
 
 func (c *Core) skillSyncSelectedTargetServices() ([]string, error) {
+	sources, err := c.skillSyncSourceRows(c.DB)
+	if err != nil {
+		return nil, err
+	}
+	if len(sources) > 0 {
+		return mergeSkillSyncTargetServices(sources), nil
+	}
 	row, found, err := c.skillSyncConfigRow(c.DB, false)
 	if err != nil {
 		return nil, err
@@ -114,6 +121,42 @@ func (c *Core) skillSyncSelectedTargetServices() ([]string, error) {
 		return []string{}, nil
 	}
 	return parseSkillSyncTargetServices(row.TargetServices), nil
+}
+
+func (c *Core) skillSyncServiceTargetRows() ([]store.ServiceEntity, map[string]SkillSyncTarget, error) {
+	services := []store.ServiceEntity{}
+	if err := c.DB.Order("k8s_name asc").Find(&services).Error; err != nil {
+		return nil, nil, err
+	}
+	targets := make(map[string]SkillSyncTarget, len(services))
+	for _, svc := range services {
+		env, envErr := decodeServiceEnv(svc.EnvJSON)
+		if envErr != nil {
+			log.Printf("skill sync targets: service %s env json invalid: %v", svc.K8sName, envErr)
+		}
+		storageType := skillSyncStorageLocal
+		if k8s.S3SkillsEnabled(env) {
+			storageType = skillSyncStorageS3
+		}
+		baseURL := svc.ClusterURL
+		if baseURL == "" {
+			baseURL = fmt.Sprintf("http://%s-svc.%s.svc.cluster.local:%d", svc.K8sName, c.Cfg.Namespace, k8s.AgentPort)
+		}
+		syncEnabled := storageType == skillSyncStorageS3 && svc.Status == store.StatusRunning && baseURL != ""
+		shortName := svc.ShortName
+		if shortName == "" {
+			shortName = k8s.ShortName(svc.K8sName)
+		}
+		targets[svc.K8sName] = SkillSyncTarget{
+			Service:     svc.K8sName,
+			ShortName:   shortName,
+			WorkspaceID: uint64(svc.WorkspaceID),
+			BaseURL:     baseURL,
+			StorageType: storageType,
+			SyncEnabled: syncEnabled,
+		}
+	}
+	return services, targets, nil
 }
 
 func (c *Core) SkillSyncTargets(includeDisabled bool) (SkillSyncTargets, error) {
@@ -129,42 +172,19 @@ func (c *Core) SkillSyncTargets(includeDisabled bool) (SkillSyncTargets, error) 
 	for _, name := range names {
 		selected[name] = true
 	}
-	services := []store.ServiceEntity{}
-	if err := c.DB.Order("k8s_name asc").Find(&services).Error; err != nil {
+	services, targetMap, err := c.skillSyncServiceTargetRows()
+	if err != nil {
 		return out, err
 	}
 	for _, svc := range services {
 		if !selected[svc.K8sName] {
 			continue
 		}
-		env, envErr := decodeServiceEnv(svc.EnvJSON)
-		if envErr != nil {
-			log.Printf("skill sync targets: service %s env json invalid: %v", svc.K8sName, envErr)
-		}
-		storageType := skillSyncStorageLocal
-		if k8s.S3SkillsEnabled(env) {
-			storageType = skillSyncStorageS3
-		}
-		baseURL := svc.ClusterURL
-		if baseURL == "" {
-			baseURL = fmt.Sprintf("http://%s-svc.%s.svc.cluster.local:%d", svc.K8sName, c.Cfg.Namespace, k8s.AgentPort)
-		}
-		syncEnabled := storageType == skillSyncStorageS3 && svc.Status == store.StatusRunning && baseURL != ""
-		if !syncEnabled && !includeDisabled {
+		target := targetMap[svc.K8sName]
+		if !target.SyncEnabled && !includeDisabled {
 			continue
 		}
-		shortName := svc.ShortName
-		if shortName == "" {
-			shortName = k8s.ShortName(svc.K8sName)
-		}
-		out.Targets = append(out.Targets, SkillSyncTarget{
-			Service:     svc.K8sName,
-			ShortName:   shortName,
-			WorkspaceID: uint64(svc.WorkspaceID),
-			BaseURL:     baseURL,
-			StorageType: storageType,
-			SyncEnabled: syncEnabled,
-		})
+		out.Targets = append(out.Targets, target)
 	}
 	return out, nil
 }

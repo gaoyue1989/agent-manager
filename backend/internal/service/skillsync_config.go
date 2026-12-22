@@ -33,13 +33,14 @@ type SkillSyncConfigView struct {
 }
 
 type SkillSyncSourceView struct {
-	ID                 int64  `json:"id"`
-	ProxyBaseURL       string `json:"proxyBaseUrl"`
-	Namespace          string `json:"namespace"`
-	Username           string `json:"username"`
-	PasswordConfigured bool   `json:"passwordConfigured"`
-	ProxyTimeout       string `json:"proxyTimeout"`
-	SortOrder          int    `json:"sortOrder"`
+	ID                 int64    `json:"id"`
+	ProxyBaseURL       string   `json:"proxyBaseUrl"`
+	Namespace          string   `json:"namespace"`
+	Username           string   `json:"username"`
+	PasswordConfigured bool     `json:"passwordConfigured"`
+	ProxyTimeout       string   `json:"proxyTimeout"`
+	SortOrder          int      `json:"sortOrder"`
+	TargetServices     []string `json:"targetServices"`
 }
 
 type SkillSyncConfigInput struct {
@@ -54,12 +55,13 @@ type SkillSyncConfigInput struct {
 }
 
 type SkillSyncSourceInput struct {
-	ID           int64  `json:"id"`
-	ProxyBaseURL string `json:"proxyBaseUrl"`
-	Namespace    string `json:"namespace"`
-	Username     string `json:"username"`
-	Password     string `json:"password"`
-	ProxyTimeout string `json:"proxyTimeout"`
+	ID             int64    `json:"id"`
+	ProxyBaseURL   string   `json:"proxyBaseUrl"`
+	Namespace      string   `json:"namespace"`
+	Username       string   `json:"username"`
+	Password       string   `json:"password"`
+	ProxyTimeout   string   `json:"proxyTimeout"`
+	TargetServices []string `json:"targetServices"`
 }
 
 type SkillSyncRuntimeConfig struct {
@@ -71,12 +73,13 @@ type SkillSyncRuntimeConfig struct {
 }
 
 type SkillSyncRuntimeSource struct {
-	ID           int64  `json:"id"`
-	ProxyBaseURL string `json:"proxyBaseUrl"`
-	Namespace    string `json:"namespace"`
-	Username     string `json:"username"`
-	Password     string `json:"password"`
-	ProxyTimeout string `json:"proxyTimeout"`
+	ID           int64             `json:"id"`
+	ProxyBaseURL string            `json:"proxyBaseUrl"`
+	Namespace    string            `json:"namespace"`
+	Username     string            `json:"username"`
+	Password     string            `json:"password"`
+	ProxyTimeout string            `json:"proxyTimeout"`
+	Targets      []SkillSyncTarget `json:"targets"`
 }
 
 type SkillSyncRuntimeView struct {
@@ -89,12 +92,13 @@ type SkillSyncRuntimeView struct {
 }
 
 type skillSyncNormalizedSource struct {
-	id           int64
-	proxyBaseURL string
-	namespace    string
-	username     string
-	password     string
-	proxyTimeout string
+	id             int64
+	proxyBaseURL   string
+	namespace      string
+	username       string
+	password       string
+	proxyTimeout   string
+	targetServices []string
 }
 
 func (c *Core) skillSyncKey() ([]byte, error) {
@@ -153,6 +157,21 @@ func parseSkillSyncTargetServices(raw string) []string {
 	return out
 }
 
+func mergeSkillSyncTargetServices(sources []store.NacosSkillSyncSource) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, source := range sources {
+		for _, name := range parseSkillSyncTargetServices(source.TargetServices) {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 func skillSyncSourceView(row store.NacosSkillSyncSource) SkillSyncSourceView {
 	return SkillSyncSourceView{
 		ID:                 int64(row.ID),
@@ -162,6 +181,7 @@ func skillSyncSourceView(row store.NacosSkillSyncSource) SkillSyncSourceView {
 		PasswordConfigured: row.PasswordCipher != "",
 		ProxyTimeout:       row.ProxyTimeout,
 		SortOrder:          row.SortOrder,
+		TargetServices:     parseSkillSyncTargetServices(row.TargetServices),
 	}
 }
 
@@ -173,6 +193,9 @@ func skillSyncConfigView(row store.NacosSkillSyncConfig, sources []store.NacosSk
 		Version:        row.Version,
 		UpdatedBy:      row.UpdatedBy,
 		UpdatedAt:      row.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+	if len(sources) > 0 {
+		view.TargetServices = mergeSkillSyncTargetServices(sources)
 	}
 	for _, source := range sources {
 		view.Sources = append(view.Sources, skillSyncSourceView(source))
@@ -215,13 +238,6 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 	if in.Version == nil {
 		return view, fmt.Errorf("%w: version is required", ErrInvalidForm)
 	}
-	targetServices, err := normalizeSkillSyncTargetServices(in.TargetServices)
-	if err != nil {
-		return view, fmt.Errorf("%w: %v", ErrInvalidForm, err)
-	}
-	if err := c.validateSkillSyncTargetServices(targetServices); err != nil {
-		return view, err
-	}
 	key, err := c.skillSyncKey()
 	if err != nil {
 		return view, err
@@ -249,6 +265,17 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 		if inputErr != nil {
 			return inputErr
 		}
+		perSourceTargets, targetErr := normalizeSkillSyncSourceTargetServices(inputs)
+		if targetErr != nil {
+			return targetErr
+		}
+		unionTargets := unionSkillSyncTargetServices(perSourceTargets)
+		if len(unionTargets) == 0 {
+			return fmt.Errorf("%w: targetServices must contain at least 1 service", ErrInvalidForm)
+		}
+		if existErr := validateSkillSyncSourceTargetServices(tx, perSourceTargets); existErr != nil {
+			return existErr
+		}
 		existingByID := make(map[uint]store.NacosSkillSyncSource, len(existing))
 		for _, row := range existing {
 			existingByID[row.ID] = row
@@ -263,6 +290,7 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 			if normErr != nil {
 				return normErr
 			}
+			item.targetServices = perSourceTargets[index]
 			ciphertext := ""
 			if item.id > 0 {
 				stored, ok := existingByID[uint(item.id)]
@@ -305,6 +333,7 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 				Username:       item.username,
 				PasswordCipher: ciphertexts[index],
 				ProxyTimeout:   item.proxyTimeout,
+				TargetServices: mustJSON(item.targetServices),
 				UpdatedAt:      now,
 			}
 			if item.id > 0 {
@@ -318,6 +347,7 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 						"username":        row.Username,
 						"password_cipher": row.PasswordCipher,
 						"proxy_timeout":   row.ProxyTimeout,
+						"target_services": row.TargetServices,
 						"updated_at":      now,
 					}).Error; updateErr != nil {
 					return updateErr
@@ -342,7 +372,7 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 			Username:       first.Username,
 			PasswordCipher: first.PasswordCipher,
 			ProxyTimeout:   first.ProxyTimeout,
-			TargetServices: mustJSON(targetServices),
+			TargetServices: mustJSON(unionTargets),
 			Version:        currentVersion + 1,
 			UpdatedBy:      truncateToBytes(operator, skillSyncOperatorLimit),
 			UpdatedAt:      now,
@@ -393,11 +423,12 @@ func skillSyncConfigSourceInputs(in SkillSyncConfigInput, existing []store.Nacos
 			return nil, fmt.Errorf("%w: sources is required when multiple sources configured", ErrInvalidForm)
 		}
 		legacy := SkillSyncSourceInput{
-			ProxyBaseURL: in.ProxyBaseURL,
-			Namespace:    in.Namespace,
-			Username:     in.Username,
-			Password:     in.Password,
-			ProxyTimeout: in.ProxyTimeout,
+			ProxyBaseURL:   in.ProxyBaseURL,
+			Namespace:      in.Namespace,
+			Username:       in.Username,
+			Password:       in.Password,
+			ProxyTimeout:   in.ProxyTimeout,
+			TargetServices: in.TargetServices,
 		}
 		if len(existing) == 1 {
 			legacy.ID = int64(existing[0].ID)
@@ -407,7 +438,19 @@ func skillSyncConfigSourceInputs(in SkillSyncConfigInput, existing []store.Nacos
 	if len(in.Sources) > skillSyncSourceLimit {
 		return nil, fmt.Errorf("%w: sources must be at most %d sources", ErrInvalidForm, skillSyncSourceLimit)
 	}
-	return in.Sources, nil
+	inputs := make([]SkillSyncSourceInput, len(in.Sources))
+	copy(inputs, in.Sources)
+	allTargetsMissing := true
+	for _, source := range inputs {
+		if source.TargetServices != nil {
+			allTargetsMissing = false
+			break
+		}
+	}
+	if allTargetsMissing && len(in.TargetServices) > 0 {
+		inputs[0].TargetServices = in.TargetServices
+	}
+	return inputs, nil
 }
 
 func normalizeSkillSyncSourceInput(index int, in SkillSyncSourceInput) (skillSyncNormalizedSource, error) {
@@ -452,44 +495,68 @@ func normalizeSkillSyncSourceInput(index int, in SkillSyncSourceInput) (skillSyn
 	return out, nil
 }
 
-func normalizeSkillSyncTargetServices(raw []string) ([]string, error) {
-	if len(raw) == 0 {
-		return nil, errors.New("targetServices must contain at least 1 service")
-	}
-	if len(raw) > skillSyncTargetServiceLimit {
-		return nil, fmt.Errorf("targetServices must be at most %d services", skillSyncTargetServiceLimit)
-	}
-	names := make([]string, 0, len(raw))
-	seen := map[string]bool{}
-	for index, item := range raw {
-		name := strings.TrimSpace(item)
-		if name == "" {
-			return nil, fmt.Errorf("targetServices[%d] must not be empty", index)
+func normalizeSkillSyncSourceTargetServices(sources []SkillSyncSourceInput) ([][]string, error) {
+	out := make([][]string, 0, len(sources))
+	owner := map[string]int{}
+	for index, source := range sources {
+		raw := source.TargetServices
+		if len(raw) > skillSyncTargetServiceLimit {
+			return nil, fmt.Errorf("%w: sources[%d]: targetServices must be at most %d services", ErrInvalidForm, index, skillSyncTargetServiceLimit)
 		}
-		if utf8.RuneCountInString(name) > skillSyncTargetLimit {
-			return nil, fmt.Errorf("targetServices[%d] must be at most %d chars", index, skillSyncTargetLimit)
+		names := []string{}
+		seen := map[string]bool{}
+		for j, item := range raw {
+			name := strings.TrimSpace(item)
+			if name == "" {
+				return nil, fmt.Errorf("%w: sources[%d]: targetServices[%d] must not be empty", ErrInvalidForm, index, j)
+			}
+			if utf8.RuneCountInString(name) > skillSyncTargetLimit {
+				return nil, fmt.Errorf("%w: sources[%d]: targetServices[%d] must be at most %d chars", ErrInvalidForm, index, j, skillSyncTargetLimit)
+			}
+			if seen[name] {
+				return nil, fmt.Errorf("%w: sources[%d]: targetServices[%d] %q is duplicated", ErrInvalidForm, index, j, name)
+			}
+			if previous, ok := owner[name]; ok {
+				return nil, fmt.Errorf("%w: sources[%d]: targetServices[%d] %q is already bound to sources[%d]", ErrInvalidForm, index, j, name, previous)
+			}
+			seen[name] = true
+			owner[name] = index
+			names = append(names, name)
 		}
-		if seen[name] {
-			return nil, fmt.Errorf("targetServices[%d] %q is duplicated", index, name)
-		}
-		seen[name] = true
-		names = append(names, name)
+		out = append(out, names)
 	}
-	return names, nil
+	return out, nil
 }
 
-func (c *Core) validateSkillSyncTargetServices(names []string) error {
+func unionSkillSyncTargetServices(perSource [][]string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, names := range perSource {
+		for _, name := range names {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func validateSkillSyncSourceTargetServices(db *gorm.DB, perSource [][]string) error {
 	known := []string{}
-	if err := c.DB.Model(&store.ServiceEntity{}).Pluck("k8s_name", &known).Error; err != nil {
+	if err := db.Model(&store.ServiceEntity{}).Pluck("k8s_name", &known).Error; err != nil {
 		return err
 	}
 	exists := make(map[string]bool, len(known))
 	for _, name := range known {
 		exists[name] = true
 	}
-	for index, name := range names {
-		if !exists[name] {
-			return fmt.Errorf("%w: targetServices[%d]: service %q does not exist", ErrInvalidForm, index, name)
+	for index, names := range perSource {
+		for j, name := range names {
+			if !exists[name] {
+				return fmt.Errorf("%w: sources[%d]: targetServices[%d]: service %q does not exist", ErrInvalidForm, index, j, name)
+			}
 		}
 	}
 	return nil
@@ -572,8 +639,32 @@ func (c *Core) SkillSyncRuntime() (SkillSyncRuntimeView, error) {
 				Username:     source.Username,
 				Password:     plaintext,
 				ProxyTimeout: source.ProxyTimeout,
+				Targets:      []SkillSyncTarget{},
 			})
 		}
+		_, targetMap, mapErr := c.skillSyncServiceTargetRows()
+		if mapErr != nil {
+			return out, mapErr
+		}
+		top := []SkillSyncTarget{}
+		seen := map[string]bool{}
+		for index, source := range sources {
+			resolved := []SkillSyncTarget{}
+			for _, name := range parseSkillSyncTargetServices(source.TargetServices) {
+				target, ok := targetMap[name]
+				if !ok || !target.SyncEnabled {
+					continue
+				}
+				resolved = append(resolved, target)
+				if seen[name] {
+					continue
+				}
+				seen[name] = true
+				top = append(top, target)
+			}
+			out.Sources[index].Targets = resolved
+		}
+		out.Targets = top
 		first := out.Sources[0]
 		out.Config = &SkillSyncRuntimeConfig{
 			ProxyBaseURL: first.ProxyBaseURL,
@@ -582,6 +673,7 @@ func (c *Core) SkillSyncRuntime() (SkillSyncRuntimeView, error) {
 			Password:     first.Password,
 			ProxyTimeout: first.ProxyTimeout,
 		}
+		return out, nil
 	}
 	targets, err := c.SkillSyncTargets(false)
 	if err != nil {

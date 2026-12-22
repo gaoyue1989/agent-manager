@@ -53,6 +53,7 @@ const (
 	sourceReasonRoundAborted       = "round_aborted"
 	sourceReasonBudgetExhausted    = "budget_exhausted"
 	sourceReasonCursorUpsertFailed = "cursor_upsert_failed"
+	sourceReasonNoTargets          = "no_targets"
 )
 
 type PlanOptions struct {

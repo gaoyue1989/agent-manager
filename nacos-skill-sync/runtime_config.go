@@ -11,14 +11,15 @@ import (
 )
 
 const (
-	runtimeSourceControl = "control"
-	runtimeSourceEnv     = "env"
-	settingsBaseURLLimit = 512
-	settingsUserLimit    = 128
-	settingsPasswordMax  = 256
-	fingerprintLength    = 16
-	fingerprintSeparator = "\x00"
-	singleSourceID       = uint64(1)
+	runtimeSourceControl          = "control"
+	runtimeSourceEnv              = "env"
+	settingsBaseURLLimit          = 512
+	settingsUserLimit             = 128
+	settingsPasswordMax           = 256
+	fingerprintLength             = 16
+	fingerprintSeparator          = "\x00"
+	singleSourceID                = uint64(1)
+	runtimeSchemaPerSourceTargets = 4
 )
 
 type sourceRuntime struct {
@@ -26,6 +27,7 @@ type sourceRuntime struct {
 	Settings    proxySettings
 	Fingerprint string
 	Proxy       ProxyClient
+	Targets     []Target
 }
 
 type sourceProblem struct {
@@ -157,6 +159,7 @@ func settingsFromRuntimeSource(source RuntimeSource) (proxySettings, error) {
 func (s *Syncer) resolveSources(runtime RuntimeResponse) ([]sourceRuntime, []sourceProblem) {
 	sources := []sourceRuntime{}
 	problems := []sourceProblem{}
+	perSource := runtime.SchemaVersion >= runtimeSchemaPerSourceTargets
 	if len(runtime.Sources) > 0 {
 		for index, item := range runtime.Sources {
 			settings, err := settingsFromRuntimeSource(item)
@@ -168,7 +171,11 @@ func (s *Syncer) resolveSources(runtime RuntimeResponse) ([]sourceRuntime, []sou
 				problems = append(problems, sourceProblem{ID: id, Reason: sourceReasonConfigInvalid, Err: err})
 				continue
 			}
-			sources = append(sources, sourceRuntime{ID: item.ID, Settings: settings, Fingerprint: settings.fingerprint()})
+			targets := orderedTargets(runtime.Targets)
+			if perSource {
+				targets = orderedTargets(item.Targets)
+			}
+			sources = append(sources, sourceRuntime{ID: item.ID, Settings: settings, Fingerprint: settings.fingerprint(), Targets: targets})
 		}
 		return sources, problems
 	}
@@ -180,5 +187,5 @@ func (s *Syncer) resolveSources(runtime RuntimeResponse) ([]sourceRuntime, []sou
 	if !ok {
 		return sources, problems
 	}
-	return append(sources, sourceRuntime{ID: singleSourceID, Settings: settings, Fingerprint: settings.fingerprint()}), problems
+	return append(sources, sourceRuntime{ID: singleSourceID, Settings: settings, Fingerprint: settings.fingerprint(), Targets: orderedTargets(runtime.Targets)}), problems
 }

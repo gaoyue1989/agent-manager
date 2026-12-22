@@ -63,12 +63,13 @@ type RuntimeConfig struct {
 }
 
 type RuntimeSource struct {
-	ID           uint64 `json:"id"`
-	ProxyBaseURL string `json:"proxyBaseUrl"`
-	Namespace    string `json:"namespace"`
-	Username     string `json:"username"`
-	Password     string `json:"password"`
-	ProxyTimeout string `json:"proxyTimeout"`
+	ID           uint64   `json:"id"`
+	ProxyBaseURL string   `json:"proxyBaseUrl"`
+	Namespace    string   `json:"namespace"`
+	Username     string   `json:"username"`
+	Password     string   `json:"password"`
+	ProxyTimeout string   `json:"proxyTimeout"`
+	Targets      []Target `json:"targets"`
 }
 
 type RuntimeResponse struct {
@@ -203,6 +204,11 @@ func (c *controlHTTPClient) Runtime(ctx context.Context) (RuntimeResponse, error
 	}
 	if out.Sources == nil {
 		out.Sources = []RuntimeSource{}
+	}
+	for i := range out.Sources {
+		if out.Sources[i].Targets == nil {
+			out.Sources[i].Targets = []Target{}
+		}
 	}
 	return out, nil
 }

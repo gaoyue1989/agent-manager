@@ -62,24 +62,31 @@ func sourceRoundResult(err error) string {
 }
 
 type claimTable struct {
-	owners map[string]uint64
+	owners map[string]map[string]uint64
 }
 
 func newClaimTable() *claimTable {
-	return &claimTable{owners: map[string]uint64{}}
+	return &claimTable{owners: map[string]map[string]uint64{}}
 }
 
-func (c *claimTable) claim(id uint64, skills []SkillDetail) {
+func (c *claimTable) claim(id uint64, skills []SkillDetail, targets []Target) {
 	for _, item := range skills {
-		if _, exists := c.owners[item.Name]; exists {
-			continue
+		byTarget := c.owners[item.Name]
+		if byTarget == nil {
+			byTarget = map[string]uint64{}
+			c.owners[item.Name] = byTarget
 		}
-		c.owners[item.Name] = id
+		for _, target := range targets {
+			if _, exists := byTarget[target.Service]; exists {
+				continue
+			}
+			byTarget[target.Service] = id
+		}
 	}
 }
 
-func (c *claimTable) owner(name string) uint64 {
-	return c.owners[name]
+func (c *claimTable) owner(name, targetService string) uint64 {
+	return c.owners[name][targetService]
 }
 
 type Syncer struct {
@@ -402,18 +409,29 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 	}
 	s.metrics.ConfigVersion(runtime.ConfigVersion)
 	s.metrics.Sources(len(sources))
-	s.metrics.Targets(len(runtime.Targets))
+	targetCount := 0
+	seenTargets := map[string]bool{}
+	for _, source := range sources {
+		for _, target := range source.Targets {
+			if seenTargets[target.Service] {
+				continue
+			}
+			seenTargets[target.Service] = true
+			targetCount++
+		}
+	}
+	s.metrics.Targets(targetCount)
 	report.Sources = len(sources)
 	result := upstreamResultOK
 	if report.SourcesInvalid > 0 {
 		result = cycleResultPartial
 	}
-	if len(runtime.Targets) == 0 {
+	if targetCount == 0 {
 		s.writeLog(logEntry{action: "targets_empty", durationMs: durationMillis(time.Since(started))})
 		s.finishCycle(&report, started, result, 0)
 		return report, nil
 	}
-	report.Targets = len(runtime.Targets)
+	report.Targets = targetCount
 	cursors, err := s.control.Cursors(roundCtx, CursorFilter{})
 	if err != nil {
 		s.finishCycle(&report, started, upstreamResultError, 0)
@@ -423,11 +441,19 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 	index := newCursorIndex(cursors)
 	tracker := newPendingTracker(index)
 	claims := newClaimTable()
-	targets := orderedTargets(runtime.Targets)
 	failures := 0
 	successes := 0
 	var firstErr error
 	for position, source := range sources {
+		if len(source.Targets) == 0 {
+			s.metrics.SourceRound(sourceReasonNoTargets)
+			s.writeLog(logEntry{
+				level: levelWarn, action: "source_skipped", source: sourceID(source.ID),
+				gateReason: sourceReasonNoTargets,
+				err:        "no target services bound to source",
+			})
+			continue
+		}
 		if position > 0 && remainingBudget(roundCtx) < minSourceBudget {
 			s.metrics.SourceRound(sourceReasonBudgetExhausted)
 			s.writeLog(logEntry{
@@ -442,7 +468,7 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 			continue
 		}
 		changes := newCursorChanges()
-		if roundErr := s.runSourceRound(roundCtx, source, targets, index, changes, claims, &report); roundErr != nil {
+		if roundErr := s.runSourceRound(roundCtx, source, index, changes, claims, &report); roundErr != nil {
 			s.metrics.SourceRound(sourceRoundResult(roundErr))
 			failures++
 			if firstErr == nil {
@@ -487,7 +513,7 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 	return report, nil
 }
 
-func (s *Syncer) runSourceRound(ctx context.Context, source sourceRuntime, targets []Target, index cursorIndex, changes *cursorChanges, claims *claimTable, report *CycleReport) error {
+func (s *Syncer) runSourceRound(ctx context.Context, source sourceRuntime, index cursorIndex, changes *cursorChanges, claims *claimTable, report *CycleReport) error {
 	namespace := source.Settings.Namespace
 	skillSet, err := discoverSkills(ctx, source.Proxy, namespace)
 	if err != nil {
@@ -505,7 +531,7 @@ func (s *Syncer) runSourceRound(ctx context.Context, source sourceRuntime, targe
 		})
 		return &sourceRoundError{Result: sourceReasonListFailed, Err: err}
 	}
-	claims.claim(source.ID, skillSet.Skills)
+	claims.claim(source.ID, skillSet.Skills, source.Targets)
 	report.Discovered += len(skillSet.Skills)
 	s.metrics.Discovered(report.Discovered)
 	s.writeLog(logEntry{
@@ -513,7 +539,7 @@ func (s *Syncer) runSourceRound(ctx context.Context, source sourceRuntime, targe
 		count: strconv.Itoa(len(skillSet.Skills)), pages: strconv.Itoa(skillSet.Pages),
 	})
 	cache := newDetailCache()
-	for _, target := range targets {
+	for _, target := range source.Targets {
 		if err := s.syncTarget(ctx, source, target, skillSet, index, changes, cache, claims, report); err != nil {
 			s.writeLog(logEntry{
 				level: levelError, action: "round_aborted", source: sourceID(source.ID),
@@ -582,7 +608,7 @@ func (s *Syncer) syncTarget(ctx context.Context, source sourceRuntime, target Ta
 			s.recordBlocked(source, target, name, Decision{Action: ActionBlocked, Reason: gateReasonDisabled, EffectiveNS: namespace}, item, report)
 			continue
 		}
-		if owner := claims.owner(name); owner != 0 && owner != source.ID {
+		if owner := claims.owner(name, target.Service); owner != 0 && owner != source.ID {
 			s.recordConflict(source, target, name, owner, key, current, changes, report)
 			continue
 		}

@@ -169,6 +169,11 @@ func (f *fakeControlClient) Runtime(ctx context.Context) (RuntimeResponse, error
 		if out.Targets == nil {
 			out.Targets = []Target{}
 		}
+		for i := range out.Sources {
+			if out.Sources[i].Targets == nil {
+				out.Sources[i].Targets = []Target{}
+			}
+		}
 	}
 	return out, f.runtimeErr
 }

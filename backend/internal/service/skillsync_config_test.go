@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -489,15 +490,15 @@ func TestSkillSyncRuntimeTargetsComeFromTargetServices(t *testing.T) {
 	}
 }
 
-func TestSkillSyncRuntimeSchemaVersionIsThree(t *testing.T) {
+func TestSkillSyncRuntimeSchemaVersionIsFour(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
 	view, err := core.SkillSyncRuntime()
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
 	}
-	if view.SchemaVersion != 3 {
-		t.Fatalf("runtime schemaVersion = %d, want 3", view.SchemaVersion)
+	if view.SchemaVersion != 4 {
+		t.Fatalf("runtime schemaVersion = %d, want 4", view.SchemaVersion)
 	}
 }
 
@@ -585,7 +586,7 @@ func TestSkillSyncPutConfigStoresMultipleSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config: %v", err)
 	}
-	if len(got.Sources) != 2 || got.Sources[0] != view.Sources[0] || got.Sources[1] != view.Sources[1] {
+	if len(got.Sources) != 2 || !reflect.DeepEqual(got.Sources, view.Sources) {
 		t.Fatalf("round trip sources = %+v, want %+v", got.Sources, view.Sources)
 	}
 	row := store.NacosSkillSyncConfig{}
@@ -937,5 +938,304 @@ func TestSkillSyncRuntimeListsSourcesInPriorityOrder(t *testing.T) {
 	}
 	if runtime.ConfigVersion != 1 {
 		t.Fatalf("configVersion = %d, want 1", runtime.ConfigVersion)
+	}
+}
+
+func syncSourceInputWithTargets(id int64, baseURL, namespace, username, password string, targets []string) SkillSyncSourceInput {
+	in := syncSourceInput(id, baseURL, namespace, username, password)
+	in.TargetServices = targets
+	return in
+}
+
+func TestSkillSyncPutConfigStoresPerSourceTargetServices(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-a", "oaf-b", "oaf-c")
+	in := multiSourceConfigInput(0,
+		syncSourceInputWithTargets(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret, []string{" oaf-a ", "oaf-b"}),
+		syncSourceInputWithTargets(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret+"-b", []string{"oaf-c"}),
+	)
+	in.TargetServices = nil
+	view, err := core.SkillSyncPutConfig(in, "admin")
+	if err != nil {
+		t.Fatalf("put config: %v", err)
+	}
+	if len(view.Sources) != 2 {
+		t.Fatalf("sources = %+v, want 2", view.Sources)
+	}
+	if want := []string{"oaf-a", "oaf-b"}; !reflect.DeepEqual(view.Sources[0].TargetServices, want) {
+		t.Fatalf("sources[0].targetServices = %#v, want %#v", view.Sources[0].TargetServices, want)
+	}
+	if want := []string{"oaf-c"}; !reflect.DeepEqual(view.Sources[1].TargetServices, want) {
+		t.Fatalf("sources[1].targetServices = %#v, want %#v", view.Sources[1].TargetServices, want)
+	}
+	if want := []string{"oaf-a", "oaf-b", "oaf-c"}; !reflect.DeepEqual(view.TargetServices, want) {
+		t.Fatalf("top-level targetServices = %#v, want union %#v", view.TargetServices, want)
+	}
+	rows := []store.NacosSkillSyncSource{}
+	if err := core.DB.Order("sort_order asc, id asc").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("source rows = %d, want 2", len(rows))
+	}
+	if rows[0].TargetServices != `["oaf-a","oaf-b"]` || rows[1].TargetServices != `["oaf-c"]` {
+		t.Fatalf("source row target_services = %q/%q", rows[0].TargetServices, rows[1].TargetServices)
+	}
+	parent := store.NacosSkillSyncConfig{}
+	if err := core.DB.First(&parent, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if parent.TargetServices != `["oaf-a","oaf-b","oaf-c"]` {
+		t.Fatalf("parent target_services = %q, want union", parent.TargetServices)
+	}
+	got, err := core.SkillSyncConfig()
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	if !reflect.DeepEqual(got.Sources, view.Sources) || !reflect.DeepEqual(got.TargetServices, view.TargetServices) {
+		t.Fatalf("round trip config = %+v, want %+v", got, view)
+	}
+	runtime, err := core.SkillSyncRuntime()
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	if len(runtime.Sources) != 2 {
+		t.Fatalf("runtime sources = %+v, want 2", runtime.Sources)
+	}
+	if got, want := []string{runtime.Sources[0].Targets[0].Service, runtime.Sources[0].Targets[1].Service}, []string{"oaf-a", "oaf-b"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("runtime source[0] targets = %v, want %v", got, want)
+	}
+	if len(runtime.Sources[1].Targets) != 1 || runtime.Sources[1].Targets[0].Service != "oaf-c" {
+		t.Fatalf("runtime source[1] targets = %+v, want [oaf-c]", runtime.Sources[1].Targets)
+	}
+}
+
+func TestSkillSyncPutConfigRejectsCrossSourceDuplicateTarget(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-a", "oaf-b")
+	in := multiSourceConfigInput(0,
+		syncSourceInputWithTargets(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret, []string{"oaf-a"}),
+		syncSourceInputWithTargets(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret, []string{"oaf-b", "oaf-a"}),
+	)
+	in.TargetServices = nil
+	_, err := core.SkillSyncPutConfig(in, "admin")
+	if !errors.Is(err, ErrInvalidForm) {
+		t.Fatalf("want ErrInvalidForm, got %v", err)
+	}
+	if !strings.Contains(err.Error(), `sources[1]: targetServices[1] "oaf-a" is already bound to sources[0]`) {
+		t.Fatalf("error = %q, want cross-source duplicate details", err.Error())
+	}
+	var count int64
+	if err := core.DB.Model(&store.NacosSkillSyncSource{}).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("sources = %d, want 0 after rejected save", count)
+	}
+}
+
+func TestSkillSyncPutConfigRejectsPerSourceDuplicateTarget(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-a", "oaf-b")
+	in := multiSourceConfigInput(0,
+		syncSourceInputWithTargets(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret, []string{"oaf-a", "oaf-a"}),
+		syncSourceInputWithTargets(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret, []string{"oaf-b"}),
+	)
+	in.TargetServices = nil
+	_, err := core.SkillSyncPutConfig(in, "admin")
+	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), `sources[0]: targetServices[1] "oaf-a" is duplicated`) {
+		t.Fatalf("want per-source duplicate error, got %v", err)
+	}
+}
+
+func TestSkillSyncPutConfigAllowsOneSourceWithEmptyTargets(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-a", "oaf-b")
+	in := multiSourceConfigInput(0,
+		syncSourceInputWithTargets(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret, []string{}),
+		syncSourceInputWithTargets(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret, []string{"oaf-b"}),
+	)
+	in.TargetServices = nil
+	view, err := core.SkillSyncPutConfig(in, "admin")
+	if err != nil {
+		t.Fatalf("put config: %v", err)
+	}
+	if view.Sources[0].TargetServices == nil || len(view.Sources[0].TargetServices) != 0 {
+		t.Fatalf("sources[0].targetServices = %#v, want empty non-nil", view.Sources[0].TargetServices)
+	}
+	if want := []string{"oaf-b"}; !reflect.DeepEqual(view.Sources[1].TargetServices, want) {
+		t.Fatalf("sources[1].targetServices = %#v, want %#v", view.Sources[1].TargetServices, want)
+	}
+	if want := []string{"oaf-b"}; !reflect.DeepEqual(view.TargetServices, want) {
+		t.Fatalf("top-level targetServices = %#v, want %#v", view.TargetServices, want)
+	}
+	rows := []store.NacosSkillSyncSource{}
+	if err := core.DB.Order("sort_order asc, id asc").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].TargetServices != "[]" || rows[1].TargetServices != `["oaf-b"]` {
+		t.Fatalf("source rows = %+v, want [] and [oaf-b]", rows)
+	}
+	parent := store.NacosSkillSyncConfig{}
+	if err := core.DB.First(&parent, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if parent.TargetServices != `["oaf-b"]` {
+		t.Fatalf("parent target_services = %q, want [oaf-b]", parent.TargetServices)
+	}
+}
+
+func TestSkillSyncPutConfigRejectsAllSourcesWithoutTargets(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-a", "oaf-b")
+	in := multiSourceConfigInput(0,
+		syncSourceInputWithTargets(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret, []string{}),
+		syncSourceInputWithTargets(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret, []string{}),
+	)
+	in.TargetServices = nil
+	_, err := core.SkillSyncPutConfig(in, "admin")
+	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "targetServices must contain at least 1 service") {
+		t.Fatalf("want ErrInvalidForm mentioning at least 1 service, got %v", err)
+	}
+}
+
+func TestSkillSyncPutConfigUnknownTargetReportsSourceIndex(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-a")
+	in := multiSourceConfigInput(0,
+		syncSourceInputWithTargets(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret, []string{"oaf-a"}),
+		syncSourceInputWithTargets(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret, []string{"oaf-missing"}),
+	)
+	in.TargetServices = nil
+	_, err := core.SkillSyncPutConfig(in, "admin")
+	if !errors.Is(err, ErrInvalidForm) {
+		t.Fatalf("want ErrInvalidForm, got %v", err)
+	}
+	if !strings.Contains(err.Error(), `sources[1]: targetServices[0]: service "oaf-missing" does not exist`) {
+		t.Fatalf("error = %q, want sources[1] existence error", err.Error())
+	}
+}
+
+func TestSkillSyncPutConfigSourcesWithoutTargetsUseTopLevelForFirstSource(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-a", "oaf-b")
+	in := multiSourceConfigInput(0,
+		syncSourceInput(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret),
+		syncSourceInput(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret),
+	)
+	in.TargetServices = []string{"oaf-a", "oaf-b"}
+	view, err := core.SkillSyncPutConfig(in, "admin")
+	if err != nil {
+		t.Fatalf("put config: %v", err)
+	}
+	if want := []string{"oaf-a", "oaf-b"}; !reflect.DeepEqual(view.Sources[0].TargetServices, want) {
+		t.Fatalf("sources[0].targetServices = %#v, want %#v", view.Sources[0].TargetServices, want)
+	}
+	if view.Sources[1].TargetServices == nil || len(view.Sources[1].TargetServices) != 0 {
+		t.Fatalf("sources[1].targetServices = %#v, want empty non-nil", view.Sources[1].TargetServices)
+	}
+	if want := []string{"oaf-a", "oaf-b"}; !reflect.DeepEqual(view.TargetServices, want) {
+		t.Fatalf("top-level targetServices = %#v, want %#v", view.TargetServices, want)
+	}
+	mixed := multiSourceConfigInput(view.Version,
+		syncSourceInputWithTargets(int64(view.Sources[0].ID), "http://proxy-a.internal:18080", "public", "reader-a", "", []string{"oaf-b"}),
+		syncSourceInput(int64(view.Sources[1].ID), "http://proxy-b.internal:18080", "internal", "reader-b", ""),
+	)
+	mixed.TargetServices = []string{"oaf-a"}
+	next, err := core.SkillSyncPutConfig(mixed, "admin")
+	if err != nil {
+		t.Fatalf("second put: %v", err)
+	}
+	if want := []string{"oaf-b"}; !reflect.DeepEqual(next.Sources[0].TargetServices, want) {
+		t.Fatalf("sources[0].targetServices = %#v, want explicit %#v", next.Sources[0].TargetServices, want)
+	}
+	if next.Sources[1].TargetServices == nil || len(next.Sources[1].TargetServices) != 0 {
+		t.Fatalf("sources[1].targetServices = %#v, want empty non-nil", next.Sources[1].TargetServices)
+	}
+	if want := []string{"oaf-b"}; !reflect.DeepEqual(next.TargetServices, want) {
+		t.Fatalf("top-level targetServices = %#v, want %#v (top-level ignored when sources carry targets)", next.TargetServices, want)
+	}
+}
+
+func TestSkillSyncPutConfigLegacyPayloadStillStoresTargetServices(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-demo")
+	view, err := core.SkillSyncPutConfig(validSyncConfigInput(), "admin")
+	if err != nil {
+		t.Fatalf("put config: %v", err)
+	}
+	if len(view.Sources) != 1 {
+		t.Fatalf("sources = %+v, want 1", view.Sources)
+	}
+	if want := []string{"oaf-demo"}; !reflect.DeepEqual(view.Sources[0].TargetServices, want) {
+		t.Fatalf("sources[0].targetServices = %#v, want %#v", view.Sources[0].TargetServices, want)
+	}
+	rows := []store.NacosSkillSyncSource{}
+	if err := core.DB.Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].TargetServices != `["oaf-demo"]` {
+		t.Fatalf("source rows = %+v, want target_services [\"oaf-demo\"]", rows)
+	}
+}
+
+func TestSkillSyncRuntimePerSourceTargetsSchemaFour(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-s3-a", "oaf-s3-b", "oaf-s3-c", "oaf-s3-ghost")
+	seedSyncService(t, core, "oaf-s3-stopped", store.StatusStopped, "http://oaf-s3-stopped-svc.test.svc.cluster.local:8100", `{"SKILL_STORAGE_TYPE":"s3"}`)
+	seedSyncService(t, core, "oaf-local", store.StatusRunning, "http://oaf-local-svc.test.svc.cluster.local:8100", `{}`)
+	in := multiSourceConfigInput(0,
+		syncSourceInputWithTargets(0, "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret, []string{"oaf-s3-a", "oaf-s3-stopped", "oaf-local", "oaf-s3-ghost"}),
+		syncSourceInputWithTargets(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret, []string{}),
+		syncSourceInputWithTargets(0, "http://proxy-c.internal:18080", "team-c", "reader-c", testSyncPageSecret, []string{"oaf-s3-c", "oaf-s3-b"}),
+	)
+	in.TargetServices = nil
+	if _, err := core.SkillSyncPutConfig(in, "admin"); err != nil {
+		t.Fatalf("put config: %v", err)
+	}
+	if err := core.DB.Where("k8s_name = ?", "oaf-s3-ghost").Delete(&store.ServiceEntity{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := core.SkillSyncRuntime()
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	if runtime.SchemaVersion != 4 {
+		t.Fatalf("runtime schemaVersion = %d, want 4", runtime.SchemaVersion)
+	}
+	if len(runtime.Sources) != 3 {
+		t.Fatalf("runtime sources = %+v, want 3", runtime.Sources)
+	}
+	if runtime.Sources[0].Targets == nil || len(runtime.Sources[0].Targets) != 1 || runtime.Sources[0].Targets[0].Service != "oaf-s3-a" {
+		t.Fatalf("runtime source[0].targets = %+v, want only valid oaf-s3-a", runtime.Sources[0].Targets)
+	}
+	if runtime.Sources[1].Targets == nil || len(runtime.Sources[1].Targets) != 0 {
+		t.Fatalf("runtime source[1].targets = %#v, want empty non-nil", runtime.Sources[1].Targets)
+	}
+	if len(runtime.Sources[2].Targets) != 2 || runtime.Sources[2].Targets[0].Service != "oaf-s3-c" || runtime.Sources[2].Targets[1].Service != "oaf-s3-b" {
+		t.Fatalf("runtime source[2].targets = %+v, want configured order [oaf-s3-c oaf-s3-b]", runtime.Sources[2].Targets)
+	}
+	top := []string{}
+	for _, target := range runtime.Targets {
+		top = append(top, target.Service)
+	}
+	if want := []string{"oaf-s3-a", "oaf-s3-c", "oaf-s3-b"}; !reflect.DeepEqual(top, want) {
+		t.Fatalf("runtime top-level targets = %v, want source-ordered union %v", top, want)
+	}
+	targets, err := core.SkillSyncTargets(false)
+	if err != nil {
+		t.Fatalf("targets: %v", err)
+	}
+	if len(targets.Targets) != 3 {
+		t.Fatalf("targets = %+v, want 3 enabled union targets", targets.Targets)
 	}
 }

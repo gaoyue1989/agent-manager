@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   SKILL_SYNC_NAMESPACE_RE,
   SKILL_SYNC_SOURCE_LIMIT,
+  allSourceTargets,
   blankSource,
   buildConfigPayload,
   buildVerifyPayload,
@@ -18,8 +19,10 @@ import {
   savedSourcesFromView,
   sourceKey,
   sourcesFromView,
+  sourcesTargetsUniqueError,
   sourcesUniqueError,
   targetListGrew,
+  targetOwnerSource,
   toggleTargetService,
   validateSource,
   validateSyncConfigForm,
@@ -39,6 +42,7 @@ const savedSource = {
   password: "secret",
   passwordConfigured: true,
   proxyTimeout: "30s",
+  targetServices: ["oaf-verify-agent"],
 };
 
 const freshSource = {
@@ -48,9 +52,8 @@ const freshSource = {
   password: "secret-b",
   passwordConfigured: false,
   proxyTimeout: "45s",
+  targetServices: ["oaf-fresh-agent"],
 };
-
-const baseForm = { sources: [savedSource], targetServices: ["oaf-verify-agent"] };
 
 const okResult = { ok: true, status: "ok", message: "连接成功", skillCount: 12, durationMs: 214 };
 
@@ -92,6 +95,7 @@ test("blankSource returns empty defaults with a unique local key", () => {
   assert.equal(first.password, "");
   assert.equal(first.passwordConfigured, false);
   assert.equal(first.proxyTimeout, "");
+  assert.deepEqual(first.targetServices, []);
   assert.equal(first.id, undefined);
   assert.ok(first.localKey);
   assert.notEqual(first.localKey, second.localKey);
@@ -116,19 +120,47 @@ test("sourcesFromView prefers view.sources and keeps order", () => {
     configured: true,
     version: 7,
     sources: [
-      { id: 2, proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", passwordConfigured: true, proxyTimeout: "30s", sortOrder: 0 },
-      { id: 5, proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", passwordConfigured: false, proxyTimeout: "45s", sortOrder: 1 },
+      { id: 2, proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", passwordConfigured: true, proxyTimeout: "30s", sortOrder: 0, targetServices: ["svc-a", " svc-a ", "svc-b"] },
+      { id: 5, proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", passwordConfigured: false, proxyTimeout: "45s", sortOrder: 1, targetServices: ["svc-c"] },
     ],
     proxyBaseUrl: "http://proxy-a:18080",
     namespace: "public",
     username: "u-a",
     passwordConfigured: true,
     proxyTimeout: "30s",
+    targetServices: ["svc-a", "svc-b", "svc-c"],
   };
   assert.deepEqual(sourcesFromView(view), [
-    { id: 2, proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", password: "", passwordConfigured: true, proxyTimeout: "30s" },
-    { id: 5, proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", password: "", passwordConfigured: false, proxyTimeout: "45s" },
+    { id: 2, proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", password: "", passwordConfigured: true, proxyTimeout: "30s", targetServices: ["svc-a", "svc-b"] },
+    { id: 5, proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", password: "", passwordConfigured: false, proxyTimeout: "45s", targetServices: ["svc-c"] },
   ]);
+});
+
+test("sourcesFromView folds legacy top level targetServices into the first source when backend omits per source targets", () => {
+  const legacyBackend = {
+    configured: true,
+    version: 8,
+    sources: [
+      { id: 2, proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", passwordConfigured: true, proxyTimeout: "30s", sortOrder: 0 },
+      { id: 5, proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", passwordConfigured: false, proxyTimeout: "45s", sortOrder: 1 },
+    ],
+    targetServices: ["svc-b", "svc-a", "svc-b", " "],
+  };
+  assert.deepEqual(sourcesFromView(legacyBackend), [
+    { id: 2, proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", password: "", passwordConfigured: true, proxyTimeout: "30s", targetServices: ["svc-b", "svc-a"] },
+    { id: 5, proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", password: "", passwordConfigured: false, proxyTimeout: "45s", targetServices: [] },
+  ]);
+  const mixed = sourcesFromView({
+    configured: true,
+    version: 9,
+    sources: [
+      { id: 2, proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", passwordConfigured: true, proxyTimeout: "30s", targetServices: [] },
+      { id: 5, proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", passwordConfigured: false, proxyTimeout: "45s" },
+    ],
+    targetServices: ["svc-a"],
+  });
+  assert.deepEqual(mixed[0].targetServices, []);
+  assert.deepEqual(mixed[1].targetServices, []);
 });
 
 test("sourcesFromView falls back to legacy top level fields and blanks when unconfigured", () => {
@@ -140,17 +172,20 @@ test("sourcesFromView falls back to legacy top level fields and blanks when unco
     username: "reader-ro",
     passwordConfigured: true,
     proxyTimeout: "30s",
+    targetServices: ["svc-legacy", "svc-legacy"],
   };
   assert.deepEqual(sourcesFromView(legacy), [
-    { proxyBaseUrl: "http://proxy-legacy:18080", namespace: "public", username: "reader-ro", password: "", passwordConfigured: true, proxyTimeout: "30s" },
+    { proxyBaseUrl: "http://proxy-legacy:18080", namespace: "public", username: "reader-ro", password: "", passwordConfigured: true, proxyTimeout: "30s", targetServices: ["svc-legacy"] },
   ]);
   const empty = sourcesFromView({ configured: false, version: 0, proxyBaseUrl: "", namespace: "", username: "", passwordConfigured: false, proxyTimeout: "", sources: [] });
   assert.equal(empty.length, 1);
   assert.equal(empty[0].proxyBaseUrl, "");
+  assert.deepEqual(empty[0].targetServices, []);
   assert.equal(empty[0].id, undefined);
   const nothing = sourcesFromView(null);
   assert.equal(nothing.length, 1);
   assert.equal(nothing[0].username, "");
+  assert.deepEqual(nothing[0].targetServices, []);
 });
 
 test("savedSourcesFromView and savedSourceFor locate stored snapshots", () => {
@@ -236,54 +271,80 @@ test("sourcesUniqueError reports duplicated baseUrl plus namespace with indices"
 
 test("validateSyncConfigForm enforces source count between 1 and the limit", () => {
   assert.equal(SKILL_SYNC_SOURCE_LIMIT, 10);
-  assert.notEqual(validateSyncConfigForm({ sources: [], targetServices: ["svc-1"] }, true), null);
-  assert.equal(validateSyncConfigForm({ sources: [savedSource], targetServices: ["svc-1"] }, true), null);
-  const many = Array.from({ length: 10 }, (_, i) => ({ ...savedSource, id: i + 1, proxyBaseUrl: `http://proxy-${i}.example:18080` }));
-  assert.equal(validateSyncConfigForm({ sources: many, targetServices: ["svc-1"] }, true), null);
-  const tooMany = Array.from({ length: 11 }, (_, i) => ({ ...savedSource, id: i + 1, proxyBaseUrl: `http://proxy-${i}.example:18080` }));
-  assert.notEqual(validateSyncConfigForm({ sources: tooMany, targetServices: ["svc-1"] }, true), null);
+  assert.notEqual(validateSyncConfigForm({ sources: [] }, true), null);
+  assert.equal(validateSyncConfigForm({ sources: [savedSource] }, true), null);
+  const many = Array.from({ length: 10 }, (_, i) => ({ ...savedSource, id: i + 1, proxyBaseUrl: `http://proxy-${i}.example:18080`, targetServices: [`svc-${i}`] }));
+  assert.equal(validateSyncConfigForm({ sources: many }, true), null);
+  const tooMany = Array.from({ length: 11 }, (_, i) => ({ ...savedSource, id: i + 1, proxyBaseUrl: `http://proxy-${i}.example:18080`, targetServices: [`svc-${i}`] }));
+  assert.notEqual(validateSyncConfigForm({ sources: tooMany }, true), null);
 });
 
 test("validateSyncConfigForm prefixes per source errors with the source ordinal", () => {
   const err = validateSyncConfigForm(
-    { sources: [{ ...savedSource, id: 1 }, { ...freshSource, password: "" }], targetServices: ["svc-1"] },
+    { sources: [{ ...savedSource, id: 1 }, { ...freshSource, password: "" }] },
     true,
   );
   assert.ok(err);
   assert.ok(err.startsWith("同步源 #2："));
   const urlErr = validateSyncConfigForm(
-    { sources: [{ ...savedSource, id: 1, proxyBaseUrl: "nope" }], targetServices: ["svc-1"] },
+    { sources: [{ ...savedSource, id: 1, proxyBaseUrl: "nope" }] },
     true,
   );
   assert.ok(urlErr);
   assert.ok(urlErr.startsWith("同步源 #1："));
   const dupErr = validateSyncConfigForm(
-    { sources: [{ ...savedSource, id: 1 }, { ...savedSource, id: 2 }], targetServices: ["svc-1"] },
+    { sources: [{ ...savedSource, id: 1 }, { ...savedSource, id: 2 }] },
     true,
   );
   assert.ok(dupErr);
   assert.ok(dupErr.includes("重复"));
 });
 
-test("validateSyncConfigForm requires between 1 and 20 target services", () => {
-  assert.notEqual(validateSyncConfigForm({ ...baseForm, targetServices: [] }, true), null);
-  assert.notEqual(validateSyncConfigForm({ ...baseForm, targetServices: ["  ", ""] }, true), null);
-  assert.equal(validateSyncConfigForm({ ...baseForm, targetServices: ["svc-1"] }, true), null);
+test("validateSyncConfigForm requires between 1 and 20 target services per source", () => {
+  const noTargets = validateSyncConfigForm({ sources: [{ ...savedSource, targetServices: [] }] }, true);
+  assert.equal(noTargets, "同步源 #1：至少选择一个目标服务");
+  const blankTargets = validateSyncConfigForm({ sources: [{ ...savedSource, targetServices: ["  ", ""] }] }, true);
+  assert.equal(blankTargets, "同步源 #1：至少选择一个目标服务");
+  assert.equal(validateSyncConfigForm({ sources: [{ ...savedSource, targetServices: ["svc-1"] }] }, true), null);
   assert.equal(
-    validateSyncConfigForm({ ...baseForm, targetServices: Array.from({ length: 20 }, (_, i) => `svc-${i}`) }, true),
+    validateSyncConfigForm({ sources: [{ ...savedSource, targetServices: Array.from({ length: 20 }, (_, i) => `svc-${i}`) }] }, true),
     null,
   );
-  assert.notEqual(
-    validateSyncConfigForm({ ...baseForm, targetServices: Array.from({ length: 21 }, (_, i) => `svc-${i}`) }, true),
+  assert.equal(
+    validateSyncConfigForm({ sources: [{ ...savedSource, targetServices: Array.from({ length: 21 }, (_, i) => `svc-${i}`) }] }, true),
+    "同步源 #1：最多选择 20 个目标服务",
+  );
+  assert.equal(
+    validateSyncConfigForm(
+      { sources: [{ ...savedSource, id: 1, targetServices: ["svc-1", "svc-2"] }, { ...freshSource, targetServices: [] }] },
+      true,
+    ),
+    "同步源 #2：至少选择一个目标服务",
+  );
+});
+
+test("validateSyncConfigForm dedupes targets inside a source and rejects cross source duplicates", () => {
+  assert.equal(
+    validateSyncConfigForm({ sources: [{ ...savedSource, targetServices: ["svc-1", " svc-1 ", "svc-1"] }] }, true),
     null,
   );
+  const duplicate = validateSyncConfigForm(
+    {
+      sources: [
+        { ...savedSource, id: 1, targetServices: ["svc-1", "svc-shared"] },
+        { ...freshSource, targetServices: ["svc-shared", "svc-2"] },
+      ],
+    },
+    true,
+  );
+  assert.equal(duplicate, '目标服务 "svc-shared" 只能绑定一个同步源，已在同步源 #1 与同步源 #2 中选中');
 });
 
 test("validateSyncConfigForm requires password on a fresh unconfigured form", () => {
   const fresh = { ...freshSource, password: "", passwordConfigured: false };
-  assert.notEqual(validateSyncConfigForm({ sources: [fresh], targetServices: ["svc-1"] }, false), null);
-  assert.equal(validateSyncConfigForm({ sources: [{ ...fresh, password: "pw" }], targetServices: ["svc-1"] }, false), null);
-  assert.equal(validateSyncConfigForm({ sources: [{ ...savedSource, password: "" }], targetServices: ["svc-1"] }, true), null);
+  assert.notEqual(validateSyncConfigForm({ sources: [fresh] }, false), null);
+  assert.equal(validateSyncConfigForm({ sources: [{ ...fresh, password: "pw" }] }, false), null);
+  assert.equal(validateSyncConfigForm({ sources: [{ ...savedSource, password: "" }] }, true), null);
 });
 
 test("buildConfigPayload trims fields, keeps ids, keeps blank password empty and uses view version", () => {
@@ -298,6 +359,7 @@ test("buildConfigPayload trims fields, keeps ids, keeps blank password empty and
           password: " keep-me ",
           passwordConfigured: true,
           proxyTimeout: " 30s ",
+          targetServices: [" oaf-verify-agent ", "oaf-other", "oaf-verify-agent"],
         },
         {
           proxyBaseUrl: " http://proxy-b.example:18080 ",
@@ -307,15 +369,15 @@ test("buildConfigPayload trims fields, keeps ids, keeps blank password empty and
           passwordConfigured: false,
           proxyTimeout: " 45s ",
           localKey: "local-1",
+          targetServices: [],
         },
       ],
-      targetServices: [" oaf-verify-agent "],
     },
     { version: 7 },
   );
   assert.deepEqual(payload, {
     version: 7,
-    targetServices: ["oaf-verify-agent"],
+    targetServices: ["oaf-verify-agent", "oaf-other"],
     sources: [
       {
         id: 1,
@@ -324,6 +386,7 @@ test("buildConfigPayload trims fields, keeps ids, keeps blank password empty and
         username: "reader",
         password: " keep-me ",
         proxyTimeout: "30s",
+        targetServices: ["oaf-verify-agent", "oaf-other"],
       },
       {
         proxyBaseUrl: "http://proxy-b.example:18080",
@@ -331,6 +394,7 @@ test("buildConfigPayload trims fields, keeps ids, keeps blank password empty and
         username: "reader-b",
         password: "",
         proxyTimeout: "45s",
+        targetServices: [],
       },
     ],
   });
@@ -339,8 +403,18 @@ test("buildConfigPayload trims fields, keeps ids, keeps blank password empty and
 });
 
 test("buildConfigPayload dedupes target services while keeping selection order", () => {
-  const payload = buildConfigPayload({ ...baseForm, targetServices: [" b ", "a", "b", ""] }, { version: 1 });
-  assert.deepEqual(payload.targetServices, ["b", "a"]);
+  const payload = buildConfigPayload(
+    {
+      sources: [
+        { ...savedSource, id: 1, targetServices: [" b ", "a", "b", ""] },
+        { ...freshSource, targetServices: ["a", " c ", "b"] },
+      ],
+    },
+    { version: 1 },
+  );
+  assert.deepEqual(payload.targetServices, ["b", "a", "c"]);
+  assert.deepEqual(payload.sources[0].targetServices, ["b", "a"]);
+  assert.deepEqual(payload.sources[1].targetServices, ["a", "c", "b"]);
 });
 
 test("buildVerifyPayload includes sourceId only for stored sources", () => {
@@ -455,6 +529,65 @@ test("targetListGrew only reports newly added services", () => {
   assert.equal(targetListGrew(["a"], ["b"]), true);
   assert.equal(targetListGrew(["a", "b"], ["b", "a"]), false);
   assert.equal(targetListGrew([], []), false);
+});
+
+test("allSourceTargets unions per source targets in source then selection order without duplicates", () => {
+  const sources = [
+    { ...savedSource, targetServices: [" b ", "a", "b", ""] },
+    { ...freshSource, targetServices: ["a", "c"] },
+  ];
+  assert.deepEqual(allSourceTargets(sources), ["b", "a", "c"]);
+  assert.deepEqual(allSourceTargets([]), []);
+  assert.deepEqual(allSourceTargets([{ ...savedSource, targetServices: [] }]), []);
+  assert.equal(targetListGrew(["a"], allSourceTargets(sources)), true);
+  assert.equal(targetListGrew(["b", "a", "c"], allSourceTargets(sources)), false);
+});
+
+test("targetOwnerSource finds the first other source binding a service and honors exceptIndex", () => {
+  const sources = [
+    { ...savedSource, targetServices: ["svc-a", "svc-b"] },
+    { ...freshSource, targetServices: ["svc-b", "svc-c"] },
+  ];
+  assert.equal(targetOwnerSource(sources, "svc-b", 0), 1);
+  assert.equal(targetOwnerSource(sources, "svc-b"), 0);
+  assert.equal(targetOwnerSource(sources, "svc-b", 1), 0);
+  assert.equal(targetOwnerSource(sources, "svc-c", 0), 1);
+  assert.equal(targetOwnerSource(sources, "svc-c", 1), -1);
+  assert.equal(targetOwnerSource(sources, "svc-a", 0), -1);
+  assert.equal(targetOwnerSource(sources, "svc-a"), 0);
+  assert.equal(targetOwnerSource(sources, "missing", 0), -1);
+  assert.equal(targetOwnerSource(sources, "  ", 0), -1);
+  assert.equal(targetOwnerSource([], "svc-a"), -1);
+});
+
+test("sourcesTargetsUniqueError reports the first cross source duplicate with ordinals", () => {
+  const duplicate = sourcesTargetsUniqueError([
+    { ...savedSource, targetServices: ["svc-a", "svc-shared"] },
+    { ...freshSource, targetServices: ["svc-b", "svc-shared"] },
+  ]);
+  assert.equal(duplicate, '目标服务 "svc-shared" 只能绑定一个同步源，已在同步源 #1 与同步源 #2 中选中');
+  assert.equal(
+    sourcesTargetsUniqueError([
+      { ...savedSource, targetServices: ["svc-a"] },
+      { ...freshSource, targetServices: ["svc-a"] },
+    ]),
+    '目标服务 "svc-a" 只能绑定一个同步源，已在同步源 #1 与同步源 #2 中选中',
+  );
+  assert.equal(
+    sourcesTargetsUniqueError([
+      { ...savedSource, targetServices: ["svc-a", " svc-a "] },
+      { ...freshSource, targetServices: [] },
+    ]),
+    null,
+  );
+  assert.equal(
+    sourcesTargetsUniqueError([
+      { ...savedSource, targetServices: ["svc-a"] },
+      { ...freshSource, targetServices: ["svc-b"] },
+    ]),
+    null,
+  );
+  assert.equal(sourcesTargetsUniqueError([]), null);
 });
 
 test("missingTargetServices reports selected services absent from the known list", () => {

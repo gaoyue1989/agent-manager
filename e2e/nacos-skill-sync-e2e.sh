@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # E2E：nacos-skill-sync（独立 Go 同步器，零第三方依赖）
-# 既有场景 S1–S29、S11b
+# 既有场景 S1–S32、S11b
 #   S1  dry-run 只报告            S12 凭据只走 multipart body（首请求为 list）
 #   S2  apply 单服务              S13 下载返回 JSON(20004)
 #   S3  命中走快速路径（连跑两轮）  S14 页面配置覆盖 env
@@ -15,8 +15,9 @@
 #   S22 列表 401 立即中止          S27 多 target 复用列表与 Detail 缓存
 #   S23 列表截断 fail-closed       S28 allowlist 服务通配
 #   S24 latest 追新版本            S29 namespace 隔离
-#   S25 latest 缺失回退最高 online
-#   S26 无 online 版本
+#   S25 latest 缺失回退最高 online  S30 schemaVersion 4 每源独立目标
+#   S26 无 online 版本             S31 schemaVersion 4 空目标源跳过
+#                                  S32 schemaVersion 4 目标不重叠同名不冲突
 # 前置：go 1.26+、python3（两个 mock 与统计断言）；不依赖 K8s 集群（进程内自举）
 # 用法：bash e2e/nacos-skill-sync-e2e.sh
 set -u
@@ -130,8 +131,8 @@ def target(service="oaf-demo", storage="s3", enabled=True, baseUrl=None):
         "syncEnabled": enabled,
     }
 
-def source(id=1, baseUrl=None, namespace="public", username=None, password=None, proxyTimeout="30s"):
-    return {
+def source(id=1, baseUrl=None, namespace="public", username=None, password=None, proxyTimeout="30s", **kwargs):
+    row = {
         "id": id,
         "proxyBaseUrl": baseUrl or proxy_base,
         "namespace": namespace,
@@ -139,6 +140,8 @@ def source(id=1, baseUrl=None, namespace="public", username=None, password=None,
         "password": password or ("src-%d-pass" % id),
         "proxyTimeout": proxyTimeout,
     }
+    row.update(kwargs)
+    return row
 
 def cursor(namespace="public", skill="alpha", target="oaf-demo", source=1, **kwargs):
     row = {
@@ -674,6 +677,72 @@ expect_eq "异 namespace 游标 appliedName" "$(cget "[r['appliedName'] for r in
 expect_eq "异 namespace 游标 resolvedVersion" "$(cget "[r['resolvedVersion'] for r in s['cursorRows'] if r['namespace'] == 'other-ns']")" "['1.0.0']"
 expect_eq "仅写入 public 行" "$(cget "sorted(r['namespace'] for r in s['cursorRows'])")" "['other-ns', 'public']"
 expect_eq "写入载荷仅 public" "$(cget "sorted(row['namespace'] for batch in s['cursorPutBodies'] for row in batch['rows'])")" "['public']"
+finish
+
+# ---------- S30 schemaVersion 4 每源绑定独立目标 ----------
+begin "S30 schemaVersion 4：两源各自只推绑定目标"
+proxy_reset; proxy_preset '{"skills": [skill, dict(skill, namespace="internal", name="gamma")]}'
+control_reset
+control_preset '{"runtimeSchemaVersion": 4, "targets": [target(service="oaf-a"), target(service="oaf-b")], "sources": [source(1, targetServices=["oaf-a"]), source(2, namespace="internal", targetServices=["oaf-b"])]}'
+run_round s30 "NACOS_SYNC_APPLY=true" "NACOS_SYNC_ALLOWLIST=*"
+refresh
+expect_eq "list 次数（每源一次）" "$(pget "s['list']")" "2"
+expect_eq "Download 次数" "$(pget "s['download']")" "2"
+expect_eq "batch 次数" "$(cget "s['batch']")" "2"
+expect_eq "游标行数" "$(cget "len(s['cursorRows'])")" "2"
+expect_eq "源1 目标" "$(cget "[r['target'] for r in s['cursorRows'] if r['source'] == 1]")" "['oaf-a']"
+expect_eq "源1 技能" "$(cget "[r['skillName'] for r in s['cursorRows'] if r['source'] == 1]")" "['alpha']"
+expect_eq "源2 目标" "$(cget "[r['target'] for r in s['cursorRows'] if r['source'] == 2]")" "['oaf-b']"
+expect_eq "源2 技能" "$(cget "[r['skillName'] for r in s['cursorRows'] if r['source'] == 2]")" "['gamma']"
+expect_eq "全部 applied" "$(cget "sorted(r['state'] for r in s['cursorRows'])")" "['applied', 'applied']"
+expect_in "skill_total pushed 2" "$METRICS" 'nacos_skill_sync_skill_total{action="pushed"} 2'
+expect_in "source_rounds ok 2" "$METRICS" 'nacos_skill_sync_source_rounds_total{result="ok"} 2'
+expect_in "targets gauge 2" "$METRICS" 'nacos_skill_sync_targets 2'
+finish
+
+# ---------- S31 schemaVersion 4 空目标源跳过 ----------
+begin "S31 schemaVersion 4：空目标源零调用跳过且不计失败"
+proxy_reset; proxy_preset '{"skills": [skill, dict(skill, namespace="internal", name="gamma")]}'
+control_reset
+control_preset '{"runtimeSchemaVersion": 4, "targets": [target(service="oaf-a"), target(service="oaf-b")], "sources": [source(1, targetServices=["oaf-a"]), source(2, namespace="internal", targetServices=[])]}'
+run_round s31 "NACOS_SYNC_APPLY=true" "NACOS_SYNC_ALLOWLIST=*"
+refresh
+expect_eq "list 次数（空目标源不发现）" "$(pget "s['list']")" "1"
+expect_eq "Download 次数" "$(pget "s['download']")" "1"
+expect_eq "batch 次数" "$(cget "s['batch']")" "1"
+expect_eq "游标行数" "$(cget "len(s['cursorRows'])")" "1"
+expect_eq "仅源1 落游标" "$(cget "sorted(r['source'] for r in s['cursorRows'])")" "[1]"
+expect_eq "源1 目标" "$(cget "[r['target'] for r in s['cursorRows'] if r['source'] == 1]")" "['oaf-a']"
+expect_eq "空目标源零游标写" "$(cget "sum(1 for batch in s['cursorPutBodies'] for row in batch['rows'] if row.get('source') == 2)")" "0"
+expect_in "source_rounds no_targets 1" "$METRICS" 'nacos_skill_sync_source_rounds_total{result="no_targets"} 1'
+expect_in "source_rounds ok 1" "$METRICS" 'nacos_skill_sync_source_rounds_total{result="ok"} 1'
+expect_in "cycle_total ok" "$METRICS" 'nacos_skill_sync_cycle_total{result="ok"} 1'
+expect_missing "cycle_total 非 partial" "$METRICS" 'nacos_skill_sync_cycle_total{result="partial"}'
+expect_missing "cycle_total 非 error" "$METRICS" 'nacos_skill_sync_cycle_total{result="error"}'
+expect_eq "source_skipped no_targets 日志" "$(grep -c 'source=2 action=source_skipped.*gateReason=no_targets' "$LOG")" "1"
+expect_in "targets gauge 1" "$METRICS" 'nacos_skill_sync_targets 1'
+finish
+
+# ---------- S32 schemaVersion 4 目标不重叠同名不冲突 ----------
+begin "S32 schemaVersion 4：目标不重叠时同名技能两边均推送无冲突"
+proxy_reset; proxy_preset '{"skills": [skill, dict(skill, namespace="internal")]}'
+control_reset
+control_preset '{"runtimeSchemaVersion": 4, "targets": [target(service="oaf-a"), target(service="oaf-b")], "sources": [source(1, targetServices=["oaf-a"]), source(2, namespace="internal", targetServices=["oaf-b"])]}'
+run_round s32 "NACOS_SYNC_APPLY=true" "NACOS_SYNC_ALLOWLIST=*"
+refresh
+expect_eq "list 次数" "$(pget "s['list']")" "2"
+expect_eq "Download 次数（两边均推）" "$(pget "s['download']")" "2"
+expect_eq "batch 次数" "$(cget "s['batch']")" "2"
+expect_eq "游标行数" "$(cget "len(s['cursorRows'])")" "2"
+expect_eq "游标均 applied" "$(cget "sorted(r['state'] for r in s['cursorRows'])")" "['applied', 'applied']"
+expect_eq "无 blocked_conflict 游标" "$(cget "sum(1 for r in s['cursorRows'] if r['state'] == 'blocked_conflict')")" "0"
+expect_eq "源1 同名技能与目标" "$(cget "sorted((r['skillName'], r['target']) for r in s['cursorRows'] if r['source'] == 1)")" "[('alpha', 'oaf-a')]"
+expect_eq "源2 同名技能与目标" "$(cget "sorted((r['skillName'], r['target']) for r in s['cursorRows'] if r['source'] == 2)")" "[('alpha', 'oaf-b')]"
+expect_in "skill_total pushed 2" "$METRICS" 'nacos_skill_sync_skill_total{action="pushed"} 2'
+expect_missing "无 blocked 技能指标" "$METRICS" 'nacos_skill_sync_skill_total{action="blocked"}'
+expect_eq "无 conflict_total 采样" "$(printf '%s\n' "$METRICS" | grep -c '^nacos_skill_sync_conflict_total ')" "0"
+expect_missing "无 name_conflict 指标" "$METRICS" 'nacos_skill_sync_upstream_total{result="name_conflict"}'
+expect_eq "无 name_conflict 日志" "$(grep -c 'gateReason=name_conflict' "$LOG")" "0"
 finish
 
 echo -e "\n\033[1;34m========== 结果 ===========\033[0m"

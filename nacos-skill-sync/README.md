@@ -1,9 +1,9 @@
 # nacos-skill-sync
 
-把同步源配置所选 Nacos namespace 下的**全部技能**经 `nacos-skill-proxy` 的只读接口发现并拉取，再经目标服务既有的 `POST /skills/batch` 写入口注入 S3 托管链路。每轮先 `GET /api/nacos/ai/skills/list` 分页列出该 namespace 的全部技能，再按 `labels.latest`（缺失时回退最高 online 版本）解析版本并追新。目标服务来自同步源配置的 `targetServices`，游标由控制面 `nacos_skill_cursor` 持有。
+把同步源配置所选 Nacos namespace 下的**全部技能**经 `nacos-skill-proxy` 的只读接口发现并拉取，再经目标服务既有的 `POST /skills/batch` 写入口注入 S3 托管链路。每轮先 `GET /api/nacos/ai/skills/list` 分页列出该 namespace 的全部技能，再按 `labels.latest`（缺失时回退最高 online 版本）解析版本并追新。目标服务按源绑定：每个同步源单独配置自己的 `targetServices`，游标由控制面 `nacos_skill_cursor` 持有。
 
 - 单一用途、零第三方依赖（纯 stdlib）、独立镜像、单副本 Deployment。
-- 同步源可配置 1..10 个（页面 `sources[]`，每源自带 baseUrl / namespace / username / password / proxyTimeout），数组顺序即优先级；跨源同名技能按「**先声明者胜**」，后源落 `blocked_conflict` 游标。
+- 同步源可配置 1..10 个（页面 `sources[]`，每源自带 baseUrl / namespace / username / password / proxyTimeout 与 `targetServices`），数组顺序即优先级；一个目标服务只会绑定一个源，同步器按「每个源只同步到自己绑定的目标」执行；**同一目标服务内**跨源同名技能按「**先声明者胜**」，后源落 `blocked_conflict` 游标。
 - 写入闸门只由环境变量控制：`NACOS_SYNC_APPLY` + `NACOS_SYNC_ALLOWLIST`（支持 `服务/*`）+ `NACOS_SYNC_EVICT`；页面不可开关。
 - 上游只有代理：任何情况下不直连 Nacos（只经代理的 3 个只读接口：`skills` 详情、`skills/list` 列表、`version/download` 下载）。
 - 发现失败/列表不完整一律中止**该源本轮**且该源零副作用（fail-closed）；其余源继续，整轮记 `partial`。
@@ -39,12 +39,14 @@
 
 同步源的连接四元组（baseUrl / namespace / username / password）+ 超时以**页面配置为准**：`/admin/skill-sync` 页面保存 → backend 落 `nacos_skill_sync_source`（口令加密，1..10 个源，`sort_order` 即优先级）→ 同步器每轮开头拉一次 `GET /api/v1/admin/skill-sync/runtime`。
 
-`/runtime` 契约（`schemaVersion: 3`，兼容 `schemaVersion <= 2`）：
+`/runtime` 契约（`schemaVersion: 4`，兼容 `schemaVersion <= 3`）：
 
 ```json
-{ "schemaVersion": 3, "generatedAt": "...", "configVersion": 7,
+{ "schemaVersion": 4, "generatedAt": "...", "configVersion": 7,
   "sources": [ { "id": 1, "proxyBaseUrl": "...", "namespace": "public", "username": "u",
-                 "password": "<placeholder>", "proxyTimeout": "30s" } ],
+                 "password": "<placeholder>", "proxyTimeout": "30s",
+                 "targets": [ { "service": "...", "shortName": "...", "workspaceId": 1, "baseUrl": "...",
+                                "storageType": "s3", "syncEnabled": true } ] } ],
   "config": { "proxyBaseUrl": "...", "namespace": "public", "username": "u",
               "password": "<placeholder>", "proxyTimeout": "30s" },
   "targets": [ { "service": "...", "shortName": "...", "workspaceId": 1, "baseUrl": "...",
@@ -55,8 +57,11 @@
 - 兼容规则：`sources` 为空且有 `config` → **单源模式 `id=1`**（与游标 `source=1` 对齐）；`sources` 为空且无 `config` → env 兜底单源 `id=1`；两者都没有 → idle。
 - **`sources` 非空但全部非法 → 整轮 fail-closed，绝不回落 env**；部分非法 → 跳过坏源、`cycle_total{result="partial"}`。
 - `sources` 为空且 `config` 存在但非法 → 同样 fail-closed（不回落 env）。
+- **`schemaVersion >= 4`**：每个源的目标服务取自己的 `sources[].targets`（按服务名排序）；某源 `targets` 为空（缺省 / `[]`）即该源未绑定任何目标服务。
+- **v3 回退（`schemaVersion <= 3`，旧后端）**：忽略 `sources[].targets`，所有源共享顶层 `targets`（行为与旧版一致：同一份 target 列表对每个源都生效）。
+- 顶层 `targets` 是全部源绑定目标的**并集**，只为兼容旧同步器（旧镜像只读顶层 `targets`）与旧客户端；新同步器在 `schemaVersion >= 4` 时只认每个源自己的 `sources[].targets`。
 
-目标服务列表来自同步源配置的 `targetServices`（页面多选，1..20 个，去重且必须存在）。**同一份 target 列表对每个源都生效**：同步器逐源发现全量技能，再逐 target 同步；Detail 在同源同轮内按 `namespace|name` 缓存，多 target 复用。
+目标服务按源绑定：每个同步源在页面单独配置自己的 `targetServices`（1..20 个，去重且必须存在，由控制面保证一个目标服务只绑定一个源）。同步器逐源发现全量技能，再**只对该源自己的 targets** 逐 target 同步；Detail 在同源同轮内按 `namespace|name` 缓存，多 target 复用。源解绑/改绑目标服务不会回收已下发到该目标的技能（不新增回收），旧游标行变惰性残留。
 
 target 可用性：`/runtime` 只下发 `syncEnabled=true` 的目标（`storageType=s3` 且服务 `running` 且有 `baseUrl`），未就绪/非 s3 的目标在 backend 侧已过滤、不会出现在 runtime（`GET /targets?includeDisabled=1` 仍可见，仅页面展示用）。`skipped_not_s3` 只在 target 确实出现在 runtime 但不可用时命中（防御分支，不调 Detail/Download），以及目标服务返回 `403` 只读档（`read_only`）的批次。
 
@@ -69,6 +74,8 @@ target 可用性：`/runtime` 只下发 `syncEnabled=true` 的目标（`storageT
 | 源轮内 abort（`ErrProxyAuth`/`ErrProxyConfig`/列表失败/列表不完整/轮超时） | **只 abort 该源**：该源本轮已收集的游标变更整体丢弃（该源 fail-closed），其余源继续；`source_rounds_total{result}` 记 `list_failed`/`round_aborted`，全部源都失败才 `cycle_total{result="error"}` 且 `RunOnce` 返回错误（退避） |
 | 每源独立刷游标 | 源轮结束即 `PUT /cursor`（分片 500 行），失败只影响该源（`source_rounds_total{result="cursor_upsert_failed"}`） |
 | 轮预算 | `NACOS_SYNC_ROUND_TIMEOUT` 仍是整轮上限；**每个后续源开始前**检查剩余预算，< 10s 就跳过该源（`action=source_skipped gateReason=budget_exhausted`、`source_rounds_total{result="budget_exhausted"}`），已完成源的游标已落盘 |
+| 空目标源 | 某源 `targets` 为空时，在预算检查之前直接跳过：不 discover、不 claim、不写游标、不计失败/成功；`action=source_skipped gateReason=no_targets`（`level=warn`、`err=no target services bound to source`）、`source_rounds_total{result="no_targets"}`；其余源继续且整轮仍 `ok`（有非法源时 `partial`）。**所有源都无目标** → 走 `targets_empty`：零代理调用、零游标写、`cycle_total{result="ok"}`、`nacos_skill_sync_targets 0` |
+| 目标服务解绑/改绑 | 一个目标只属一个源；解绑或改绑不回收已下发到该目标的技能（不新增回收），旧游标行惰性残留；新绑定源按正常流程同步（可能重推） |
 | runtime 拉取失败（网络 / 5xx / 解码） | **本轮中止** + 退避，且**不沿用上一轮的有效配置** |
 | runtime 404 / 405 | 视为「控制面不提供页面配置」→ 走 env 兜底（无 env 则 idle）；同时回落 `GET /targets` 取目标，升级窗口与旧 backend 下继续可用 |
 | 无页面配置 + 无 env | **idle 轮**：零代理调用、零游标写入、进程不退出；日志 `action=config_missing`、`cycle_total{result="idle"}` |
@@ -84,14 +91,15 @@ target 可用性：`/runtime` 只下发 `syncEnabled=true` 的目标（`storageT
 
 - 游标身份 = `(source, namespace, skill, target)`：`nacos_skill_cursor` 主键首列 `source_id`，同步器 `PUT /cursor` 每行带 `source`；`GET /cursor` 支持 `?source=<id>` 过滤，响应 `schemaVersion: 2`。
 - **旧后端/旧数据兼容**：后端返回的游标行 `source == 0`（v6 无该列）时同步器归一为 `1`，单源模式下键统一用 `1` → **升级期不重推**。
-- 同名冲突（跨源、同 target）按**源顺序**裁决：抢占集是「该源本轮在自身 namespace 列表里发现到的技能名」，**与闸门结论无关**（先源该技能即使 `disabled`/版本未上线，名字仍归先源）。
+- 同名冲突按**目标服务维度**裁决（同一目标服务内、跨源同名）：抢占集是「该源本轮在自身 namespace 列表里发现到的技能名 × 该源绑定的目标服务集合」，**与闸门结论无关**（先源该技能即使 `disabled`/版本未上线，名字仍归先源）。两个源绑定的目标服务互不重叠时，同名技能各自推送、互不冲突；仅当两个源都覆盖同一目标服务（v3 回退共享顶层 targets，或兼容场景多源共享目标）才冲突，先声明者胜。
   - 后源该项写游标 `state=blocked_conflict`、`lastError=name_conflict: owned by source <N>`，**不下载、不推送、不淘汰**；日志 `action=blocked gateReason=name_conflict source=<id>`；指标 `nacos_skill_sync_conflict_total` 与 `upstream_total{result="name_conflict"}`。
   - 稳态零写放大：状态与 `lastError` 都没变时不重写游标。
   - **可自愈**：先源移除该技能后，下一轮后源抢占不再被拦，从 `blocked_conflict` 走正常判定 → push/hit。
   - **源重排**（页面调整顺序）→ 新胜出源立刻接管同名技能（一次覆盖写入），原胜出源转 `blocked_conflict`。
   - **源删除** → 被删源的抢占集消失，其它源下一轮接管；被删源已下发的技能**保留在目标端**（与删除 target 一致），其游标行变惰性残留。
+  - **解绑/改绑不回收**：目标服务从源解绑或改绑到其它源时，已下发到该目标的技能保留在目标端（不新增回收），旧源游标行变惰性残留。
   - target 非 s3 / 未启用 → 冲突判定之前就短路 `skipped_not_s3`，冲突不参与。
-- 淘汰（`handleAbsent`）**只在当前源名下**匹配游标（`key.source == 当前源` 且 `namespace` 等于该源 namespace），不会误淘汰其它源或其他 namespace 的游标；burst 保险丝（>50）按「源 + 目标」单轮计数。
+- 淘汰（`handleAbsent`）**只在当前源名下、当前源绑定的目标内**匹配游标（`key.source == 当前源`、`key.namespace == 该源 namespace`、`key.target == 当前目标`），不会误淘汰其它源、其它 namespace 或其它目标的游标；burst 保险丝（>50）按「源 + 目标」单轮计数。源不再绑定某目标时不会回收该目标已有技能（不新增回收）。
 
 ## 全量发现与追新
 
@@ -198,7 +206,7 @@ bash e2e/nacos-skill-sync-e2e.sh
 
 每行 `ts= level= cycle= source= action= ...`（`source` 为空不输出，单源 env/旧后端场景日志形状不变）。常用字段：`source`（源 id）/ `service` / `skill` / `namespace` / `count`（发现或淘汰候选数量）/ `pages`（列表页数）/ `resolvedVersion` / `observedVersion` / `gateReason` / `appliedVersion` / `md5` / `md5Source` / `batchSize` / `revision` / `durationMs` / `err`。**已删除** `pin` / `pinKind`。`action=round_summary` 追加 `sources=<本轮可用源数>`、`sourcesInvalid=<非法源数>`、`conflict=<同名冲突数>`。日志脱敏对**所有源**的口令做替换（`***`）。
 
-常用 `action`：`config_applied` / `config_missing` / `config_invalid` / `source_invalid` / `source_skipped` / `targets_empty` / `skills_discovered` / `list_failed` / `evict_refused` / `hit` / `would_push` / `pushed` / `push_failed` / `blocked` / `upstream_missing` / `evicted` / `skipped_not_s3` / `cursor_upsert` / `round_summary` / `round_aborted`。
+常用 `action`：`config_applied` / `config_missing` / `config_invalid` / `source_invalid` / `source_skipped` / `targets_empty` / `skills_discovered` / `list_failed` / `evict_refused` / `hit` / `would_push` / `pushed` / `push_failed` / `blocked` / `upstream_missing` / `evicted` / `skipped_not_s3` / `cursor_upsert` / `round_summary` / `round_aborted`。`source_skipped` 的 `gateReason` 为 `no_targets`（该源未绑定目标服务，跳过且不计失败）或 `budget_exhausted`。
 
 ## 观测与告警
 
@@ -209,7 +217,7 @@ bash e2e/nacos-skill-sync-e2e.sh
 | `nacos_skill_sync_cycle_total{result="ok\|idle\|partial\|error"}` | 轮次结果计数（`partial` = 有源被跳过/失败但至少一个源成功；计入 `last_success`） |
 | `nacos_skill_sync_cycle_duration_seconds` | 上一轮耗时（gauge） |
 | `nacos_skill_sync_last_success_timestamp_seconds` | 最近一次成功轮时间戳（`ok` 与 `partial` 均刷新） |
-| `nacos_skill_sync_targets` | 本轮生效 target 数 |
+| `nacos_skill_sync_targets` | 本轮生效的唯一目标服务数（全部源绑定目标的并集按 `service` 去重） |
 | `nacos_skill_sync_pending` | 当前未推平的游标/待推数（gauge，按 `(source, namespace, skill, target)` 计） |
 | `nacos_skill_sync_config_version` | 当前生效的页面配置版本；`0` = 未使用页面配置（env 兜底或 idle） |
 | `nacos_skill_sync_discovered` | 本轮发现技能数（跨源累加；每轮开始置零，失败/空轮为 0） |
@@ -218,7 +226,7 @@ bash e2e/nacos-skill-sync-e2e.sh
 | `nacos_skill_sync_target_unavailable_total{reason=...}` | `not_s3/unreachable/read_only` |
 | `nacos_skill_sync_batch_total{service,result}` | 批量写结果 |
 | `nacos_skill_sync_sources` | 本轮可用源数（gauge） |
-| `nacos_skill_sync_source_rounds_total{result=...}` | 单源轮结果：`ok/list_failed/round_aborted/budget_exhausted/cursor_upsert_failed/config_invalid` |
+| `nacos_skill_sync_source_rounds_total{result=...}` | 单源轮结果：`ok/list_failed/round_aborted/budget_exhausted/cursor_upsert_failed/config_invalid/no_targets` |
 | `nacos_skill_sync_source_invalid_total{reason=...}` | 运行时源校验失败（`config_invalid`） |
 | `nacos_skill_sync_conflict_total` | 同名冲突被拦截的 `(源, 技能, 目标)` 次数 |
 
@@ -260,15 +268,16 @@ bash e2e/nacos-skill-sync-e2e.sh
 | 目标批 `400/413` | 本批 `failed` + `lastError` 写入游标；修正后下一轮幂等重推（内容寻址，重复推送只多一个 `revision`） |
 | 游标 `PUT` 失败 | 该源本轮 `cycle_total{result="partial"}`（单源则 `error`），`source_rounds_total{result="cursor_upsert_failed"}`，游标保持旧值，下轮幂等重推 |
 | 某源凭据/url/timeout 非法 | 跳过该源（`action=source_invalid`、`source_invalid_total{reason="config_invalid"}`）；全部源都非法 → 整轮 fail-closed（不回落 env，退出码非 0） |
-| 多源同名技能 | 先声明者胜；后源游标 `blocked_conflict`、日志 `gateReason=name_conflict`、`conflict_total` 增长，后源不下载不推送不淘汰。调整源顺序或删除先源该技能后自动切换/自愈 |
+| 多源同名技能（同一目标服务内） | 先声明者胜；后源游标 `blocked_conflict`、日志 `gateReason=name_conflict`、`conflict_total` 增长，后源不下载不推送不淘汰。调整源顺序或删除先源该技能后自动切换/自愈；目标服务互不重叠的源同名不冲突 |
+| 某源未绑定目标服务 | 该源本轮跳过（`action=source_skipped gateReason=no_targets`、`source_rounds_total{result="no_targets"}`），零 discover、零游标写；其余源照常、整轮 `ok`。全部源都无目标 → `targets_empty` 零副作用。到页面为该源选择目标服务即可恢复 |
 | 轮预算耗尽 | 后续源被跳过（`action=source_skipped gateReason=budget_exhausted`），已完成源进度已落盘；下一轮继续补齐 |
 | 代理超时 | `NACOS_SYNC_PROXY_TIMEOUT` 必须 > 20s（启动期硬校验），整轮上限由 `NACOS_SYNC_ROUND_TIMEOUT` 兜底 |
 
 ## 已知风险登记
 
 - **改同步 namespace 会全量重推一次**：游标主键含 `source + namespace`，旧行变陈旧但无害（且因 `source + namespace` 隔离不会被淘汰），新行全部判为需下载（`revision` 跳增）。改前先 dry-run 观察。
-- **同名冲突按「发现抢占」**：先源同名的技能即使永远 `disabled`/版本未上线，名字仍归先源，后源好技能会被长期拦在 `blocked_conflict`（确定性优先）。处置：调源顺序、删先源该技能，或让上游修好先源技能。
-- **删除源不回收已下发技能**：被删源已推送到目标端的技能保留，其游标行惰性残留；需回收则保留源并在上游下线该技能（走 `handleAbsent` 路径）。
+- **同名冲突按「目标维度 + 发现抢占」**：同一目标服务内，先源同名的技能即使永远 `disabled`/版本未上线，名字仍归先源，后源好技能会被长期拦在 `blocked_conflict`（确定性优先）。处置：调源顺序、删先源该技能，或让上游修好先源技能；目标服务互不重叠的源不会互相冲突。
+- **删除源/解绑改绑目标不回收已下发技能**：被删源已推送到目标端的技能保留，其游标行惰性残留；目标服务解绑或改绑到其它源时同样保留已下发技能（不新增回收）。需回收则保留源并在上游下线该技能（走 `handleAbsent` 路径）或人工删除。
 - **游标行数膨胀**：约 `源数 × 技能数 × 目标数`（最坏 10 × 2000 × 20）；`PUT /cursor` 单请求上限 500，稳态零写入（hit 与 `blocked_conflict` 只在变化时写）。
 - **首轮全量成本高**：174 技能串行 Detail+Download+9 batch，需放大 `ROUND_TIMEOUT` 并按先 dry-run 后开写执行；多源时按源数倍增。
 - **快速路径不校验版本下线**：`latest` 未变时不做 Detail；版本被下线期间仍显示 `hit`（写路径安全，只是观测差异）。

@@ -380,8 +380,8 @@ func TestSkillSyncRuntimeReturnsConfigAndTargets(t *testing.T) {
 		t.Fatalf("runtime status = %d, want 200 (body: %s)", w.Code, w.Body.String())
 	}
 	data := decodeBody(t, w)["data"].(map[string]interface{})
-	if data["schemaVersion"].(float64) != 3 {
-		t.Fatalf("runtime schemaVersion = %v, want 3", data["schemaVersion"])
+	if data["schemaVersion"].(float64) != 4 {
+		t.Fatalf("runtime schemaVersion = %v, want 4", data["schemaVersion"])
 	}
 	sources, ok := data["sources"].([]interface{})
 	if !ok || len(sources) != 1 {
@@ -442,7 +442,7 @@ func TestSkillSyncRuntimeTargetsHaveNoSkillsField(t *testing.T) {
 	for _, path := range []string{"/api/v1/admin/skill-sync/runtime", "/api/v1/admin/skill-sync/targets"} {
 		wantVersion := float64(2)
 		if strings.HasSuffix(path, "/runtime") {
-			wantVersion = 3
+			wantVersion = 4
 		}
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Authorization", "Bearer admin-token")
@@ -554,5 +554,113 @@ func TestSkillSyncConfigResponseCarriesSourcesWithoutPasswords(t *testing.T) {
 	}
 	if data["passwordConfigured"] != true {
 		t.Fatalf("mirror passwordConfigured = %v, want true", data["passwordConfigured"])
+	}
+}
+
+func TestSkillSyncConfigPerSourceTargetsAndRuntimeSourceTargets(t *testing.T) {
+	r, core, _, done := newTestServerToken(t, "admin-token")
+	defer done()
+	for _, name := range []string{"oaf-a", "oaf-b"} {
+		svc := store.ServiceEntity{
+			K8sName:    name,
+			Status:     store.StatusRunning,
+			ClusterURL: "http://" + name + "-svc.test.svc.cluster.local:8100",
+			EnvJSON:    `{"SKILL_STORAGE_TYPE":"s3"}`,
+			ShortName:  name,
+		}
+		if err := core.DB.Create(&svc).Error; err != nil {
+			t.Fatalf("seed service: %v", err)
+		}
+	}
+	body := `{"sources":[{"proxyBaseUrl":"http://proxy-a.internal:18080","namespace":"public","username":"reader-a","password":"pw-alpha","proxyTimeout":"30s","targetServices":["oaf-a"]},{"proxyBaseUrl":"http://proxy-b.internal:18080","namespace":"internal","username":"reader-b","password":"pw-beta","proxyTimeout":"45s","targetServices":["oaf-b"]}],"version":0}`
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/admin/skill-sync/config", strings.NewReader(body))
+	putReq.Header.Set("Authorization", "Bearer admin-token")
+	putReq.Header.Set("Content-Type", "application/json")
+	if w := doReq(t, r, putReq); w.Code != http.StatusOK {
+		t.Fatalf("put status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/skill-sync/config", nil)
+	getReq.Header.Set("Authorization", "Bearer admin-token")
+	getW := doReq(t, r, getReq)
+	if getW.Code != http.StatusOK {
+		t.Fatalf("get status = %d, want 200 (body: %s)", getW.Code, getW.Body.String())
+	}
+	data := decodeBody(t, getW)["data"].(map[string]interface{})
+	top, ok := data["targetServices"].([]interface{})
+	if !ok || len(top) != 2 || top[0] != "oaf-a" || top[1] != "oaf-b" {
+		t.Fatalf("targetServices = %v, want [oaf-a oaf-b]", data["targetServices"])
+	}
+	sources := data["sources"].([]interface{})
+	if len(sources) != 2 {
+		t.Fatalf("sources = %v, want 2", sources)
+	}
+	first := sources[0].(map[string]interface{})
+	second := sources[1].(map[string]interface{})
+	firstTargets, ok := first["targetServices"].([]interface{})
+	if !ok || len(firstTargets) != 1 || firstTargets[0] != "oaf-a" {
+		t.Fatalf("sources[0].targetServices = %v, want [oaf-a]", first["targetServices"])
+	}
+	secondTargets, ok := second["targetServices"].([]interface{})
+	if !ok || len(secondTargets) != 1 || secondTargets[0] != "oaf-b" {
+		t.Fatalf("sources[1].targetServices = %v, want [oaf-b]", second["targetServices"])
+	}
+	runtimeReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/skill-sync/runtime", nil)
+	runtimeReq.Header.Set("Authorization", "Bearer admin-token")
+	runtimeW := doReq(t, r, runtimeReq)
+	if runtimeW.Code != http.StatusOK {
+		t.Fatalf("runtime status = %d, want 200 (body: %s)", runtimeW.Code, runtimeW.Body.String())
+	}
+	runtimeData := decodeBody(t, runtimeW)["data"].(map[string]interface{})
+	if runtimeData["schemaVersion"].(float64) != 4 {
+		t.Fatalf("runtime schemaVersion = %v, want 4", runtimeData["schemaVersion"])
+	}
+	runtimeTargets := runtimeData["targets"].([]interface{})
+	if len(runtimeTargets) != 2 {
+		t.Fatalf("runtime targets = %v, want 2", runtimeTargets)
+	}
+	if runtimeTargets[0].(map[string]interface{})["service"] != "oaf-a" || runtimeTargets[1].(map[string]interface{})["service"] != "oaf-b" {
+		t.Fatalf("runtime targets = %v, want [oaf-a oaf-b]", runtimeTargets)
+	}
+	runtimeSources := runtimeData["sources"].([]interface{})
+	if len(runtimeSources) != 2 {
+		t.Fatalf("runtime sources = %v, want 2", runtimeSources)
+	}
+	source0 := runtimeSources[0].(map[string]interface{})
+	source1 := runtimeSources[1].(map[string]interface{})
+	source0Targets, ok := source0["targets"].([]interface{})
+	if !ok || len(source0Targets) != 1 || source0Targets[0].(map[string]interface{})["service"] != "oaf-a" {
+		t.Fatalf("runtime sources[0].targets = %v, want [oaf-a]", source0["targets"])
+	}
+	source1Targets, ok := source1["targets"].([]interface{})
+	if !ok || len(source1Targets) != 1 || source1Targets[0].(map[string]interface{})["service"] != "oaf-b" {
+		t.Fatalf("runtime sources[1].targets = %v, want [oaf-b]", source1["targets"])
+	}
+}
+
+func TestSkillSyncPutConfigCrossSourceDuplicateTargetIs400(t *testing.T) {
+	r, core, _, done := newTestServerToken(t, "admin-token")
+	defer done()
+	for _, name := range []string{"oaf-a", "oaf-b"} {
+		svc := store.ServiceEntity{
+			K8sName:    name,
+			Status:     store.StatusRunning,
+			ClusterURL: "http://" + name + "-svc.test.svc.cluster.local:8100",
+			EnvJSON:    `{"SKILL_STORAGE_TYPE":"s3"}`,
+			ShortName:  name,
+		}
+		if err := core.DB.Create(&svc).Error; err != nil {
+			t.Fatalf("seed service: %v", err)
+		}
+	}
+	body := `{"sources":[{"proxyBaseUrl":"http://proxy-a.internal:18080","namespace":"public","username":"reader-a","password":"pw-alpha","proxyTimeout":"30s","targetServices":["oaf-a"]},{"proxyBaseUrl":"http://proxy-b.internal:18080","namespace":"internal","username":"reader-b","password":"pw-beta","proxyTimeout":"45s","targetServices":["oaf-a","oaf-b"]}],"version":0}`
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/skill-sync/config", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("Content-Type", "application/json")
+	w := doReq(t, r, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (body: %s)", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "sources[1]") || !strings.Contains(w.Body.String(), "sources[0]") {
+		t.Fatalf("error body = %s, want both source indexes", w.Body.String())
 	}
 }

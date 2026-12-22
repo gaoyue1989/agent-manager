@@ -9,6 +9,7 @@ import {
 } from "@/lib/api";
 import {
   SKILL_SYNC_SOURCE_LIMIT,
+  allSourceTargets,
   blankSource,
   buildConfigPayload,
   buildVerifyPayload,
@@ -21,6 +22,7 @@ import {
   sourceKey,
   sourcesFromView,
   targetListGrew,
+  targetOwnerSource,
   toggleTargetService,
   validateSyncConfigForm,
   verifyPrecheckError,
@@ -35,7 +37,6 @@ import { Btn, PageHead } from "@/components/ui";
 
 const EMPTY_FORM: SyncConfigForm = {
   sources: [],
-  targetServices: [],
 };
 
 const TONE_CLASS: Record<string, string> = {
@@ -55,7 +56,7 @@ export default function SkillSyncPage() {
 
   const [services, setServices] = useState<ServiceRec[]>([]);
   const [servicesMsg, setServicesMsg] = useState("");
-  const [targetSearch, setTargetSearch] = useState("");
+  const [targetSearches, setTargetSearches] = useState<Record<string, string>>({});
 
   const [targets, setTargets] = useState<SkillSyncTargetsView | null>(null);
   const [cursors, setCursors] = useState<SkillSyncCursorRow[]>([]);
@@ -71,7 +72,6 @@ export default function SkillSyncPage() {
       setConfig(view);
       setForm({
         sources: sourcesFromView(view),
-        targetServices: dedupeTargets(view.targetServices ?? []),
       });
       setVerify({});
       verifyEpochRef.current = {};
@@ -131,6 +131,19 @@ export default function SkillSyncPage() {
     });
   };
 
+  const toggleSourceTarget = (index: number, serviceName: string) => {
+    const current = form.sources[index];
+    if (!current) return;
+    const owner = targetOwnerSource(form.sources, serviceName, index);
+    if (owner >= 0) return;
+    setForm((prev) => ({
+      ...prev,
+      sources: prev.sources.map((item, i) =>
+        i === index ? { ...item, targetServices: toggleTargetService(item.targetServices ?? [], serviceName) } : item,
+      ),
+    }));
+  };
+
   const addSource = () => {
     if (form.sources.length >= SKILL_SYNC_SOURCE_LIMIT) return;
     setForm((prev) => ({ ...prev, sources: [...prev.sources, blankSource()] }));
@@ -140,10 +153,15 @@ export default function SkillSyncPage() {
     if (form.sources.length <= 1) return;
     const current = form.sources[index];
     if (!current) return;
-    if (!confirm("删除后该源已同步的技能不会被回收；重新添加同一地址与 namespace 将视为新源并重新推送。确认删除？")) return;
+    if (!confirm("删除后该源绑定的目标服务将被释放，已同步的技能不会被回收；重新添加同一地址与 namespace 将视为新源并重新推送。确认删除？")) return;
     const key = sourceKey(current, index);
     bumpEpoch(key);
     setForm((prev) => ({ ...prev, sources: prev.sources.filter((_, i) => i !== index) }));
+    setTargetSearches((prev) => {
+      const next: Record<string, string> = { ...prev };
+      delete next[key];
+      return next;
+    });
     setVerify((prev) => {
       const next: Record<string, SourceVerifyState> = { ...prev };
       delete next[key];
@@ -181,16 +199,16 @@ export default function SkillSyncPage() {
       setConfigConflict(false);
       return;
     }
-    const selected = dedupeTargets(form.targetServices ?? []);
+    const selected = allSourceTargets(form.sources);
     if (targetListGrew(config.targetServices ?? [], selected)) {
-      if (!confirm("新增目标服务后，下一轮将向该服务同步各同步源 namespace 下的全部技能，确认？")) return;
+      if (!confirm("新增目标服务后，下一轮将向对应目标服务同步所绑定同步源 namespace 下的全部技能，确认？")) return;
     }
     setSavingConfig(true);
     setConfigMsg("");
     setConfigConflict(false);
     try {
       await api.admin.skillSync.saveConfig(
-        buildConfigPayload({ sources: form.sources, targetServices: selected }, config),
+        buildConfigPayload({ sources: form.sources }, config),
       );
       setForm((prev) => ({
         ...prev,
@@ -220,10 +238,14 @@ export default function SkillSyncPage() {
     await loadConfig();
   };
 
-  const selectedTargets = dedupeTargets(form.targetServices ?? []);
-  const missingTargets = missingTargetServices(selectedTargets, services.map((service) => service.k8sName));
-  const visibleServices = filterTargetServices(services, targetSearch);
   const sourceLimitReached = form.sources.length >= SKILL_SYNC_SOURCE_LIMIT;
+  const knownServiceNames = services.map((service) => service.k8sName);
+  const targetOwnerLabels: Record<string, string> = {};
+  (config?.sources ?? []).forEach((item, index) => {
+    dedupeTargets(item.targetServices ?? []).forEach((name) => {
+      if (!(name in targetOwnerLabels)) targetOwnerLabels[name] = `同步源 #${index + 1}`;
+    });
+  });
 
   return (
     <div className="space-y-6" data-testid="skill-sync-page">
@@ -258,6 +280,10 @@ export default function SkillSyncPage() {
             const tone = verifyStateTone(state);
             const text = verifyStateText(state);
             const verifying = state?.phase === "verifying";
+            const sourceTargets = dedupeTargets(source.targetServices ?? []);
+            const missingTargets = missingTargetServices(sourceTargets, knownServiceNames);
+            const searchKeyword = targetSearches[key] ?? "";
+            const visibleServices = filterTargetServices(services, searchKeyword);
             return (
               <div
                 key={key}
@@ -340,6 +366,97 @@ export default function SkillSyncPage() {
                     />
                   </label>
                 </div>
+                <div className="mt-3 rounded-lg border border-gray-100 p-3">
+                  <h3 className="text-[13px] font-semibold">目标服务</h3>
+                  <p
+                    data-testid="sync-source-targets-hint"
+                    data-source-index={index}
+                    className="mt-1 text-xs text-gray-500"
+                  >
+                    {"该同步源只同步到下方所选的目标服务；一个目标服务只能绑定一个同步源。解绑、删除同步源或改绑不会回收已下发的技能。"}
+                  </p>
+                  <div
+                    data-testid="sync-source-targets-selected"
+                    data-source-index={index}
+                    className="mt-2 flex flex-wrap items-center gap-1.5"
+                  >
+                    {sourceTargets.map((name) => {
+                      const missing = missingTargets.includes(name);
+                      return (
+                        <span
+                          key={name}
+                          data-testid="sync-source-target-chip"
+                          data-source-index={index}
+                          data-missing={missing ? "1" : undefined}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] ${missing ? "border-red-200 bg-red-50 text-red-700" : "border-gray-200 bg-gray-50 text-gray-700"}`}
+                        >
+                          <span data-testid="sync-source-target-chip-name" className="font-mono">
+                            {missing ? `${name}（不存在）` : name}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid="sync-source-target-chip-remove"
+                            data-source-index={index}
+                            onClick={() => toggleSourceTarget(index, name)}
+                            className="text-gray-400 hover:text-gray-700"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      );
+                    })}
+                    {sourceTargets.length === 0 && (
+                      <span className="text-xs text-gray-400">至少选择一个目标服务</span>
+                    )}
+                  </div>
+                  <input
+                    data-testid="sync-source-target-search"
+                    data-source-index={index}
+                    value={searchKeyword}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setTargetSearches((prev) => ({ ...prev, [key]: value }));
+                    }}
+                    placeholder="搜索服务名"
+                    className="mt-2 w-full rounded border p-1.5 text-[13px] md:w-1/2"
+                  />
+                  {servicesMsg && <div className="mt-2 text-xs text-red-600">{servicesMsg}</div>}
+                  <div
+                    data-testid="sync-source-targets-picker"
+                    data-source-index={index}
+                    className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded border border-gray-100 p-2"
+                  >
+                    {visibleServices.map((service) => {
+                      const owner = targetOwnerSource(form.sources, service.k8sName, index);
+                      const bound = owner >= 0;
+                      return (
+                        <label
+                          key={service.k8sName}
+                          data-testid="sync-target-option"
+                          data-source-index={index}
+                          data-bound-source-index={bound ? owner : undefined}
+                          className={`flex items-center gap-2 rounded px-1 py-0.5 text-[13px] ${bound ? "cursor-not-allowed text-gray-400" : "cursor-pointer hover:bg-gray-50"}`}
+                        >
+                          <input
+                            data-testid="sync-target-option-checkbox"
+                            data-source-index={index}
+                            data-bound-source-index={bound ? owner : undefined}
+                            type="checkbox"
+                            disabled={bound}
+                            checked={sourceTargets.includes(service.k8sName)}
+                            onChange={() => toggleSourceTarget(index, service.k8sName)}
+                          />
+                          <span>
+                            {`${service.displayName || service.k8sName}（${service.status}）${bound ? ` · 已绑定同步源 #${owner + 1}` : ""}`}
+                          </span>
+                        </label>
+                      );
+                    })}
+                    {visibleServices.length === 0 && (
+                      <div className="p-2 text-center text-xs text-gray-400">没有匹配的服务</div>
+                    )}
+                  </div>
+                </div>
                 {text && (
                   <div
                     data-testid="sync-source-verify-result"
@@ -367,67 +484,6 @@ export default function SkillSyncPage() {
           )}
         </div>
 
-        <div className="mt-4 border-t border-gray-100 pt-3">
-          <h3 className="text-[13px] font-semibold">目标服务</h3>
-          <p data-testid="sync-targets-hint" className="mt-1 text-xs text-gray-500">
-            {"保存后同步器会自动同步各同步源 namespace 下的全部技能，并跟随 latest 标签追新版本。真实写入仍受集群环境变量 NACOS_SYNC_APPLY / NACOS_SYNC_ALLOWLIST / NACOS_SYNC_EVICT 控制，页面不可开关。"}
-          </p>
-          <div data-testid="sync-targets-selected" className="mt-2 flex flex-wrap items-center gap-1.5">
-            {selectedTargets.map((name) => {
-              const missing = missingTargets.includes(name);
-              return (
-                <span
-                  key={name}
-                  data-testid="sync-target-chip"
-                  data-missing={missing ? "1" : undefined}
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] ${missing ? "border-red-200 bg-red-50 text-red-700" : "border-gray-200 bg-gray-50 text-gray-700"}`}
-                >
-                  <span data-testid="sync-target-chip-name" className="font-mono">{missing ? `${name}（不存在）` : name}</span>
-                  <button
-                    type="button"
-                    data-testid="sync-target-chip-remove"
-                    onClick={() => setForm((prev) => ({ ...prev, targetServices: toggleTargetService(prev.targetServices, name) }))}
-                    className="text-gray-400 hover:text-gray-700"
-                  >
-                    ×
-                  </button>
-                </span>
-              );
-            })}
-            {selectedTargets.length === 0 && (
-              <span className="text-xs text-gray-400">至少选择一个目标服务</span>
-            )}
-          </div>
-          <input
-            data-testid="sync-target-search"
-            value={targetSearch}
-            onChange={(e) => setTargetSearch(e.target.value)}
-            placeholder="搜索服务名"
-            className="mt-2 w-full rounded border p-1.5 text-[13px] md:w-1/2"
-          />
-          {servicesMsg && <div className="mt-2 text-xs text-red-600">{servicesMsg}</div>}
-          <div data-testid="sync-targets-picker" className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded border border-gray-100 p-2">
-            {visibleServices.map((service) => (
-              <label
-                key={service.k8sName}
-                data-testid="sync-target-option"
-                className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-[13px] hover:bg-gray-50"
-              >
-                <input
-                  data-testid="sync-target-option-checkbox"
-                  type="checkbox"
-                  checked={selectedTargets.includes(service.k8sName)}
-                  onChange={() => setForm((prev) => ({ ...prev, targetServices: toggleTargetService(prev.targetServices, service.k8sName) }))}
-                />
-                <span>{`${service.displayName || service.k8sName}（${service.status}）`}</span>
-              </label>
-            ))}
-            {visibleServices.length === 0 && (
-              <div className="p-2 text-center text-xs text-gray-400">没有匹配的服务</div>
-            )}
-          </div>
-        </div>
-
         <div className="mt-3 flex gap-2">
           <Btn kind="pri" testid="sync-config-save" disabled={savingConfig || !config} onClick={saveConfig}>保存</Btn>
           {configConflict && (
@@ -444,6 +500,7 @@ export default function SkillSyncPage() {
               <thead>
                 <tr className="border-b border-gray-200 bg-gray-50 text-left text-xs text-gray-500">
                   <th className="p-2">服务</th>
+                  <th className="p-2">同步源</th>
                   <th className="p-2">storageType</th>
                   <th className="p-2">syncEnabled</th>
                 </tr>
@@ -452,13 +509,14 @@ export default function SkillSyncPage() {
                 {(targets?.targets ?? []).map((target) => (
                   <tr key={target.service} className="border-b border-gray-100 last:border-0">
                     <td className="p-2 font-mono text-[12px]">{target.service}</td>
+                    <td className="p-2" data-testid="sync-target-owner">{targetOwnerLabels[target.service] ?? "—"}</td>
                     <td className="p-2">{target.storageType}</td>
                     <td className="p-2">{target.syncEnabled ? "是" : "否"}</td>
                   </tr>
                 ))}
                 {(targets?.targets ?? []).length === 0 && (
                   <tr>
-                    <td colSpan={3} className="p-4 text-center text-sm text-gray-400">暂无生效目标</td>
+                    <td colSpan={4} className="p-4 text-center text-sm text-gray-400">暂无生效目标</td>
                   </tr>
                 )}
               </tbody>
