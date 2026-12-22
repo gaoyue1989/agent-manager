@@ -91,6 +91,13 @@ func main() {
 	})
 	// 身份与模型下发装配：introspect JWT 校验密钥 + running 后模型连接异步下发（M5）
 	core.JWTSecret = cfg.JWTSecret
+	if cfg.SkillSyncSecretKey != "" {
+		core.SkillSyncSecretKey = cfg.SkillSyncSecretKey
+	} else if cfg.AuthToken != "" {
+		core.SkillSyncSecretKey = cfg.AuthToken
+	} else {
+		core.SkillSyncSecretKey = cfg.JWTSecret
+	}
 	core.OnServiceRunning = core.DeliverPendingForService
 	// OpenViking 记忆供给（openviking-memory-integration-design §5/§11.1）：root key 仅
 	// 控制面持有；总开关关闭或 BaseURL/RootKey 缺任一即 nil（平台未启用，发布链路零接触，

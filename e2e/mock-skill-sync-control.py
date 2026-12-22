@@ -4,12 +4,13 @@
 模拟 platform-backend 的 /api/v1/admin/skill-sync/* 与目标服务的写入口，供本地 e2e 使用：
 
   GET    /api/v1/admin/skill-sync/targets    目标与绑定（信封 data.targets）
+  GET    /api/v1/admin/skill-sync/runtime    运行时配置 + 目标（信封 data.config/data.targets）
   GET    /api/v1/admin/skill-sync/cursor     游标（信封 data.rows，支持 namespace/skill/state 过滤）
   PUT    /api/v1/admin/skill-sync/cursor     游标 upsert（全字段覆盖，按 (namespace,skillName,target) 归并）
   POST   /skills/batch                       目标服务批量写入（multipart 字段 files）
   DELETE /skills/{name}                      目标服务删除（淘汰路径）
   GET    /__stats                            计数、请求明细与当前游标行
-  POST   /__preset                           设置 targets/cursors 与故障队列
+  POST   /__preset                           设置 targets/runtime/cursors 与故障队列
   POST   /__reset                            清空全部状态
 
 用法：python3 mock-skill-sync-control.py [port]
@@ -24,6 +25,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 18849
 
 TARGETS_PATH = "/api/v1/admin/skill-sync/targets"
+RUNTIME_PATH = "/api/v1/admin/skill-sync/runtime"
 CURSOR_PATH = "/api/v1/admin/skill-sync/cursor"
 SKILLS_PREFIX = "/skills/"
 STATS_PATH = "/__stats"
@@ -37,6 +39,9 @@ LOCK = threading.Lock()
 def fresh_state():
     return {
         "targets": [],
+        "runtimeConfig": None,
+        "runtimeStatus": 0,
+        "runtimeCalls": 0,
         "cursorIndex": {},
         "batchFailures": [],
         "deleteFailures": [],
@@ -70,6 +75,8 @@ def snapshot():
         names = [name for batch in STATE["batchBatches"] for name in batch]
         return {
             "targets": STATE["targetsCalls"],
+            "runtimeCalls": STATE["runtimeCalls"],
+            "runtimeConfig": STATE["runtimeConfig"],
             "cursorGet": STATE["cursorGets"],
             "cursorPut": STATE["cursorPuts"],
             "batch": STATE["batchCalls"],
@@ -160,6 +167,24 @@ class Handler(BaseHTTPRequestHandler):
                 "targets": targets,
             })
             return
+        if parsed.path == RUNTIME_PATH:
+            self._record_auth()
+            with LOCK:
+                STATE["runtimeCalls"] += 1
+                status = STATE["runtimeStatus"]
+                config = STATE["runtimeConfig"]
+                targets = list(STATE["targets"])
+            if status:
+                self._json({"code": status, "message": "injected"}, status=int(status))
+                return
+            self._envelope({
+                "schemaVersion": 1,
+                "generatedAt": "2026-01-01T00:00:00Z",
+                "configVersion": 1 if config else 0,
+                "config": config,
+                "targets": targets,
+            })
+            return
         if parsed.path == CURSOR_PATH:
             self._record_auth()
             query = parse_qs(parsed.query)
@@ -246,6 +271,8 @@ class Handler(BaseHTTPRequestHandler):
             STATE["deleteFailures"] = list(payload.get("deleteFailures", []))
             STATE["batchReadOnly"] = bool(payload.get("batchReadOnly", False))
             STATE["deleteReadOnly"] = bool(payload.get("deleteReadOnly", False))
+            STATE["runtimeConfig"] = payload.get("runtime", None)
+            STATE["runtimeStatus"] = int(payload.get("runtimeStatus", 0))
 
     def _handle_batch(self, body):
         content_type = self.headers.get("Content-Type", "")

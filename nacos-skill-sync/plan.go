@@ -30,6 +30,7 @@ const (
 	upstreamResultConfig  = "config"
 	upstreamResultRetry   = "retry"
 	upstreamResultError   = "error"
+	upstreamResultIdle    = "idle"
 	upstreamNotOnline     = "version_not_online"
 	gateReasonConflict    = "binding_conflict"
 	reasonNotAllowlisted  = "not_allowlisted"

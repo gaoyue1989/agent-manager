@@ -48,7 +48,7 @@ func newTestServer(t *testing.T) (*gin.Engine, *service.Core, *k8sclient.FakeK8s
 		&store.User{}, &store.Workspace{}, &store.WorkspaceMember{}, &store.ApiKey{},
 		&store.ModelConnection{}, &store.ModelDelivery{}, &store.McpConnector{}, &store.AgentIntegration{},
 		&store.Skill{}, &store.SkillVersion{}, &store.SkillRelease{}, &store.SkillMarketSource{}, &store.SkillMarketItem{},
-		&store.NacosSkillCursor{}, &store.ServiceSkillBinding{}); err != nil {
+		&store.NacosSkillCursor{}, &store.ServiceSkillBinding{}, &store.NacosSkillSyncConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	dir, _ := os.MkdirTemp("", "oaffs-*")
@@ -62,6 +62,7 @@ func newTestServer(t *testing.T) (*gin.Engine, *service.Core, *k8sclient.FakeK8s
 		RegisterRetry:   0,
 	})
 	core.JWTSecret = "test-secret"
+	core.SkillSyncSecretKey = "test-secret"
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	Register(r, core, nil, "", "test-secret")

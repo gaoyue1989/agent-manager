@@ -64,7 +64,8 @@ func (f *fakeProxyClient) Download(ctx context.Context, namespace, skillName, ve
 
 type fakeControlClient struct {
 	targets      TargetsResponse
-	targetsErr   error
+	runtime      *RuntimeResponse
+	runtimeErr   error
 	cursors      []Cursor
 	cursorsErr   error
 	upsertErr    error
@@ -73,12 +74,16 @@ type fakeControlClient struct {
 	cursorFilter CursorFilter
 }
 
-func (f *fakeControlClient) Targets(ctx context.Context) (TargetsResponse, error) {
+func (f *fakeControlClient) Runtime(ctx context.Context) (RuntimeResponse, error) {
 	f.targetCalls++
-	if f.targetsErr != nil {
-		return TargetsResponse{}, f.targetsErr
+	out := RuntimeResponse{SchemaVersion: 1, Targets: f.targets.Targets}
+	if f.runtime != nil {
+		out = *f.runtime
+		if out.Targets == nil {
+			out.Targets = []Target{}
+		}
 	}
-	return f.targets, nil
+	return out, f.runtimeErr
 }
 
 func (f *fakeControlClient) Cursors(ctx context.Context, filter CursorFilter) ([]Cursor, error) {
@@ -190,6 +195,21 @@ func newRoundSyncer(cfg Config, proxy ProxyClient, control ControlClient, writer
 		metrics: NewMetrics(),
 		log:     log.New(buffer, "", 0),
 	}
+	syncer.envProxy, syncer.envProxyOK = settingsFromEnv(cfg)
+	if !syncer.envProxyOK {
+		syncer.envProxy = proxySettings{
+			BaseURL:   "http://proxy.test:18080",
+			Username:  "proxy-user",
+			Password:  cfg.ProxyPassword,
+			Namespace: cfg.Namespace,
+			Timeout:   cfg.ProxyTimeout,
+		}
+		syncer.envProxyOK = true
+	}
+	syncer.envProxy = normalizeProxySettings(syncer.envProxy)
+	syncer.proxyFingerprint = syncer.envProxy.fingerprint()
+	syncer.runtimeSource = runtimeSourceEnv
+	syncer.buildProxy = func(proxySettings) ProxyClient { return proxy }
 	return syncer, buffer
 }
 
@@ -197,10 +217,12 @@ func controlStub(t *testing.T, targets []interface{}) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasSuffix(r.URL.Path, "/targets"):
+		case strings.HasSuffix(r.URL.Path, "/runtime"):
 			writeControlEnvelope(t, w, map[string]interface{}{
 				"schemaVersion": 1,
 				"generatedAt":   "2026-01-01T00:00:00Z",
+				"configVersion": 0,
+				"config":        nil,
 				"targets":       targets,
 			})
 		case strings.HasSuffix(r.URL.Path, "/cursor"):
@@ -329,7 +351,7 @@ func TestJitterWithinBounds(t *testing.T) {
 	}
 }
 
-func TestMetricsRenderListsAllNineMetrics(t *testing.T) {
+func TestMetricsRenderListsAllTenMetrics(t *testing.T) {
 	metrics := NewMetrics()
 	metrics.CycleTotal("ok")
 	metrics.CycleDuration(2 * time.Second)
@@ -340,6 +362,7 @@ func TestMetricsRenderListsAllNineMetrics(t *testing.T) {
 	metrics.UpstreamTotal("ok")
 	metrics.TargetUnavailable("not_s3")
 	metrics.BatchTotal("oaf-demo", "ok")
+	metrics.ConfigVersion(2)
 	text := metrics.Render()
 	names := []string{
 		"nacos_skill_sync_cycle_total",
@@ -351,6 +374,7 @@ func TestMetricsRenderListsAllNineMetrics(t *testing.T) {
 		"nacos_skill_sync_upstream_total",
 		"nacos_skill_sync_target_unavailable_total",
 		"nacos_skill_sync_batch_total",
+		"nacos_skill_sync_config_version",
 	}
 	for _, name := range names {
 		if !strings.Contains(text, "# TYPE "+name+" ") {
@@ -359,6 +383,9 @@ func TestMetricsRenderListsAllNineMetrics(t *testing.T) {
 	}
 	if !strings.Contains(text, "nacos_skill_sync_targets 3") {
 		t.Fatalf("rendered metrics missing targets gauge:\n%s", text)
+	}
+	if !strings.Contains(text, "nacos_skill_sync_config_version 2") {
+		t.Fatalf("rendered metrics missing config version gauge:\n%s", text)
 	}
 	if !strings.Contains(text, "nacos_skill_sync_last_success_timestamp_seconds 1700000000") {
 		t.Fatalf("rendered metrics missing last success gauge:\n%s", text)
@@ -426,19 +453,24 @@ func TestRunWithOnceFailureExitsOne(t *testing.T) {
 	}
 }
 
-func TestRunWithMissingProxyBaseURLExitsZero(t *testing.T) {
+func TestRunWithNoProxyConfigAndNoControlConfigGoesIdle(t *testing.T) {
+	server := controlStub(t, []interface{}{})
 	env := validEnv()
 	delete(env, envProxyBaseURL)
+	delete(env, envProxyUsername)
+	delete(env, envProxyPassword)
+	env[envControlURL] = server.URL
+	env[envOnce] = "true"
 	env[envLog] = filepath.Join(t.TempDir(), "sync.log")
 	if code := runWith(envGetter(env)); code != 0 {
-		t.Fatalf("exit code = %d, want 0", code)
+		t.Fatalf("exit code = %d, want 0 for an idle round", code)
 	}
 	content, err := os.ReadFile(env[envLog])
 	if err != nil {
 		t.Fatalf("read log: %v", err)
 	}
-	if !strings.Contains(string(content), "nacos skill sync disabled, exiting") {
-		t.Fatalf("disabled log line missing: %q", string(content))
+	if !strings.Contains(string(content), "action=config_missing") {
+		t.Fatalf("idle round log missing config_missing: %q", string(content))
 	}
 }
 

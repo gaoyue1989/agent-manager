@@ -10,11 +10,11 @@
 
 | env | 默认 | 说明 |
 |---|---|---|
-| `NACOS_SYNC_PROXY_BASE_URL` | — | 代理基址，必须 `http(s)://`；**为空 = 组件禁用，打一行日志退出 0**（唯一禁用判据） |
-| `NACOS_SYNC_PROXY_USERNAME` | — | 代理侧 Nacos 只读账号；为空同样按禁用退 0 |
-| `NACOS_SYNC_PROXY_PASSWORD` | — | 代理侧账号口令；为空同样按禁用退 0；**永不入日志、永不入 query** |
+| `NACOS_SYNC_PROXY_BASE_URL` | — | 代理基址，必须 `http(s)://`；**可选兜底**：为空时不报错，等控制面页面配置；两者都没有则进 idle 轮 |
+| `NACOS_SYNC_PROXY_USERNAME` | — | 代理侧 Nacos 只读账号；与 baseUrl/口令三者缺任一 → 无兜底（idle） |
+| `NACOS_SYNC_PROXY_PASSWORD` | — | 代理侧账号口令；**永不入日志、永不入 query** |
 | `NACOS_SYNC_NAMESPACE` | `public` | 全局同步命名空间（绑定条目 `skill_namespace` 为空时的默认值）；空串取 `public`，不退出 |
-| `NACOS_SYNC_PROXY_TIMEOUT` | `30s` | 对代理的单请求超时；**必须 > 20s**，否则配置非法退出 1 |
+| `NACOS_SYNC_PROXY_TIMEOUT` | `30s` | 对代理的单请求超时；**必须 > 20s**，否则配置非法退出 1（仅 env 兜底生效时用到） |
 | `NACOS_SYNC_CONTROL_URL` | — | backend 基址，必填 |
 | `NACOS_SYNC_CONTROL_TOKEN` | — | `Authorization: Bearer` 令牌（与 backend `AUTH_TOKEN` 同值），必填 |
 | `NACOS_SYNC_INTERVAL` | `60s` | 轮次间隔，≥ 10s |
@@ -31,7 +31,26 @@
 | `NACOS_SYNC_ONCE` | `false` | 跑一轮即退出（CronJob / e2e）；本轮失败退出码 1 |
 | `NACOS_SYNC_LOG` | `stderr` | `stderr` 或可写文件路径 |
 
-校验顺序：先禁用判据（退出 0），再逐个变量合法性（`invalid configuration: ...`，退出 1）。启动日志只打 `hasProxyCreds=true proxyUserLen=N`，不打印用户名与口令。
+校验顺序：逐个变量合法性（`invalid configuration: ...`，退出 1）；`NACOS_SYNC_CONTROL_URL` / `NACOS_SYNC_CONTROL_TOKEN` 必填（拿不到控制面就永远拿不到配置），`NACOS_SYNC_PROXY_*` 三项可选。启动日志只打 `hasProxyCreds=<bool> proxyUserLen=N`，不打印用户名与口令。
+
+## 运行时配置
+
+同步源的连接四元组（baseUrl / namespace / username / password）+ 超时以**页面配置为准**：`/admin/skill-sync` 页面保存 → backend 落 `nacos_skill_sync_config`（口令 AES-256-GCM 加密）→ 同步器每轮开头拉一次 `GET /api/v1/admin/skill-sync/runtime`（`config` + `targets` 一次取回）。
+
+| 项 | 语义 |
+|---|---|
+| 优先级 | 页面配置（存在则整组生效）> env（整组兜底）> idle；不做逐字段混用 |
+| 生效延迟 | ≤ `NACOS_SYNC_INTERVAL` + `NACOS_SYNC_JITTER`（默认约 70s）；不改 env、不重启 Pod |
+| 热更新 | 配置指纹（baseUrl/username/password/namespace/timeout 的哈希）变化才重建代理客户端；日志 `action=config_applied gateReason=<control\|env> revision=<configVersion> pin=<指纹> namespace=<生效 ns>`。env 兜底在启动期已建好客户端，故首轮 env 路径不重复打 `config_applied`（生效配置见启动日志 `proxyBase= hasProxyCreds=`） |
+| 页面配置非法 | **本轮 fail-closed**：不调代理、不写游标、不回落 env；日志 `action=config_invalid`、`upstream_total{result="config"}`、`cycle_total{result="error"}` |
+| runtime 拉取失败（网络 / 5xx / 解码） | **本轮中止** + 退避，且**不沿用上一轮的有效配置** |
+| runtime 404 / 405 | 视为「控制面不提供页面配置」→ 走 env 兜底（无 env 则 idle）；同时回落 `GET /targets` 取目标，升级窗口与旧 backend 下继续可用 |
+| 无页面配置 + 无 env | **idle 轮**：零代理调用、零游标写入、进程不退出；日志 `action=config_missing`、`cycle_total{result="idle"}` |
+| 写闸 | `NACOS_SYNC_APPLY` / `ALLOWLIST` / `EVICT` 与调度参数**仍只由 env 决定**，页面不可写 |
+
+页面配置的密钥材料在 backend 侧：`SKILL_SYNC_SECRET_KEY`（未配置时回退 `AUTH_TOKEN` → `JWT_SECRET`）。**轮换**任一者后已存密文不可解 → `/runtime` 返回 500 → 同步器 fail-closed（日志 `action=config_invalid` 或 runtime 错误），页面仍能读到脱敏视图，重存一次口令即可恢复。
+
+只读端点约定：`GET /config` 永不返回口令（只 `passwordConfigured`）；`GET /runtime` 是唯一返回明文的端点，仅同步器消费。
 
 ## 命名空间语义
 
@@ -41,7 +60,7 @@
 | L1 | `service_skill_bindings.skill_namespace` | 非空 = 覆盖 L0；空串 = 继承 L0 | `''` |
 | L2 | `nacos_skill_cursor.namespace` | 恒存解析后的 effective 值（永不为空） | — |
 
-解析在同步器侧完成：`effective = ref.namespace 非空 ? ref.namespace : cfg.Namespace`。backend 只透出绑定行里的字面量（含 `""`），不持有全局默认值。改 `NACOS_SYNC_NAMESPACE` 会产生一批新游标行 → 全部技能判为需下载并重推一次。
+解析在同步器侧完成：`effective = ref.namespace 非空 ? ref.namespace : cfg.Namespace`。backend 只透出绑定行里的字面量（含 `""`），不持有全局默认值。改 `NACOS_SYNC_NAMESPACE`（或页面配置里的默认 namespace）会产生一批新游标行 → 全部技能判为需下载并重推一次。
 
 ## Secret
 
@@ -89,7 +108,9 @@ bash e2e/nacos-skill-sync-e2e.sh
 ## 观测与告警
 
 - `nacos_skill_sync_last_success_timestamp_seconds` 超过 15 分钟不更新 → Stalled（代理不可达 / 鉴权失败 / 控制面不可用）。
-- `nacos_skill_sync_cycle_total{result="error"}` 持续增长 → 查日志 `action=round_aborted` / `targets` / `cursors`。
+- `nacos_skill_sync_config_version` → 当前生效的页面配置版本；`0` = 未使用页面配置（env 兜底或 idle 轮，两种情形都会显式写 0，control→idle 不残留旧值）。版本长时间不变说明页面保存未生效。
+- `nacos_skill_sync_cycle_total{result="idle"}` 持续增长 → 没有可用配置（页面未保存且 env 兜底不完整），查日志 `action=config_missing`。
+- `nacos_skill_sync_cycle_total{result="error"}` 持续增长 → 查日志 `action=round_aborted` / `targets` / `cursors` / `config_invalid`。
 - `nacos_skill_sync_target_unavailable_total{reason="read_only"}` > 0 → 目标服务处于只读档，本批已记 `skipped_not_s3`，开写后下一轮自动重推。
 - `nacos_skill_sync_pending` 长期不降 → dry-run 未开写、白名单漏配或条目 `mode` 不是 `apply`。
 - `nacos_skill_sync_upstream_total{result="disabled"|"version_not_online"}` → 上游被停用或 pinned 版本不在线，同步器按闸拦截、一个游标字段都不写。
@@ -97,7 +118,7 @@ bash e2e/nacos-skill-sync-e2e.sh
 ## 回滚
 
 - **关写**：`NACOS_SYNC_APPLY=false`（或清空白名单）→ 下一轮起只报告；已推送的技能不受影响。
-- **停组件**：`NACOS_SYNC_PROXY_BASE_URL` 置空 → 打一行日志退出 0（唯一禁用判据）；或删 Deployment。
+- **停组件**：删 Deployment（或把页面配置与 `NACOS_SYNC_PROXY_*` 同时清空 → 进程留在 idle 轮，零代理调用、零游标写入）。
 - **摘单个技能**：控制面 `PUT /api/v1/admin/skill-sync/bindings` 去掉该绑定。注意同步器**不会**因为绑定被删而删除目标服务上的技能——需要时由运维在目标服务侧 `DELETE /skills/{name}` 并清理游标行。
 
 ## 故障处置

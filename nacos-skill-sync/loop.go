@@ -37,20 +37,36 @@ type Syncer struct {
 	cycle    int
 	round    func(context.Context) (CycleReport, error)
 	wait     func(context.Context, time.Duration)
+
+	envProxy         proxySettings
+	envProxyOK       bool
+	buildProxy       func(proxySettings) ProxyClient
+	proxyFingerprint string
+	runtimeSource    string
+	configVersion    int64
 }
 
 func buildSyncer(cfg Config, metrics *Metrics, logger *log.Logger) *Syncer {
-	proxy := newProxyHTTPClient(cfg)
-	proxy.onRetry = func() { metrics.UpstreamTotal(upstreamResultRetry) }
-	return &Syncer{
+	syncer := &Syncer{
 		cfg:     cfg,
-		proxy:   proxy,
 		control: newControlClient(cfg),
 		writer:  newBatchWriter(cfg),
 		metrics: metrics,
 		log:     logger,
 		wait:    sleepCtx,
 	}
+	syncer.buildProxy = func(settings proxySettings) ProxyClient {
+		client := newProxyHTTPClient(settings)
+		client.onRetry = func() { metrics.UpstreamTotal(upstreamResultRetry) }
+		return client
+	}
+	syncer.envProxy, syncer.envProxyOK = settingsFromEnv(cfg)
+	if syncer.envProxyOK {
+		syncer.proxy = syncer.buildProxy(syncer.envProxy)
+		syncer.proxyFingerprint = syncer.envProxy.fingerprint()
+		syncer.runtimeSource = runtimeSourceEnv
+	}
+	return syncer
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) {
@@ -165,25 +181,83 @@ func (s *Syncer) finishCycle(report *CycleReport, started time.Time, result stri
 	}
 }
 
+func (s *Syncer) resolveRuntime(resp RuntimeResponse) (proxySettings, bool, error) {
+	if resp.Config != nil {
+		settings, err := settingsFromControl(resp.Config)
+		if err != nil {
+			return proxySettings{}, false, err
+		}
+		return settings, true, nil
+	}
+	if s.envProxyOK {
+		return s.envProxy, true, nil
+	}
+	return proxySettings{}, false, nil
+}
+
+func (s *Syncer) applySettings(next proxySettings, version int64) {
+	fingerprint := next.fingerprint()
+	if s.proxy != nil && fingerprint == s.proxyFingerprint {
+		return
+	}
+	s.proxy = s.buildProxy(next)
+	s.proxyFingerprint = fingerprint
+	s.runtimeSource = sourceOf(version)
+	s.cfg.ProxyBaseURL = next.BaseURL
+	s.cfg.ProxyUsername = next.Username
+	s.cfg.ProxyPassword = next.Password
+	s.cfg.Namespace = next.Namespace
+	s.cfg.ProxyTimeout = next.Timeout
+	s.configVersion = version
+	s.writeLog(logEntry{
+		action:     "config_applied",
+		gateReason: s.runtimeSource,
+		revision:   strconv.FormatInt(version, 10),
+		pin:        fingerprint,
+		namespace:  next.Namespace,
+		durationMs: durationMillis(next.Timeout),
+	})
+}
+
 func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 	started := time.Now()
 	report := CycleReport{}
 	s.cycle++
 	roundCtx, cancel := context.WithTimeout(ctx, s.cfg.RoundTimeout)
 	defer cancel()
-	targetsResponse, err := s.control.Targets(roundCtx)
+	runtime, err := s.control.Runtime(roundCtx)
+	if errors.Is(err, ErrRuntimeUnsupported) {
+		runtime.Config = nil
+		err = nil
+	}
 	if err != nil {
 		s.finishCycle(&report, started, upstreamResultError, 0)
 		s.writeLog(logEntry{level: levelError, action: "targets", err: err.Error()})
 		return report, err
 	}
-	s.metrics.Targets(len(targetsResponse.Targets))
-	if len(targetsResponse.Targets) == 0 {
+	next, ok, resolveErr := s.resolveRuntime(runtime)
+	if resolveErr != nil {
+		s.metrics.UpstreamTotal(upstreamResultConfig)
+		s.finishCycle(&report, started, upstreamResultError, 0)
+		s.writeLog(logEntry{level: levelError, action: "config_invalid", err: resolveErr.Error()})
+		return report, resolveErr
+	}
+	if !ok {
+		s.runtimeSource = ""
+		s.metrics.ConfigVersion(0)
+		s.writeLog(logEntry{action: "config_missing", durationMs: durationMillis(time.Since(started))})
+		s.finishCycle(&report, started, upstreamResultIdle, 0)
+		return report, nil
+	}
+	s.applySettings(next, runtime.ConfigVersion)
+	s.metrics.ConfigVersion(runtime.ConfigVersion)
+	s.metrics.Targets(len(runtime.Targets))
+	if len(runtime.Targets) == 0 {
 		s.writeLog(logEntry{action: "targets_empty", durationMs: durationMillis(time.Since(started))})
 		s.finishCycle(&report, started, upstreamResultOK, 0)
 		return report, nil
 	}
-	report.Targets = len(targetsResponse.Targets)
+	report.Targets = len(runtime.Targets)
 	cursors, err := s.control.Cursors(roundCtx, CursorFilter{})
 	if err != nil {
 		s.finishCycle(&report, started, upstreamResultError, 0)
@@ -192,8 +266,8 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 	}
 	index := newCursorIndex(cursors)
 	changes := newCursorChanges()
-	ordered := make([]Target, len(targetsResponse.Targets))
-	copy(ordered, targetsResponse.Targets)
+	ordered := make([]Target, len(runtime.Targets))
+	copy(ordered, runtime.Targets)
 	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Service < ordered[j].Service })
 	for _, target := range ordered {
 		if err := s.syncTarget(roundCtx, target, index, changes, &report); err != nil {

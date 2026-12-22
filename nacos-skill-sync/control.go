@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,12 +14,29 @@ import (
 
 const (
 	targetsPath          = "/api/v1/admin/skill-sync/targets"
+	runtimePath          = "/api/v1/admin/skill-sync/runtime"
 	cursorPath           = "/api/v1/admin/skill-sync/cursor"
 	controlBatchRows     = 200
 	maxControlBodyBytes  = int64(16) << 20
 	controlSchemaVersion = 1
 	errorSnippetLimit    = 256
 )
+
+var ErrRuntimeUnsupported = errors.New("control runtime endpoint not available")
+
+type controlStatusError struct {
+	Status int
+	Path   string
+	Body   string
+}
+
+func (e *controlStatusError) Error() string {
+	return fmt.Sprintf("control %s: status %d body=%s", e.Path, e.Status, e.Body)
+}
+
+func (e *controlStatusError) unsupported() bool {
+	return e.Status == http.StatusNotFound || e.Status == http.StatusMethodNotAllowed
+}
 
 type Target struct {
 	Service     string     `json:"service"`
@@ -44,6 +62,22 @@ type TargetsResponse struct {
 	Targets       []Target `json:"targets"`
 }
 
+type RuntimeConfig struct {
+	ProxyBaseURL string `json:"proxyBaseUrl"`
+	Namespace    string `json:"namespace"`
+	Username     string `json:"username"`
+	Password     string `json:"password"`
+	ProxyTimeout string `json:"proxyTimeout"`
+}
+
+type RuntimeResponse struct {
+	SchemaVersion int            `json:"schemaVersion"`
+	GeneratedAt   string         `json:"generatedAt"`
+	ConfigVersion int64          `json:"configVersion"`
+	Config        *RuntimeConfig `json:"config"`
+	Targets       []Target       `json:"targets"`
+}
+
 type Cursor struct {
 	Namespace       string `json:"namespace"`
 	SkillName       string `json:"skillName"`
@@ -64,7 +98,7 @@ type CursorFilter struct {
 }
 
 type ControlClient interface {
-	Targets(ctx context.Context) (TargetsResponse, error)
+	Runtime(ctx context.Context) (RuntimeResponse, error)
 	Cursors(ctx context.Context, filter CursorFilter) ([]Cursor, error)
 	UpsertCursors(ctx context.Context, rows []Cursor) (int, error)
 }
@@ -122,7 +156,7 @@ func (c *controlHTTPClient) do(ctx context.Context, method, path string, query u
 		return nil, fmt.Errorf("control %s %s: read: %w", method, path, err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("control %s %s: status %d body=%s", method, path, response.StatusCode, snippet(raw))
+		return nil, &controlStatusError{Status: response.StatusCode, Path: method + " " + path, Body: snippet(raw)}
 	}
 	var envelope controlEnvelope
 	if err := json.Unmarshal(raw, &envelope); err != nil {
@@ -142,19 +176,43 @@ func snippet(raw []byte) string {
 	return trimmed
 }
 
-func (c *controlHTTPClient) Targets(ctx context.Context) (TargetsResponse, error) {
-	out := TargetsResponse{}
-	data, err := c.do(ctx, http.MethodGet, targetsPath, nil, nil)
+func (c *controlHTTPClient) Runtime(ctx context.Context) (RuntimeResponse, error) {
+	out := RuntimeResponse{}
+	data, err := c.do(ctx, http.MethodGet, runtimePath, nil, nil)
 	if err != nil {
+		var statusErr *controlStatusError
+		if errors.As(err, &statusErr) && statusErr.unsupported() {
+			targets, targetsErr := c.targets(ctx)
+			if targetsErr != nil {
+				return out, fmt.Errorf("control runtime unsupported (status %d), targets fallback failed: %w", statusErr.Status, targetsErr)
+			}
+			out.Targets = targets
+			return out, fmt.Errorf("%w: status %d", ErrRuntimeUnsupported, statusErr.Status)
+		}
 		return out, err
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
-		return out, fmt.Errorf("decode targets: %w", err)
+		return RuntimeResponse{}, fmt.Errorf("decode runtime: %w", err)
 	}
 	if out.Targets == nil {
 		out.Targets = []Target{}
 	}
 	return out, nil
+}
+
+func (c *controlHTTPClient) targets(ctx context.Context) ([]Target, error) {
+	out := TargetsResponse{}
+	data, err := c.do(ctx, http.MethodGet, targetsPath, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode targets: %w", err)
+	}
+	if out.Targets == nil {
+		out.Targets = []Target{}
+	}
+	return out.Targets, nil
 }
 
 func (c *controlHTTPClient) Cursors(ctx context.Context, filter CursorFilter) ([]Cursor, error) {
