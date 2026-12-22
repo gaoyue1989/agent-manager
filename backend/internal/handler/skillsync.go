@@ -68,5 +68,42 @@ func registerSkillSync(g *gin.RouterGroup, core *service.Core) {
 			}
 			OK(c, gin.H{"count": count, "targets": targets})
 		})
+		sg.GET("/bindings", func(c *gin.Context) {
+			rows, err := core.SkillSyncBindings()
+			if err != nil {
+				mapError(c, err)
+				return
+			}
+			OK(c, gin.H{"schemaVersion": 1, "bindings": rows})
+		})
+		sg.GET("/config", func(c *gin.Context) {
+			view, err := core.SkillSyncConfig()
+			if err != nil {
+				mapError(c, err)
+				return
+			}
+			OK(c, view)
+		})
+		sg.PUT("/config", func(c *gin.Context) {
+			var body service.SkillSyncConfigInput
+			if err := c.ShouldBindJSON(&body); err != nil {
+				Fail(c, http.StatusBadRequest, err.Error())
+				return
+			}
+			view, err := core.SkillSyncPutConfig(body, c.GetString("username"))
+			if err != nil {
+				mapError(c, err)
+				return
+			}
+			OK(c, view)
+		})
+		sg.GET("/runtime", func(c *gin.Context) {
+			view, err := core.SkillSyncRuntime()
+			if err != nil {
+				mapError(c, err)
+				return
+			}
+			OK(c, view)
+		})
 	}
 }

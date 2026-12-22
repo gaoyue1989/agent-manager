@@ -56,6 +56,8 @@ type Config struct {
 
 	AuthToken string // 非空时启用 Bearer 校验（存量运维 API + MCP + admin 兼容通道）
 
+	SkillSyncSecretKey string
+
 	// JWTSecret 登录 token 签发/校验密钥（控制面拆分 M0；为空启动 fail-fast）
 	JWTSecret string
 	// AdminInitUser / AdminInitPassword 首个 admin 种子（仅 users 表为空时生效，幂等；
@@ -112,6 +114,7 @@ func Load() (*Config, error) {
 		DeploymentTemplate:  envStr("DEPLOYMENT_TEMPLATE", ""),
 		IngressTemplate:     envStr("INGRESS_TEMPLATE", ""),
 		AuthToken:           envStr("AUTH_TOKEN", ""),
+		SkillSyncSecretKey:  envStr("SKILL_SYNC_SECRET_KEY", ""),
 		JWTSecret:           envStr("JWT_SECRET", ""),
 		AdminInitUser:       envStr("ADMIN_INIT_USER", ""),
 		AdminInitPassword:   envStr("ADMIN_INIT_PASSWORD", ""),

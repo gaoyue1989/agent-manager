@@ -51,7 +51,8 @@ func Open(dsn string) (*gorm.DB, error) {
 		&ModelConnection{}, &ModelDelivery{}, &McpConnector{}, &AgentIntegration{},
 		&Skill{}, &SkillVersion{}, &SkillRelease{}, &SkillMarketSource{}, &SkillMarketItem{},
 		&ExportOrderEntity{}, &ExportPackageMarkEntity{}, &WorkspaceRuntimeDefaultEntity{},
-		&SandboxPoolConfigEntity{}, &NacosSkillCursor{}, &ServiceSkillBinding{}); err != nil {
+		&SandboxPoolConfigEntity{}, &NacosSkillCursor{}, &ServiceSkillBinding{},
+		&NacosSkillSyncConfig{}); err != nil {
 		return nil, err
 	}
 	return db, nil

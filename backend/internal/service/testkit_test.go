@@ -27,7 +27,8 @@ func newTestCore(t *testing.T) (*Core, *k8sfake.FakeK8s, func()) {
 		// Backfill 第 7 步（marker 回填，issue #234）查 export_orders，governance 测试经
 		// store.Backfill 间接触发）
 		&store.ExportOrderEntity{}, &store.ExportPackageMarkEntity{}, &store.WorkspaceRuntimeDefaultEntity{},
-		&store.SandboxPoolConfigEntity{}, &store.NacosSkillCursor{}, &store.ServiceSkillBinding{}); err != nil {
+		&store.SandboxPoolConfigEntity{}, &store.NacosSkillCursor{}, &store.ServiceSkillBinding{},
+		&store.NacosSkillSyncConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	sqlDB, _ := db.DB()
@@ -46,6 +47,7 @@ func newTestCore(t *testing.T) (*Core, *k8sfake.FakeK8s, func()) {
 		},
 	}
 	core.Packages = &PackageService{DB: db, FS: core.FS}
+	core.SkillSyncSecretKey = "test-secret"
 	cleanup := func() { os.RemoveAll(dir) }
 	return core, fk, cleanup
 }

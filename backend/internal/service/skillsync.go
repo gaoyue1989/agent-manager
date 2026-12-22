@@ -35,6 +35,16 @@ const (
 	skillSyncStateMissing    = "upstream_missing"
 	skillSyncStateEvicted    = "evicted"
 	skillSyncStateSkippedNot = "skipped_not_s3"
+
+	skillSyncConfigRowID         = uint(1)
+	skillSyncProxyBaseURLLimit   = 512
+	skillSyncUsernameLimit       = 128
+	skillSyncPasswordLimit       = 256
+	skillSyncTimeoutLimit        = 16
+	skillSyncOperatorLimit       = 64
+	skillSyncDefaultNamespace    = "public"
+	skillSyncDefaultProxyTimeout = 30 * time.Second
+	skillSyncMinProxyTimeout     = 20 * time.Second
 )
 
 var (
@@ -268,6 +278,14 @@ func validateSkillSyncCursorInput(input SkillSyncCursorInput) error {
 		return fmt.Errorf("appliedMd5 must be %d hex chars", skillSyncMD5Length)
 	}
 	return nil
+}
+
+func (c *Core) SkillSyncBindings() ([]store.ServiceSkillBinding, error) {
+	rows := []store.ServiceSkillBinding{}
+	if err := c.DB.Order("service_k8s_name asc, skill_namespace asc, skill_name asc").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 func (c *Core) SkillSyncPutBindings(in SkillSyncBindingsInput) (int, SkillSyncTargets, error) {

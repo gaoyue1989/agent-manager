@@ -25,6 +25,14 @@ func TestSkillSyncEndpointsRequireAdminAuth(t *testing.T) {
 		{"cursor_get_valid_token", http.MethodGet, "/api/v1/admin/skill-sync/cursor", "Bearer admin-token", http.StatusOK},
 		{"cursor_put_no_token", http.MethodPut, "/api/v1/admin/skill-sync/cursor", "", http.StatusUnauthorized},
 		{"bindings_put_no_token", http.MethodPut, "/api/v1/admin/skill-sync/bindings", "", http.StatusUnauthorized},
+		{"config_get_no_token", http.MethodGet, "/api/v1/admin/skill-sync/config", "", http.StatusUnauthorized},
+		{"config_put_no_token", http.MethodPut, "/api/v1/admin/skill-sync/config", "", http.StatusUnauthorized},
+		{"runtime_get_no_token", http.MethodGet, "/api/v1/admin/skill-sync/runtime", "", http.StatusUnauthorized},
+		{"bindings_get_no_token", http.MethodGet, "/api/v1/admin/skill-sync/bindings", "", http.StatusUnauthorized},
+		{"config_get_valid_token", http.MethodGet, "/api/v1/admin/skill-sync/config", "Bearer admin-token", http.StatusOK},
+		{"runtime_get_valid_token", http.MethodGet, "/api/v1/admin/skill-sync/runtime", "Bearer admin-token", http.StatusOK},
+		{"bindings_get_valid_token", http.MethodGet, "/api/v1/admin/skill-sync/bindings", "Bearer admin-token", http.StatusOK},
+		{"config_put_missing_version", http.MethodPut, "/api/v1/admin/skill-sync/config", "Bearer admin-token", http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -227,5 +235,167 @@ func TestSkillSyncRoutesBypassLegacyAuthMiddleware(t *testing.T) {
 	w2 := doReq(t, r, legacy)
 	if w2.Code != http.StatusOK {
 		t.Fatalf("legacy route without AUTH_TOKEN must stay open, got %d", w2.Code)
+	}
+}
+
+func TestSkillSyncConfigEndpointsNeverLeakPassword(t *testing.T) {
+	r, _, _, done := newTestServerToken(t, "admin-token")
+	defer done()
+	body := `{"proxyBaseUrl":"http://proxy.internal:18080","namespace":"public","username":"reader-ro","password":"page-pw-2","proxyTimeout":"30s","version":0}`
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/skill-sync/config", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("Content-Type", "application/json")
+	put := doReq(t, r, req)
+	if put.Code != http.StatusOK {
+		t.Fatalf("put status = %d, want 200 (body: %s)", put.Code, put.Body.String())
+	}
+	if strings.Contains(put.Body.String(), "page-pw-2") || strings.Contains(put.Body.String(), "v1:") {
+		t.Fatalf("put response leaks password material: %s", put.Body.String())
+	}
+	get := httptest.NewRequest(http.MethodGet, "/api/v1/admin/skill-sync/config", nil)
+	get.Header.Set("Authorization", "Bearer admin-token")
+	w := doReq(t, r, get)
+	if w.Code != http.StatusOK {
+		t.Fatalf("get status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "page-pw-2") || strings.Contains(w.Body.String(), "v1:") {
+		t.Fatalf("get response leaks password material: %s", w.Body.String())
+	}
+	data := decodeBody(t, w)["data"].(map[string]interface{})
+	if data["configured"] != true || data["passwordConfigured"] != true {
+		t.Fatalf("data = %v, want configured + passwordConfigured", data)
+	}
+	if data["version"].(float64) != 1 {
+		t.Fatalf("version = %v, want 1", data["version"])
+	}
+	if data["updatedBy"] != "token" {
+		t.Fatalf("updatedBy = %v, want token (AUTH_TOKEN operator)", data["updatedBy"])
+	}
+	if _, ok := data["password"]; ok {
+		t.Fatalf("data must not carry a password field: %v", data)
+	}
+}
+
+func TestSkillSyncConfigPutConflictReturns409(t *testing.T) {
+	r, _, _, done := newTestServerToken(t, "admin-token")
+	defer done()
+	first := `{"proxyBaseUrl":"http://proxy.internal:18080","namespace":"public","username":"reader-ro","password":"page-pw-2","proxyTimeout":"30s","version":0}`
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/skill-sync/config", strings.NewReader(first))
+	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("Content-Type", "application/json")
+	if w := doReq(t, r, req); w.Code != http.StatusOK {
+		t.Fatalf("first put status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	stale := httptest.NewRequest(http.MethodPut, "/api/v1/admin/skill-sync/config", strings.NewReader(first))
+	stale.Header.Set("Authorization", "Bearer admin-token")
+	stale.Header.Set("Content-Type", "application/json")
+	w := doReq(t, r, stale)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("stale put status = %d, want 409 (body: %s)", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "conflict") {
+		t.Fatalf("409 message must mention conflict: %s", w.Body.String())
+	}
+}
+
+func TestSkillSyncRuntimeReturnsConfigAndTargets(t *testing.T) {
+	r, core, _, done := newTestServerToken(t, "admin-token")
+	defer done()
+	svc := store.ServiceEntity{
+		K8sName:    "oaf-s3-running",
+		Status:     store.StatusRunning,
+		ClusterURL: "http://oaf-s3-running-svc.test.svc.cluster.local:8100",
+		EnvJSON:    `{"SKILL_STORAGE_TYPE":"s3"}`,
+		ShortName:  "s3-running",
+	}
+	if err := core.DB.Create(&svc).Error; err != nil {
+		t.Fatalf("seed service: %v", err)
+	}
+	bindings := `{"bindings":[{"serviceK8sName":"oaf-s3-running","skillNamespace":"public","skillName":"alpha","versionPin":"1.0.0","mode":"apply"}]}`
+	bindReq := httptest.NewRequest(http.MethodPut, "/api/v1/admin/skill-sync/bindings", strings.NewReader(bindings))
+	bindReq.Header.Set("Authorization", "Bearer admin-token")
+	bindReq.Header.Set("Content-Type", "application/json")
+	if w := doReq(t, r, bindReq); w.Code != http.StatusOK {
+		t.Fatalf("put bindings status = %d (body: %s)", w.Code, w.Body.String())
+	}
+	config := `{"proxyBaseUrl":"http://proxy.internal:18080","namespace":"public","username":"reader-ro","password":"page-pw-2","proxyTimeout":"30s","version":0}`
+	cfgReq := httptest.NewRequest(http.MethodPut, "/api/v1/admin/skill-sync/config", strings.NewReader(config))
+	cfgReq.Header.Set("Authorization", "Bearer admin-token")
+	cfgReq.Header.Set("Content-Type", "application/json")
+	if w := doReq(t, r, cfgReq); w.Code != http.StatusOK {
+		t.Fatalf("put config status = %d (body: %s)", w.Code, w.Body.String())
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/skill-sync/runtime", nil)
+	req.Header.Set("Authorization", "Bearer admin-token")
+	w := doReq(t, r, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("runtime status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	data := decodeBody(t, w)["data"].(map[string]interface{})
+	if data["configVersion"].(float64) != 1 {
+		t.Fatalf("configVersion = %v, want 1", data["configVersion"])
+	}
+	cfg, ok := data["config"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("config missing: %v", data)
+	}
+	if cfg["password"] != "page-pw-2" {
+		t.Fatalf("config.password = %v, want plaintext for syncer", cfg["password"])
+	}
+	if cfg["proxyBaseUrl"] != "http://proxy.internal:18080" || cfg["namespace"] != "public" {
+		t.Fatalf("config = %v", cfg)
+	}
+	targets, ok := data["targets"].([]interface{})
+	if !ok || len(targets) != 1 {
+		t.Fatalf("targets = %v, want 1 target", data["targets"])
+	}
+}
+
+func TestSkillSyncBindingsGetReturnsRows(t *testing.T) {
+	r, core, _, done := newTestServerToken(t, "admin-token")
+	defer done()
+	svc := store.ServiceEntity{
+		K8sName:    "oaf-s3-running",
+		Status:     store.StatusRunning,
+		ClusterURL: "http://oaf-s3-running-svc.test.svc.cluster.local:8100",
+		EnvJSON:    `{"SKILL_STORAGE_TYPE":"s3"}`,
+		ShortName:  "s3-running",
+	}
+	if err := core.DB.Create(&svc).Error; err != nil {
+		t.Fatalf("seed service: %v", err)
+	}
+	bindings := `{"bindings":[{"serviceK8sName":"oaf-s3-running","skillNamespace":"public","skillName":"alpha","versionPin":"1.0.0","mode":"apply","enabled":true,"note":"keep"}]}`
+	put := httptest.NewRequest(http.MethodPut, "/api/v1/admin/skill-sync/bindings", strings.NewReader(bindings))
+	put.Header.Set("Authorization", "Bearer admin-token")
+	put.Header.Set("Content-Type", "application/json")
+	if w := doReq(t, r, put); w.Code != http.StatusOK {
+		t.Fatalf("put bindings status = %d (body: %s)", w.Code, w.Body.String())
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/skill-sync/bindings", nil)
+	req.Header.Set("Authorization", "Bearer admin-token")
+	w := doReq(t, r, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("get bindings status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	data := decodeBody(t, w)["data"].(map[string]interface{})
+	if data["schemaVersion"].(float64) != 1 {
+		t.Fatalf("schemaVersion = %v, want 1", data["schemaVersion"])
+	}
+	rows, ok := data["bindings"].([]interface{})
+	if !ok || len(rows) != 1 {
+		t.Fatalf("bindings = %v, want 1 row", data["bindings"])
+	}
+	row := rows[0].(map[string]interface{})
+	if row["id"].(float64) <= 0 {
+		t.Fatalf("id = %v, want > 0", row["id"])
+	}
+	if row["serviceK8sName"] != "oaf-s3-running" || row["skillName"] != "alpha" || row["mode"] != "apply" {
+		t.Fatalf("row = %v", row)
+	}
+	if row["enabled"] != true || row["note"] != "keep" {
+		t.Fatalf("row = %v, want enabled + note", row)
+	}
+	if row["createdAt"] == "" || row["updatedAt"] == "" {
+		t.Fatalf("row timestamps missing: %v", row)
 	}
 }
