@@ -1107,6 +1107,135 @@ func TestRoundEvictBurstLimitRefuses(t *testing.T) {
 	}
 }
 
+func TestRoundListNotFoundRecordsError(t *testing.T) {
+	proxy := &fakeProxyClient{listErrors: map[string]error{"public": ErrUpstreamNotFound}}
+	control := &fakeControlClient{
+		targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo")}},
+		cursors: []Cursor{{Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied, ResolvedVersion: "1.0.0", AppliedVersion: "1.0.0", AppliedName: "alpha-platform"}},
+	}
+	writer := &fakeBatchWriter{}
+	cfg := testConfig()
+	cfg.Apply = true
+	cfg.Evict = true
+	cfg.Allowlist = []string{"*"}
+	syncer, buffer := newRoundSyncer(cfg, proxy, control, writer)
+	report, err := syncer.RunOnce(context.Background())
+	if err == nil {
+		t.Fatalf("list 20004 must abort round, report = %+v", report)
+	}
+	if !errors.Is(err, ErrUpstreamNotFound) {
+		t.Fatalf("err = %v, want ErrUpstreamNotFound preserved", err)
+	}
+	if len(writer.batches) != 0 || len(writer.deletes) != 0 || len(control.upsertCalls) != 0 {
+		t.Fatalf("list 20004 must leave zero side effects: batches=%+v deletes=%+v upserts=%+v", writer.batches, writer.deletes, control.upsertCalls)
+	}
+	text := syncer.metrics.Render()
+	if !strings.Contains(text, `nacos_skill_sync_upstream_total{result="error"} 1`) {
+		t.Fatalf("metrics missing error result: %s", text)
+	}
+	if strings.Contains(text, `nacos_skill_sync_upstream_total{result="not_found"}`) {
+		t.Fatalf("list 20004 must not be recorded as not_found: %s", text)
+	}
+	if !strings.Contains(buffer.String(), "action=list_failed") {
+		t.Fatalf("logs missing list_failed: %s", buffer.String())
+	}
+}
+
+func TestRoundListFailureResetsDiscoveredGauge(t *testing.T) {
+	proxy := &fakeProxyClient{
+		lists:   map[string][]SkillDetail{"public": {listItem("alpha", "1.0.0"), listItem("beta", "1.0.0")}},
+		details: map[string]SkillDetail{"public|alpha": onlineDetail("1.0.0")},
+	}
+	control := &fakeControlClient{targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo")}}}
+	writer := &fakeBatchWriter{}
+	cfg := testConfig()
+	syncer, _ := newRoundSyncer(cfg, proxy, control, writer)
+	if _, err := syncer.RunOnce(context.Background()); err != nil {
+		t.Fatalf("first round: %v", err)
+	}
+	if text := syncer.metrics.Render(); !strings.Contains(text, "nacos_skill_sync_discovered 2") {
+		t.Fatalf("first round gauge missing: %s", text)
+	}
+	proxy.listErrors = map[string]error{"public": &TransientError{Code: "500", Message: "boom"}}
+	if _, err := syncer.RunOnce(context.Background()); err == nil {
+		t.Fatal("second round list failure must return error")
+	}
+	text := syncer.metrics.Render()
+	if !strings.Contains(text, "nacos_skill_sync_discovered 0") {
+		t.Fatalf("failed round must reset discovered gauge to 0: %s", text)
+	}
+}
+
+func TestRoundEvictBurstAllowsExactlyFifty(t *testing.T) {
+	proxy := &fakeProxyClient{lists: map[string][]SkillDetail{"public": {}}}
+	cursors := make([]Cursor, 0, 50)
+	for i := 0; i < 50; i++ {
+		name := "skill-" + strconv.Itoa(i)
+		cursors = append(cursors, Cursor{Namespace: "public", SkillName: name, Target: "oaf-demo", State: stateApplied, ResolvedVersion: "1.0.0", AppliedVersion: "1.0.0", AppliedName: name})
+	}
+	control := &fakeControlClient{
+		targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo")}},
+		cursors: cursors,
+	}
+	writer := &fakeBatchWriter{}
+	cfg := testConfig()
+	cfg.Apply = true
+	cfg.Evict = true
+	cfg.Allowlist = []string{"*"}
+	syncer, buffer := newRoundSyncer(cfg, proxy, control, writer)
+	report, err := syncer.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if report.UpstreamGone != 50 {
+		t.Fatalf("report = %+v, want 50 upstream_gone candidates", report)
+	}
+	if len(writer.deletes) != 50 {
+		t.Fatalf("deletes = %d, want 50 at the burst boundary", len(writer.deletes))
+	}
+	rows := control.upsertedRows()
+	if len(rows) != 50 {
+		t.Fatalf("rows = %d, want 50 evicted cursors", len(rows))
+	}
+	for _, row := range rows {
+		if row.State != stateEvicted {
+			t.Fatalf("row = %+v, want evicted", row)
+		}
+	}
+	if strings.Contains(buffer.String(), "action=evict_refused") {
+		t.Fatalf("boundary of 50 candidates must not refuse: %s", buffer.String())
+	}
+}
+
+func TestRoundEvictBurstRefusesFiftyOne(t *testing.T) {
+	proxy := &fakeProxyClient{lists: map[string][]SkillDetail{"public": {}}}
+	cursors := make([]Cursor, 0, 51)
+	for i := 0; i < 51; i++ {
+		name := "skill-" + strconv.Itoa(i)
+		cursors = append(cursors, Cursor{Namespace: "public", SkillName: name, Target: "oaf-demo", State: stateApplied, ResolvedVersion: "1.0.0", AppliedVersion: "1.0.0", AppliedName: name})
+	}
+	control := &fakeControlClient{
+		targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo")}},
+		cursors: cursors,
+	}
+	writer := &fakeBatchWriter{}
+	cfg := testConfig()
+	cfg.Apply = true
+	cfg.Evict = true
+	cfg.Allowlist = []string{"*"}
+	syncer, buffer := newRoundSyncer(cfg, proxy, control, writer)
+	report, err := syncer.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if report.UpstreamGone != 0 || len(writer.deletes) != 0 || len(control.upsertCalls) != 0 {
+		t.Fatalf("51 candidates must be refused with zero deletes/upserts: report=%+v deletes=%+v upserts=%+v", report, writer.deletes, control.upsertCalls)
+	}
+	if !strings.Contains(buffer.String(), "action=evict_refused") || !strings.Contains(buffer.String(), "count=51") {
+		t.Fatalf("logs missing evict_refused count=51: %s", buffer.String())
+	}
+}
+
 func TestRoundMultiTargetSharesDetailCache(t *testing.T) {
 	proxy := &fakeProxyClient{
 		lists: map[string][]SkillDetail{"public": {listItem("alpha", "1.0.0")}},

@@ -127,6 +127,31 @@ func TestDiscoverSkillsFailsOnPageNoEcho(t *testing.T) {
 	}
 }
 
+func TestDiscoverSkillsRejectsItemsBeyondZeroTotal(t *testing.T) {
+	proxy := &fakeProxyClient{listPages: map[string][]SkillListPage{
+		"public": {
+			{Total: 0, PageNo: 1, PageSize: 10, Skills: []SkillDetail{listItem("alpha", "")}},
+		},
+	}}
+	_, err := discoverSkills(context.Background(), proxy, "public")
+	if !errors.Is(err, ErrListIncomplete) {
+		t.Fatalf("err = %v, want ErrListIncomplete for items beyond zero total", err)
+	}
+}
+
+func TestDiscoverSkillsRejectsCumulativeBeyondTotal(t *testing.T) {
+	proxy := &fakeProxyClient{listPages: map[string][]SkillListPage{
+		"public": {
+			{Total: 3, PageNo: 1, PageSize: 2, Skills: []SkillDetail{listItem("alpha", ""), listItem("beta", "")}},
+			{Total: 3, PageNo: 2, PageSize: 2, Skills: []SkillDetail{listItem("gamma", ""), listItem("delta", "")}},
+		},
+	}}
+	_, err := discoverSkills(context.Background(), proxy, "public")
+	if !errors.Is(err, ErrListIncomplete) {
+		t.Fatalf("err = %v, want ErrListIncomplete for cumulative count beyond total", err)
+	}
+}
+
 func TestDiscoverSkillsFailsOnPageSizeZero(t *testing.T) {
 	proxy := &fakeProxyClient{listPages: map[string][]SkillListPage{
 		"public": {

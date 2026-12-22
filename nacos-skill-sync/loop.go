@@ -222,6 +222,7 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 	started := time.Now()
 	report := CycleReport{}
 	s.cycle++
+	s.metrics.Discovered(0)
 	roundCtx, cancel := context.WithTimeout(ctx, s.cfg.RoundTimeout)
 	defer cancel()
 	runtime, err := s.control.Runtime(roundCtx)
@@ -267,7 +268,14 @@ func (s *Syncer) RunOnce(ctx context.Context) (CycleReport, error) {
 	changes := newCursorChanges()
 	skillSet, err := discoverSkills(roundCtx, s.proxy, s.cfg.Namespace)
 	if err != nil {
-		s.metrics.UpstreamTotal(upstreamResultForError(err))
+		listResult := upstreamResultError
+		if errors.Is(err, ErrProxyAuth) {
+			listResult = upstreamResultAuth
+		}
+		if errors.Is(err, ErrProxyConfig) {
+			listResult = upstreamResultConfig
+		}
+		s.metrics.UpstreamTotal(listResult)
 		s.finishCycle(&report, started, upstreamResultError, 0)
 		s.writeLog(logEntry{
 			level: levelError, action: "list_failed", namespace: s.cfg.Namespace,

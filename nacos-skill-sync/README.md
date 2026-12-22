@@ -23,7 +23,7 @@
 | `NACOS_SYNC_ROUND_TIMEOUT` | `120s` | 单轮上限（含全部 HTTP），超时按本轮中止处理 |
 | `NACOS_SYNC_TIMEOUT` | `30s` | 对 backend 与目标服务的单请求超时 |
 | `NACOS_SYNC_APPLY` | `false` | 全局写开关 |
-| `NACOS_SYNC_ALLOWLIST` | `""` | 逗号分隔的 `service/skill`、`service/*`（该服务全部技能）或整体 `*`；`*/skill` 在启动期直接报非法。`apply=true` 但白名单为空 → 仍 dry-run |
+| `NACOS_SYNC_ALLOWLIST` | `""` | 逗号分隔的 `service/skill`、`service/*`（该服务全部技能）或整体 `*`；死条目 `*/skill`、`*/*` 在启动期直接报非法。`apply=true` 但白名单为空 → 仍 dry-run |
 | `NACOS_SYNC_EVICT` | `false` | 仅当技能从**完整**列表中消失、且 `APPLY&&ALLOWLIST` 命中并有平台侧 `appliedName` 时才 `DELETE /skills/{name}` |
 | `NACOS_SYNC_MAX_BATCH` | `20` | 单批 zip 数上限，1..20 |
 | `NACOS_SYNC_MAX_BATCH_BYTES` | `33554432` | 单批合计字节上限 |
@@ -32,13 +32,15 @@
 | `NACOS_SYNC_ONCE` | `false` | 跑一轮即退出（CronJob / e2e）；本轮失败退出码 1 |
 | `NACOS_SYNC_LOG` | `stderr` | `stderr` 或可写文件路径 |
 
-校验顺序：逐个变量合法性（`invalid configuration: ...`，退出 1）；`NACOS_SYNC_CONTROL_URL` / `NACOS_SYNC_CONTROL_TOKEN` 必填（拿不到控制面就永远拿不到配置），`NACOS_SYNC_PROXY_*` 三项可选。启动日志只打 `hasProxyCreds=<bool> proxyUserLen=N`，不打印用户名与口令。`NACOS_SYNC_ALLOWLIST` 非法条目（如 `*/skill`）启动即退出 1。
+校验顺序：逐个变量合法性（`invalid configuration: ...`，退出 1）；`NACOS_SYNC_CONTROL_URL` / `NACOS_SYNC_CONTROL_TOKEN` 必填（拿不到控制面就永远拿不到配置），`NACOS_SYNC_PROXY_*` 三项可选。启动日志只打 `hasProxyCreds=<bool> proxyUserLen=N`，不打印用户名与口令。`NACOS_SYNC_ALLOWLIST` 非法条目（如 `*/skill`、`*/*`）启动即退出 1。
 
 ## 运行时配置
 
 同步源的连接四元组（baseUrl / namespace / username / password）+ 超时以**页面配置为准**：`/admin/skill-sync` 页面保存 → backend 落 `nacos_skill_sync_config`（口令加密）→ 同步器每轮开头拉一次 `GET /api/v1/admin/skill-sync/runtime`（`config` + `targets` 一次取回，`schemaVersion=2`，`targets[]` 只含 `service/shortName/workspaceId/baseUrl/storageType/syncEnabled`，**不再有 `skills`**）。
 
 目标服务列表来自同步源配置的 `targetServices`（页面多选，1..20 个，去重且必须存在）。同步器对每个可用 target 应用同一份"发现结果"（全量技能），Detail 在同一轮内按 `namespace|name` 缓存，多 target 复用。
+
+target 可用性：`/runtime` 只下发 `syncEnabled=true` 的目标（`storageType=s3` 且服务 `running` 且有 `baseUrl`），未就绪/非 s3 的目标在 backend 侧已过滤、不会出现在 runtime（`GET /targets?includeDisabled=1` 仍可见，仅页面展示用）。`skipped_not_s3` 只在 target 确实出现在 runtime 但不可用时命中（防御分支，不调 Detail/Download），以及目标服务返回 `403` 只读档（`read_only`）的批次。
 
 | 项 | 语义 |
 |---|---|
@@ -61,7 +63,7 @@
 
 - 契约：`{"code":"0","message":"ok","data":{"total":N,"pageNo":p,"pageSize":s,"skills":[...]}}`；列表项不含 `versions`，是否启用看 `enable`，追新看 `labels`。
 - 常量：`listPageSize=100`、`listMaxPages=200`、`listMaxSkills=20000`（当前 174 个技能 → 2 页）。
-- 完整性校验（任一不满足 → `ErrListIncomplete` → 本轮中止）：`total` 非负且各页一致、`pageNo` 回显等于请求页、`pageSize>0` 且 `len(skills)<=pageSize`、技能名非空去重、未收满 `total` 时出现空页 → 违例、超过页数/技能数上限。
+- 完整性校验（任一不满足 → `ErrListIncomplete` → 本轮中止）：`total` 非负且各页一致、`pageNo` 回显等于请求页、`pageSize>0` 且 `len(skills)<=pageSize`、技能名非空去重、未收满 `total` 时出现空页 → 违例、累计条数超过 `total`（含 `total=0` 却返回条目）→ 违例、超过页数/技能数上限。
 - 结果按技能名排序后交给每个 target。
 
 版本解析（`ResolveLatest`）：
@@ -73,7 +75,7 @@
 
 快速路径（D8）：列表项 `enable=true` + `labels.latest` 非空 + 游标 `state=applied` 且 `resolvedVersion == latest` → 直接 `hit`，**不调 Detail**（稳态轮 Detail=0）。取舍：`latest` 未变但版本被下线时本轮不会察觉；`latest` 一变立刻回 Detail 校验。已在 S11b 锁定行为。
 
-列表失败语义（D6/D7）：列表调用失败（401/403 立即失败，400/404/405 立即失败，5xx/网络重试 3 次后放弃）或列表不完整 → **整轮中止**：零 Detail、零推送、零删除、零游标写，`upstream_total` 记 `auth`/`config`/`error`，`cycle_total{result="error"}`，日志 `action=list_failed`。
+列表失败语义（D6/D7）：列表调用失败（401/403 立即失败，400/404/405 立即失败，5xx/网络重试 3 次后放弃）或列表不完整 → **整轮中止**：零 Detail、零推送、零删除、零游标写，`upstream_total` 记 `auth`（代理鉴权）/`config`（请求契约）/`error`（其余一切，含列表返回 20004 与不完整），`cycle_total{result="error"}`，日志 `action=list_failed`。
 
 淘汰（D10/D12）：仅对"本轮完整列表中消失、有游标、`appliedName` 非空、`state!=evicted`、且 `key.namespace` 等于当前配置 namespace"的技能：
 
@@ -148,6 +150,7 @@ bash e2e/nacos-skill-sync-e2e.sh
    - `skill_total{action="pushed"} 174`、`batch_total{service="...",result="ok"} 9`（174 = 8×20 + 14）、`pending` 回 0；
    - 游标 174 行 `state=applied`、`resolved_version=applied_version=latest`；
    - 下一轮稳态：`hit 174`、Detail 0（快速路径）、`list 2`，耗时秒级。
+   - 注意：首次全量若 allowlist 只放行部分技能，其余技能游标会停在 `pending`（`would_push`，`gateReason=not_allowlisted`、`upstream_total{result="ok"}`），不会丢；把白名单切到 `服务/*` 后下一轮转 `applied`。
 4. 核对目标服务侧技能清单与版本（抽查与 `latest` 一致）。
 5. `NACOS_SYNC_EVICT` 最后再开：它是唯一会调 `DELETE /skills/{name}` 的开关；建议保持 false 观察至少 24h，确认没有误判 `upstream_missing` 后再开；出现 `action=evict_refused` 先人工确认上游是否真的批量下线。
 6. 收尾：全量稳定后把 `NACOS_SYNC_INTERVAL` 调回 60s（`ROUND_TIMEOUT` 建议保留 300–600s：稳态轮只有 2 次列表调用，但上游发布新版本的那一轮仍会有 N 次 Detail）。
@@ -172,7 +175,7 @@ bash e2e/nacos-skill-sync-e2e.sh
 | `nacos_skill_sync_targets` | 本轮生效 target 数 |
 | `nacos_skill_sync_pending` | 当前未推平的游标/待推数（gauge） |
 | `nacos_skill_sync_config_version` | 当前生效的页面配置版本；`0` = 未使用页面配置（env 兜底或 idle） |
-| `nacos_skill_sync_discovered` | 本轮发现的技能数（gauge） |
+| `nacos_skill_sync_discovered` | 本轮发现的技能数（gauge；每轮开始置零，失败/空轮为 0） |
 | `nacos_skill_sync_skill_total{action=...}` | `hit/would_push/pushed/push_failed/blocked/upstream_missing/evicted/skipped_not_s3` |
 | `nacos_skill_sync_upstream_total{result=...}` | `ok/not_found/auth/config/retry/error/missing/disabled/version_not_online` |
 | `nacos_skill_sync_target_unavailable_total{reason=...}` | `not_s3/unreachable/read_only` |

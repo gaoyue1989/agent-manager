@@ -287,7 +287,7 @@ func parseAllowlist(raw string) ([]string, error) {
 		}
 		service := strings.TrimSpace(parts[0])
 		skill := strings.TrimSpace(parts[1])
-		if service == allowlistAny && skill != allowlistAny {
+		if service == allowlistAny {
 			return nil, fmt.Errorf("invalid %s entry %q: must be service/skill, service/* or %s", envAllowlist, trimmed, allowlistAny)
 		}
 		entries = append(entries, service+"/"+skill)

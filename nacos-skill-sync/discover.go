@@ -59,6 +59,9 @@ func discoverSkills(ctx context.Context, proxy ProxyClient, namespace string) (S
 				return SkillSet{}, fmt.Errorf("%w: skill count exceeds %d", ErrListIncomplete, listMaxSkills)
 			}
 		}
+		if len(skills) > expected {
+			return SkillSet{}, fmt.Errorf("%w: collected=%d exceeds total=%d at page=%d", ErrListIncomplete, len(skills), expected, pageNo)
+		}
 		if len(skills) >= expected {
 			break
 		}
