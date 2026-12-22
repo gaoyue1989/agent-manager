@@ -31,9 +31,13 @@ control:
   tokenSecretKey: control-auth-token
   token: ""
 
-interval: 60s
+# Full discovery syncs every skill of the namespace (174 skills at rollout):
+# keep the round budget at 300-600s so a round is not cut off mid-way, and lower
+# the round frequency during the first full sync; set interval back to 60s once
+# the first full push has settled.
+interval: 300s
 jitter: 10s
-roundTimeout: 120s
+roundTimeout: 600s
 apply: false
 allowlist: ""
 evict: false

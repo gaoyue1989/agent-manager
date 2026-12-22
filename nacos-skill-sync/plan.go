@@ -20,8 +20,6 @@ const (
 )
 
 const (
-	modeApply             = "apply"
-	modeDryRun            = "dry-run"
 	storageTypeS3         = "s3"
 	storageTypeLocal      = "local"
 	upstreamResultOK      = "ok"
@@ -32,10 +30,8 @@ const (
 	upstreamResultError   = "error"
 	upstreamResultIdle    = "idle"
 	upstreamNotOnline     = "version_not_online"
-	gateReasonConflict    = "binding_conflict"
 	reasonNotAllowlisted  = "not_allowlisted"
 	reasonApplyDisabled   = "apply_disabled"
-	reasonModeDryRun      = "mode_dry_run"
 	reasonUpstreamError   = "upstream_error"
 	reasonNotFound        = "not_found"
 	unavailableNotS3      = "not_s3"
@@ -43,6 +39,7 @@ const (
 	unavailableReadOnly   = "read_only"
 	md5SourceLocal        = "local"
 	md5SourceHeader       = "header"
+	evictBurstLimit       = 50
 )
 
 type PlanOptions struct {
@@ -62,30 +59,24 @@ type Decision struct {
 	NeedEvict    bool
 }
 
-func effectiveNamespace(ref SkillRef, global string) string {
-	if namespace := strings.TrimSpace(ref.Namespace); namespace != "" {
-		return namespace
-	}
-	return global
-}
-
 func allowlisted(allowlist []string, service, skill string) bool {
 	entry := service + "/" + skill
+	serviceWildcard := service + "/*"
 	for _, item := range allowlist {
-		if item == allowlistAny || item == entry {
+		if item == allowlistAny || item == entry || item == serviceWildcard {
 			return true
 		}
 	}
 	return false
 }
 
-func Decide(target Target, ref SkillRef, detail SkillDetail, detailErr error, cur Cursor, opts PlanOptions) Decision {
-	decision := Decision{EffectiveNS: effectiveNamespace(ref, opts.Namespace)}
+func Decide(target Target, skillName string, detail SkillDetail, detailErr error, cur Cursor, opts PlanOptions) Decision {
+	decision := Decision{EffectiveNS: opts.Namespace}
 	if detailErr != nil {
 		if errors.Is(detailErr, ErrUpstreamNotFound) {
 			decision.Action = ActionUpstreamGone
 			decision.Reason = reasonNotFound
-			if opts.Evict && opts.Apply && allowlisted(opts.Allowlist, target.Service, ref.Name) && cur.AppliedName != "" {
+			if opts.Evict && opts.Apply && allowlisted(opts.Allowlist, target.Service, skillName) && cur.AppliedName != "" {
 				decision.Action = ActionWouldEvict
 				decision.NeedEvict = true
 			}
@@ -95,7 +86,7 @@ func Decide(target Target, ref SkillRef, detail SkillDetail, detailErr error, cu
 		decision.Reason = reasonUpstreamError
 		return decision
 	}
-	gate := ResolvePin(detail, Pin{Version: ref.Version, Label: ref.Label})
+	gate := ResolveLatest(detail)
 	if !gate.Allowed {
 		decision.Action = ActionBlocked
 		decision.Reason = gate.Reason
@@ -111,12 +102,8 @@ func Decide(target Target, ref SkillRef, detail SkillDetail, detailErr error, cu
 		decision.Reason = reasonApplyDisabled
 		return decision
 	}
-	if !allowlisted(opts.Allowlist, target.Service, ref.Name) {
+	if !allowlisted(opts.Allowlist, target.Service, skillName) {
 		decision.Reason = reasonNotAllowlisted
-		return decision
-	}
-	if ref.Mode != modeApply {
-		decision.Reason = reasonModeDryRun
 		return decision
 	}
 	decision.NeedDownload = true
@@ -126,8 +113,10 @@ func Decide(target Target, ref SkillRef, detail SkillDetail, detailErr error, cu
 
 func gateResultKey(reason string) string {
 	switch reason {
-	case gateReasonDisabled, gateReasonLabelMissing, gateReasonVersionMissing:
+	case gateReasonDisabled, gateReasonVersionMissing:
 		return reason
+	case gateReasonNoOnlineVersion:
+		return upstreamNotOnline
 	}
 	if strings.HasPrefix(reason, gateReasonStatusPrefix) {
 		return upstreamNotOnline

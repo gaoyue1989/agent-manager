@@ -57,23 +57,6 @@ func (c *cursorChanges) len() int {
 	return len(c.order)
 }
 
-type bindingClaims struct {
-	claimed map[string]bool
-}
-
-func newBindingClaims() *bindingClaims {
-	return &bindingClaims{claimed: map[string]bool{}}
-}
-
-func (b *bindingClaims) claim(namespace, skillName string) bool {
-	key := namespace + "|" + skillName
-	if b.claimed[key] {
-		return false
-	}
-	b.claimed[key] = true
-	return true
-}
-
 func countPending(index cursorIndex, changes *cursorChanges) int {
 	states := map[cursorKey]string{}
 	for key, row := range index {

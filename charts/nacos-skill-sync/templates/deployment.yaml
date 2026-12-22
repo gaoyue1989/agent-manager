@@ -70,12 +70,13 @@ spec:
               value: {{ .Values.control.url | quote }}
             - name: NACOS_SYNC_TIMEOUT
               value: {{ .Values.control.timeout | default "30s" | quote }}
+            {{- /* full discovery: keep roundTimeout >= 300s and interval at 300s until the first full push settles */}}
             - name: NACOS_SYNC_INTERVAL
-              value: {{ .Values.interval | default "60s" | quote }}
+              value: {{ .Values.interval | default "300s" | quote }}
             - name: NACOS_SYNC_JITTER
               value: {{ .Values.jitter | default "10s" | quote }}
             - name: NACOS_SYNC_ROUND_TIMEOUT
-              value: {{ .Values.roundTimeout | default "120s" | quote }}
+              value: {{ .Values.roundTimeout | default "600s" | quote }}
             - name: NACOS_SYNC_APPLY
               value: {{ .Values.apply | quote }}
             - name: NACOS_SYNC_ALLOWLIST

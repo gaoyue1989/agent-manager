@@ -283,9 +283,14 @@ func parseAllowlist(raw string) ([]string, error) {
 		}
 		parts := strings.Split(trimmed, "/")
 		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-			return nil, fmt.Errorf("invalid %s entry %q: must be service/skill or %s", envAllowlist, trimmed, allowlistAny)
+			return nil, fmt.Errorf("invalid %s entry %q: must be service/skill, service/* or %s", envAllowlist, trimmed, allowlistAny)
 		}
-		entries = append(entries, strings.TrimSpace(parts[0])+"/"+strings.TrimSpace(parts[1]))
+		service := strings.TrimSpace(parts[0])
+		skill := strings.TrimSpace(parts[1])
+		if service == allowlistAny {
+			return nil, fmt.Errorf("invalid %s entry %q: must be service/skill, service/* or %s", envAllowlist, trimmed, allowlistAny)
+		}
+		entries = append(entries, service+"/"+skill)
 	}
 	return entries, nil
 }
@@ -331,8 +336,8 @@ type logEntry struct {
 	service         string
 	skill           string
 	namespace       string
-	pin             string
-	pinKind         string
+	count           string
+	pages           string
 	resolvedVersion string
 	observedVersion string
 	gateReason      string
@@ -364,8 +369,8 @@ func (e logEntry) render() string {
 	add("service", e.service)
 	add("skill", e.skill)
 	add("namespace", e.namespace)
-	add("pin", e.pin)
-	add("pinKind", e.pinKind)
+	add("count", e.count)
+	add("pages", e.pages)
 	add("resolvedVersion", e.resolvedVersion)
 	add("observedVersion", e.observedVersion)
 	add("gateReason", e.gateReason)

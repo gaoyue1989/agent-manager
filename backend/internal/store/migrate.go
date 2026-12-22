@@ -208,8 +208,56 @@ func Backfill(db *gorm.DB, adminUser, adminPassword string) error {
 				return err
 			}
 		}
+		if err := backfillSkillSyncTargetServices(tx); err != nil {
+			return err
+		}
 		return nil
 	})
+}
+
+func backfillSkillSyncTargetServices(tx *gorm.DB) error {
+	if !tx.Migrator().HasTable(&NacosSkillSyncConfig{}) {
+		return nil
+	}
+	if err := tx.Model(&NacosSkillSyncConfig{}).
+		Where("target_services IS NULL").
+		UpdateColumn("target_services", "").Error; err != nil {
+		return err
+	}
+	var row NacosSkillSyncConfig
+	if err := tx.Select("id, target_services").Where("id = ?", 1).Take(&row).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil
+		}
+		return err
+	}
+	if row.TargetServices != "" {
+		return nil
+	}
+	names := []string{}
+	if err := tx.Model(&ServiceSkillBinding{}).
+		Distinct("service_k8s_name").
+		Order("service_k8s_name asc").
+		Pluck("service_k8s_name", &names).Error; err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	if len(names) > 20 {
+		names = names[:20]
+	}
+	encoded, err := json.Marshal(names)
+	if err != nil {
+		return err
+	}
+	if err := tx.Model(&NacosSkillSyncConfig{}).
+		Where("id = ?", 1).
+		UpdateColumn("target_services", string(encoded)).Error; err != nil {
+		return err
+	}
+	log.Printf("[migrate] skill-sync target_services backfilled from legacy bindings: %v", names)
+	return nil
 }
 
 // exportOrderMarkerOnly request_json 快照的最小解析结构（Backfill 第 7 步专用）：

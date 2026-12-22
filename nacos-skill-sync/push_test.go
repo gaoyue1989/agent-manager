@@ -222,7 +222,7 @@ func TestPushTargetReadOnlyMarksSkippedNotS3(t *testing.T) {
 		details:   map[string]SkillDetail{"public|alpha": onlineDetail("1.0.0")},
 		downloads: map[string]ZipResult{"public|alpha": zipResultFor(t, "1.0.0")},
 	}
-	control := &fakeControlClient{targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})}}}
+	control := &fakeControlClient{targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo")}}}
 	writer := &fakeBatchWriter{pushErrors: []error{ErrTargetReadOnly}}
 	cfg := testConfig()
 	cfg.Apply = true
@@ -254,7 +254,7 @@ func TestPushFailureMarksFailedWithLastError(t *testing.T) {
 			details:   map[string]SkillDetail{"public|alpha": onlineDetail("1.0.0")},
 			downloads: map[string]ZipResult{"public|alpha": zipResultFor(t, "1.0.0")},
 		}
-		control := &fakeControlClient{targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})}}}
+		control := &fakeControlClient{targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo")}}}
 		writer := &fakeBatchWriter{pushErrors: []error{&pushStatusError{Status: status, Message: "upload_failed"}}}
 		cfg := testConfig()
 		cfg.Apply = true
@@ -278,9 +278,9 @@ func TestPushFailureMarksFailedWithLastError(t *testing.T) {
 }
 
 func TestPushDeleteSuccessMarksEvicted(t *testing.T) {
-	proxy := &fakeProxyClient{detailErrors: map[string]error{"public|alpha": ErrUpstreamNotFound}}
+	proxy := &fakeProxyClient{lists: map[string][]SkillDetail{"public": {}}}
 	control := &fakeControlClient{
-		targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})}},
+		targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo")}},
 		cursors: []Cursor{{Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied, AppliedName: "alpha-platform", AppliedVersion: "1.0.0"}},
 	}
 	writer := &fakeBatchWriter{}
@@ -310,9 +310,9 @@ func TestPushDeleteSuccessMarksEvicted(t *testing.T) {
 }
 
 func TestPushDeleteFailureKeepsUpstreamMissing(t *testing.T) {
-	proxy := &fakeProxyClient{detailErrors: map[string]error{"public|alpha": ErrUpstreamNotFound}}
+	proxy := &fakeProxyClient{lists: map[string][]SkillDetail{"public": {}}}
 	control := &fakeControlClient{
-		targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})}},
+		targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo")}},
 		cursors: []Cursor{{Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied, AppliedName: "alpha-platform"}},
 	}
 	writer := &fakeBatchWriter{deleteErr: &pushStatusError{Status: http.StatusInternalServerError, Message: "delete failed"}}
@@ -334,9 +334,9 @@ func TestPushDeleteFailureKeepsUpstreamMissing(t *testing.T) {
 }
 
 func TestPushEvictDisabledSkipsDeleteCall(t *testing.T) {
-	proxy := &fakeProxyClient{detailErrors: map[string]error{"public|alpha": ErrUpstreamNotFound}}
+	proxy := &fakeProxyClient{lists: map[string][]SkillDetail{"public": {}}}
 	control := &fakeControlClient{
-		targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})}},
+		targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo")}},
 		cursors: []Cursor{{Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied, AppliedName: "alpha-platform"}},
 	}
 	writer := &fakeBatchWriter{}
@@ -358,9 +358,9 @@ func TestPushEvictDisabledSkipsDeleteCall(t *testing.T) {
 }
 
 func TestPushEvictRequiresAllowlistHit(t *testing.T) {
-	proxy := &fakeProxyClient{detailErrors: map[string]error{"public|alpha": ErrUpstreamNotFound}}
+	proxy := &fakeProxyClient{lists: map[string][]SkillDetail{"public": {}}}
 	control := &fakeControlClient{
-		targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo", SkillRef{Name: "alpha", Version: "1.0.0", Mode: modeApply})}},
+		targets: TargetsResponse{Targets: []Target{testTarget("oaf-demo")}},
 		cursors: []Cursor{{Namespace: "public", SkillName: "alpha", Target: "oaf-demo", State: stateApplied, AppliedName: "alpha-platform"}},
 	}
 	writer := &fakeBatchWriter{}

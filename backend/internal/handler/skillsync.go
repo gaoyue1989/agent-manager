@@ -55,27 +55,6 @@ func registerSkillSync(g *gin.RouterGroup, core *service.Core) {
 			}
 			OK(c, gin.H{"upserted": upserted})
 		})
-		sg.PUT("/bindings", func(c *gin.Context) {
-			var body service.SkillSyncBindingsInput
-			if err := c.ShouldBindJSON(&body); err != nil {
-				Fail(c, http.StatusBadRequest, err.Error())
-				return
-			}
-			count, targets, err := core.SkillSyncPutBindings(body)
-			if err != nil {
-				mapError(c, err)
-				return
-			}
-			OK(c, gin.H{"count": count, "targets": targets})
-		})
-		sg.GET("/bindings", func(c *gin.Context) {
-			rows, err := core.SkillSyncBindings()
-			if err != nil {
-				mapError(c, err)
-				return
-			}
-			OK(c, gin.H{"schemaVersion": 1, "bindings": rows})
-		})
 		sg.GET("/config", func(c *gin.Context) {
 			view, err := core.SkillSyncConfig()
 			if err != nil {

@@ -3,8 +3,8 @@
 
 模拟 platform-backend 的 /api/v1/admin/skill-sync/* 与目标服务的写入口，供本地 e2e 使用：
 
-  GET    /api/v1/admin/skill-sync/targets    目标与绑定（信封 data.targets）
-  GET    /api/v1/admin/skill-sync/runtime    运行时配置 + 目标（信封 data.config/data.targets）
+  GET    /api/v1/admin/skill-sync/targets    目标列表（信封 data.targets，schemaVersion 2，不含 skills）
+  GET    /api/v1/admin/skill-sync/runtime    运行时配置 + 目标（信封 data.config/data.targets，schemaVersion 2）
   GET    /api/v1/admin/skill-sync/cursor     游标（信封 data.rows，支持 namespace/skill/state 过滤）
   PUT    /api/v1/admin/skill-sync/cursor     游标 upsert（全字段覆盖，按 (namespace,skillName,target) 归并）
   POST   /skills/batch                       目标服务批量写入（multipart 字段 files）
@@ -162,7 +162,7 @@ class Handler(BaseHTTPRequestHandler):
                 STATE["targetsCalls"] += 1
                 targets = list(STATE["targets"])
             self._envelope({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "generatedAt": "2026-01-01T00:00:00Z",
                 "targets": targets,
             })
@@ -178,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"code": status, "message": "injected"}, status=int(status))
                 return
             self._envelope({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "generatedAt": "2026-01-01T00:00:00Z",
                 "configVersion": 1 if config else 0,
                 "config": config,

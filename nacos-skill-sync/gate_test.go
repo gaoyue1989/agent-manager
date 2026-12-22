@@ -12,84 +12,107 @@ func detailWith(enable bool, labels map[string]string, versions []VersionInfo) S
 	}
 }
 
-func TestResolvePinAllowsVersionPinOnOnlineVersion(t *testing.T) {
-	detail := detailWith(true, map[string]string{"stable": "1.2.0"}, []VersionInfo{
+func TestResolveLatestUsesLatestLabel(t *testing.T) {
+	detail := detailWith(true, map[string]string{"latest": "1.2.0"}, []VersionInfo{
 		{Version: "1.0.0", Status: "editing"},
 		{Version: "1.2.0", Status: "online"},
 	})
-	gate := ResolvePin(detail, Pin{Version: "1.2.0"})
+	gate := ResolveLatest(detail)
 	if !gate.Allowed || gate.ResolvedVersion != "1.2.0" || gate.Reason != "" {
 		t.Fatalf("gate = %+v, want allowed on 1.2.0", gate)
 	}
 }
 
-func TestResolvePinAllowsLabelPinFromLabels(t *testing.T) {
-	detail := detailWith(true, map[string]string{"stable": "1.2.0"}, []VersionInfo{
-		{Version: "1.2.0", Status: "online"},
-	})
-	gate := ResolvePin(detail, Pin{Label: "stable"})
-	if !gate.Allowed || gate.ResolvedVersion != "1.2.0" {
-		t.Fatalf("gate = %+v, want allowed resolved from label", gate)
+func TestResolveLatestBlocksDisabled(t *testing.T) {
+	detail := detailWith(false, map[string]string{"latest": "1.0.0"}, []VersionInfo{{Version: "1.0.0", Status: "online"}})
+	gate := ResolveLatest(detail)
+	if gate.Allowed || gate.Reason != gateReasonDisabled {
+		t.Fatalf("gate = %+v, want disabled", gate)
 	}
 }
 
-func TestResolvePinBlocksMissingLabel(t *testing.T) {
-	detail := detailWith(true, map[string]string{"beta": "1.0.0"}, []VersionInfo{
-		{Version: "1.0.0", Status: "online"},
-	})
-	gate := ResolvePin(detail, Pin{Label: "stable"})
-	if gate.Allowed || gate.Reason != gateReasonLabelMissing {
-		t.Fatalf("gate = %+v, want label_missing", gate)
+func TestResolveLatestBlocksVersionMissing(t *testing.T) {
+	detail := detailWith(true, map[string]string{"latest": "9.9.9"}, []VersionInfo{{Version: "1.0.0", Status: "online"}})
+	gate := ResolveLatest(detail)
+	if gate.Allowed || gate.Reason != gateReasonVersionMissing || gate.ResolvedVersion != "9.9.9" {
+		t.Fatalf("gate = %+v, want version_missing echoed", gate)
 	}
 }
 
-func TestResolvePinBlocksVersionMissing(t *testing.T) {
-	detail := detailWith(true, nil, []VersionInfo{{Version: "1.0.0", Status: "online"}})
-	gate := ResolvePin(detail, Pin{Version: "9.9.9"})
-	if gate.Allowed || gate.Reason != gateReasonVersionMissing {
-		t.Fatalf("gate = %+v, want version_missing", gate)
-	}
-	if gate.ResolvedVersion != "9.9.9" {
-		t.Fatalf("resolved version = %q, want the pinned value echoed", gate.ResolvedVersion)
-	}
-}
-
-func TestResolvePinBlocksEditingStatus(t *testing.T) {
-	detail := detailWith(true, nil, []VersionInfo{{Version: "1.0.0", Status: "editing"}})
-	gate := ResolvePin(detail, Pin{Version: "1.0.0"})
-	if gate.Allowed || gate.Reason != "status_editing" {
-		t.Fatalf("gate = %+v, want status_editing", gate)
-	}
-}
-
-func TestResolvePinBlocksReviewingStatus(t *testing.T) {
-	detail := detailWith(true, map[string]string{"stable": "1.0.0"}, []VersionInfo{{Version: "1.0.0", Status: "reviewing"}})
-	gate := ResolvePin(detail, Pin{Label: "stable"})
+func TestResolveLatestBlocksNotOnline(t *testing.T) {
+	detail := detailWith(true, map[string]string{"latest": "1.0.0"}, []VersionInfo{{Version: "1.0.0", Status: "reviewing"}})
+	gate := ResolveLatest(detail)
 	if gate.Allowed || gate.Reason != "status_reviewing" {
 		t.Fatalf("gate = %+v, want status_reviewing", gate)
 	}
 }
 
-func TestResolvePinBlocksDisabledBeforePinResolution(t *testing.T) {
-	detail := detailWith(false, nil, []VersionInfo{{Version: "1.0.0", Status: "online"}})
-	gate := ResolvePin(detail, Pin{Label: "stable"})
-	if gate.Allowed || gate.Reason != gateReasonDisabled {
-		t.Fatalf("gate = %+v, want disabled to win over label_missing", gate)
+func TestResolveLatestStatusEmptyBecomesUnknown(t *testing.T) {
+	detail := detailWith(true, map[string]string{"latest": "1.0.0"}, []VersionInfo{{Version: "1.0.0", Status: ""}})
+	gate := ResolveLatest(detail)
+	if gate.Allowed || gate.Reason != "status_unknown" {
+		t.Fatalf("gate = %+v, want status_unknown", gate)
 	}
 }
 
-func TestResolvePinBlocksWhenVersionsEmpty(t *testing.T) {
-	detail := detailWith(true, map[string]string{"stable": "1.0.0"}, nil)
-	gate := ResolvePin(detail, Pin{Label: "stable"})
+func TestResolveLatestBlocksWhenVersionsEmpty(t *testing.T) {
+	detail := detailWith(true, map[string]string{"latest": "1.0.0"}, nil)
+	gate := ResolveLatest(detail)
 	if gate.Allowed || gate.Reason != gateReasonVersionMissing {
 		t.Fatalf("gate = %+v, want version_missing for empty versions", gate)
 	}
 }
 
-func TestResolvePinBlocksEmptyStatus(t *testing.T) {
-	detail := detailWith(true, nil, []VersionInfo{{Version: "1.0.0", Status: ""}})
-	gate := ResolvePin(detail, Pin{Version: "1.0.0"})
-	if gate.Allowed || gate.Reason != "status_unknown" {
-		t.Fatalf("gate = %+v, want status_unknown for empty status", gate)
+func TestResolveLatestFallsBackToHighestOnline(t *testing.T) {
+	detail := detailWith(true, map[string]string{}, []VersionInfo{
+		{Version: "1.0.0", Status: "online"},
+		{Version: "1.10.0", Status: "online"},
+		{Version: "1.9.0", Status: "online"},
+	})
+	gate := ResolveLatest(detail)
+	if !gate.Allowed || gate.ResolvedVersion != "1.10.0" {
+		t.Fatalf("gate = %+v, want 1.10.0 numeric semver order", gate)
+	}
+}
+
+func TestResolveLatestFallbackIgnoresOfflineAndNonSemver(t *testing.T) {
+	detail := detailWith(true, map[string]string{}, []VersionInfo{
+		{Version: "1.0.0", Status: "online"},
+		{Version: "1.10.0", Status: "online"},
+		{Version: "1.9.0", Status: "online"},
+		{Version: "2.0.0", Status: "reviewing"},
+		{Version: "v2", Status: "online"},
+	})
+	gate := ResolveLatest(detail)
+	if !gate.Allowed || gate.ResolvedVersion != "1.10.0" {
+		t.Fatalf("gate = %+v, want semver online versions to outrank non-semver and offline", gate)
+	}
+}
+
+func TestResolveLatestNoLatestNoOnlineIsBlocked(t *testing.T) {
+	detail := detailWith(true, map[string]string{}, []VersionInfo{{Version: "1.0.0", Status: "reviewing"}})
+	gate := ResolveLatest(detail)
+	if gate.Allowed || gate.Reason != gateReasonNoOnlineVersion {
+		t.Fatalf("gate = %+v, want no_online_version", gate)
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"1.0.0", "1.0.1", -1},
+		{"1.9.0", "1.10.0", -1},
+		{"01.0.0", "1.0.0", 0},
+		{"1.0.0", "release-2", 1},
+		{"abc", "abd", -1},
+		{"1.2.3", "1.2.3", 0},
+		{"2.0.0", "1.9.9", 1},
+	}
+	for _, tc := range cases {
+		if got := compareVersions(tc.a, tc.b); got != tc.want {
+			t.Fatalf("compareVersions(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
 	}
 }

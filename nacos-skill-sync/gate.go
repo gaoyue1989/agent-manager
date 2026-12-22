@@ -1,20 +1,22 @@
 package main
 
-import "strings"
-
-const (
-	gateReasonDisabled       = "disabled"
-	gateReasonLabelMissing   = "label_missing"
-	gateReasonVersionMissing = "version_missing"
-	gateReasonStatusPrefix   = "status_"
-	gateReasonStatusUnknown  = "unknown"
-	versionStatusOnline      = "online"
+import (
+	"regexp"
+	"strconv"
+	"strings"
 )
 
-type Pin struct {
-	Version string
-	Label   string
-}
+const (
+	gateReasonDisabled        = "disabled"
+	gateReasonVersionMissing  = "version_missing"
+	gateReasonStatusPrefix    = "status_"
+	gateReasonStatusUnknown   = "unknown"
+	gateReasonNoOnlineVersion = "no_online_version"
+	versionStatusOnline       = "online"
+	latestLabelName           = "latest"
+)
+
+var versionSemverPattern = regexp.MustCompile(`^([0-9]+)\.([0-9]+)\.([0-9]+)$`)
 
 type GateResult struct {
 	Allowed         bool
@@ -22,30 +24,73 @@ type GateResult struct {
 	ResolvedVersion string
 }
 
-func ResolvePin(detail SkillDetail, pin Pin) GateResult {
+func ResolveLatest(detail SkillDetail) GateResult {
 	if !detail.Enable {
 		return GateResult{Reason: gateReasonDisabled}
 	}
-	resolved := strings.TrimSpace(pin.Version)
-	if resolved == "" && strings.TrimSpace(pin.Label) != "" {
-		value, ok := detail.Labels[strings.TrimSpace(pin.Label)]
-		if !ok || strings.TrimSpace(value) == "" {
-			return GateResult{Reason: gateReasonLabelMissing}
+	latest := strings.TrimSpace(detail.Labels[latestLabelName])
+	if latest != "" {
+		info, ok := findVersion(detail.Versions, latest)
+		if !ok {
+			return GateResult{Reason: gateReasonVersionMissing, ResolvedVersion: latest}
 		}
-		resolved = strings.TrimSpace(value)
-	}
-	info, ok := findVersion(detail.Versions, resolved)
-	if !ok {
-		return GateResult{Reason: gateReasonVersionMissing, ResolvedVersion: resolved}
-	}
-	status := strings.TrimSpace(info.Status)
-	if status != versionStatusOnline {
-		if status == "" {
-			status = gateReasonStatusUnknown
+		status := strings.TrimSpace(info.Status)
+		if status != versionStatusOnline {
+			if status == "" {
+				status = gateReasonStatusUnknown
+			}
+			return GateResult{Reason: gateReasonStatusPrefix + status, ResolvedVersion: latest}
 		}
-		return GateResult{Reason: gateReasonStatusPrefix + status, ResolvedVersion: resolved}
+		return GateResult{Allowed: true, ResolvedVersion: latest}
 	}
-	return GateResult{Allowed: true, ResolvedVersion: resolved}
+	best := highestOnlineVersion(detail.Versions)
+	if best == "" {
+		return GateResult{Reason: gateReasonNoOnlineVersion}
+	}
+	return GateResult{Allowed: true, ResolvedVersion: best}
+}
+
+func highestOnlineVersion(versions []VersionInfo) string {
+	best := ""
+	for _, info := range versions {
+		if strings.TrimSpace(info.Status) != versionStatusOnline {
+			continue
+		}
+		version := strings.TrimSpace(info.Version)
+		if version == "" {
+			continue
+		}
+		if best == "" || compareVersions(version, best) > 0 {
+			best = version
+		}
+	}
+	return best
+}
+
+func compareVersions(a, b string) int {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	left := versionSemverPattern.FindStringSubmatch(a)
+	right := versionSemverPattern.FindStringSubmatch(b)
+	switch {
+	case left != nil && right != nil:
+		for i := 1; i <= 3; i++ {
+			lv, _ := strconv.Atoi(left[i])
+			rv, _ := strconv.Atoi(right[i])
+			if lv < rv {
+				return -1
+			}
+			if lv > rv {
+				return 1
+			}
+		}
+		return 0
+	case left != nil:
+		return 1
+	case right != nil:
+		return -1
+	}
+	return strings.Compare(a, b)
 }
 
 func findVersion(versions []VersionInfo, version string) (VersionInfo, bool) {

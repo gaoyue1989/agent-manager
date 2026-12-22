@@ -73,7 +73,7 @@ func newControlTestClient(t *testing.T, handler http.HandlerFunc) (*controlHTTPC
 func TestControlRuntimeParsesInheritedNamespace(t *testing.T) {
 	client, recorder := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		writeControlEnvelope(t, w, map[string]interface{}{
-			"schemaVersion": 1,
+			"schemaVersion": 2,
 			"generatedAt":   "2026-01-01T00:00:00Z",
 			"configVersion": 3,
 			"config": map[string]interface{}{
@@ -90,10 +90,6 @@ func TestControlRuntimeParsesInheritedNamespace(t *testing.T) {
 				"baseUrl":     httpURL("oaf-demo-svc.test.svc.cluster.local:8100"),
 				"storageType": "s3",
 				"syncEnabled": true,
-				"skills": []map[string]interface{}{
-					{"namespace": "", "name": "alpha", "version": "1.0.0", "label": "", "mode": "apply"},
-					{"namespace": "team-a", "name": "beta", "version": "", "label": "stable", "mode": "dry-run"},
-				},
 			}},
 		})
 	})
@@ -114,14 +110,11 @@ func TestControlRuntimeParsesInheritedNamespace(t *testing.T) {
 	if target.Service != "oaf-demo" || !target.SyncEnabled || target.StorageType != "s3" || target.WorkspaceID != 7 {
 		t.Fatalf("target = %+v", target)
 	}
-	if len(target.Skills) != 2 {
-		t.Fatalf("skills = %+v", target.Skills)
+	if target.ShortName != "demo" || target.BaseURL == "" {
+		t.Fatalf("target = %+v", target)
 	}
-	if target.Skills[0].Namespace != "" || target.Skills[0].Name != "alpha" {
-		t.Fatalf("inherited namespace entry = %+v, want empty namespace literal", target.Skills[0])
-	}
-	if target.Skills[1].Namespace != "team-a" || target.Skills[1].Label != "stable" {
-		t.Fatalf("explicit namespace entry = %+v", target.Skills[1])
+	if response.SchemaVersion != 2 {
+		t.Fatalf("schemaVersion = %d, want 2", response.SchemaVersion)
 	}
 	call := recorder.last()
 	if call.path != runtimePath || call.method != http.MethodGet {
@@ -135,7 +128,7 @@ func TestControlRuntimeParsesInheritedNamespace(t *testing.T) {
 func TestControlRuntimeEmptyListIsNotNil(t *testing.T) {
 	client, _ := newControlTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		writeControlEnvelope(t, w, map[string]interface{}{
-			"schemaVersion": 1, "generatedAt": "2026-01-01T00:00:00Z", "configVersion": 0, "config": nil, "targets": []interface{}{},
+			"schemaVersion": 2, "generatedAt": "2026-01-01T00:00:00Z", "configVersion": 0, "config": nil, "targets": []interface{}{},
 		})
 	})
 	response, err := client.Runtime(context.Background())
@@ -158,9 +151,9 @@ func TestControlRuntimeUnsupportedOn404(t *testing.T) {
 			_, _ = w.Write([]byte(`{"code":404,"message":"no such path"}`))
 		case targetsPath:
 			writeControlEnvelope(t, w, map[string]interface{}{
-				"schemaVersion": 1,
+				"schemaVersion": 2,
 				"generatedAt":   "2026-01-01T00:00:00Z",
-				"targets":       []map[string]interface{}{{"service": "oaf-demo", "storageType": "s3", "syncEnabled": true, "skills": []interface{}{}}},
+				"targets":       []map[string]interface{}{{"service": "oaf-demo", "storageType": "s3", "syncEnabled": true}},
 			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -188,7 +181,7 @@ func TestControlRuntimeUnsupportedOn405(t *testing.T) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		default:
 			writeControlEnvelope(t, w, map[string]interface{}{
-				"schemaVersion": 1,
+				"schemaVersion": 2,
 				"generatedAt":   "2026-01-01T00:00:00Z",
 				"targets":       []interface{}{},
 			})

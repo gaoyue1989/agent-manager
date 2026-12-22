@@ -38,10 +38,15 @@ spec:
               value: "30s"
             - name: NACOS_SYNC_CONTROL_URL
               value: "http://platform-backend.agent-platform.svc.cluster.local:8080"
+            # 全量发现首轮会同步该 namespace 的全部技能（当前 174 个）：
+            # 轮次预算放大到 600s，首次全量期间把轮次间隔临时降到 300s，
+            # 首轮推平后再把 NACOS_SYNC_INTERVAL 调回 60s。
             - name: NACOS_SYNC_INTERVAL
-              value: "60s"
+              value: "300s"
             - name: NACOS_SYNC_JITTER
               value: "10s"
+            - name: NACOS_SYNC_ROUND_TIMEOUT
+              value: "600s"
             - name: NACOS_SYNC_APPLY
               value: "false"
             - name: NACOS_SYNC_ALLOWLIST
