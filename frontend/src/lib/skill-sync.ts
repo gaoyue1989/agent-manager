@@ -100,6 +100,7 @@ export interface TargetServiceOption {
   k8sName: string;
   displayName?: string;
   status?: string;
+  envJson?: string;
 }
 
 const DURATION_UNIT_SECONDS: Record<string, number> = {
@@ -317,6 +318,29 @@ export function targetListGrew(prev: string[], next: string[]): boolean {
 export function missingTargetServices(selected: string[], known: string[]): string[] {
   const knownSet = known.map((item) => item.trim());
   return dedupeTargets(selected).filter((name) => !knownSet.includes(name));
+}
+
+export function isS3SkillStorageEnv(envJson?: string): boolean {
+  if (!envJson || !envJson.trim()) return false;
+  try {
+    const parsed: unknown = JSON.parse(envJson);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    const value = (parsed as Record<string, unknown>).SKILL_STORAGE_TYPE;
+    return typeof value === "string" && value.trim().toLowerCase() === "s3";
+  } catch {
+    return false;
+  }
+}
+
+export function nonS3SelectedTargets(selected: string[], services: TargetServiceOption[]): string[] {
+  const byName = new Map<string, TargetServiceOption>();
+  for (const service of services) {
+    if (!byName.has(service.k8sName)) byName.set(service.k8sName, service);
+  }
+  return dedupeTargets(selected).filter((name) => {
+    const service = byName.get(name);
+    return !!service && !isS3SkillStorageEnv(service.envJson);
+  });
 }
 
 export function filterTargetServices<T extends TargetServiceOption>(services: T[], keyword: string): T[] {

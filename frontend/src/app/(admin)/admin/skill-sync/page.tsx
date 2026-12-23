@@ -15,6 +15,8 @@ import {
   buildVerifyPayload,
   dedupeTargets,
   filterTargetServices,
+  isS3SkillStorageEnv,
+  nonS3SelectedTargets,
   missingTargetServices,
   normalizeBaseUrl,
   passwordPlaceholder,
@@ -376,6 +378,7 @@ export default function SkillSyncPage() {
             const missingTargets = missingTargetServices(sourceTargets, knownServiceNames);
             const searchKeyword = targetSearches[key] ?? "";
             const visibleServices = filterTargetServices(services, searchKeyword);
+            const nonS3Targets = nonS3SelectedTargets(sourceTargets, services);
             return (
               <div
                 key={key}
@@ -516,6 +519,16 @@ export default function SkillSyncPage() {
                       </span>
                     )}
                   </div>
+                  {nonS3Targets.length > 0 && (
+                    <div
+                      data-testid="sync-source-non-s3-hint"
+                      data-source-index={index}
+                      role="status"
+                      className="mt-2 rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-700"
+                    >
+                      {`已选目标服务未配置 S3 技能存储（SKILL_STORAGE_TYPE=s3），保存后不会同步：${nonS3Targets.join("、")}。请先到「运维侧 → 服务 → 对应服务 → 环境变量」配置 S3 并保存、滚动重启，再回来同步。`}
+                    </div>
+                  )}
                   <input
                     data-testid="sync-source-target-search"
                     data-source-index={index}
@@ -556,6 +569,15 @@ export default function SkillSyncPage() {
                           <span>
                             {`${service.displayName || service.k8sName}（${service.status}）${bound ? ` · 已绑定${sourceReferenceLabel(form.sources[owner], owner)}` : ""}`}
                           </span>
+                          {!isS3SkillStorageEnv(service.envJson) && (
+                            <span
+                              data-testid="sync-target-option-non-s3"
+                              data-source-index={index}
+                              className="rounded bg-amber-50 px-1 text-[11px] text-amber-700"
+                            >
+                              未配置 S3
+                            </span>
+                          )}
                         </label>
                       );
                     })}

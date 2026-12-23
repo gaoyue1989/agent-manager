@@ -12,7 +12,9 @@ import {
   dedupeTargets,
   filterTargetServices,
   isNewSource,
+  isS3SkillStorageEnv,
   missingTargetServices,
+  nonS3SelectedTargets,
   normalizeBaseUrl,
   parseDurationSeconds,
   passwordPlaceholder,
@@ -807,4 +809,31 @@ test("validateSingleSourceSave allows empty targets for any source", () => {
 
   const bothEmpty = persisted.map((item) => ({ ...item, targetServices: [] }));
   assert.equal(validateSingleSourceSave(planSingleSourceSave([bothEmpty[0]], 0, bothEmpty), true), null);
+});
+
+test("isS3SkillStorageEnv parses envJson safely", () => {
+  assert.equal(isS3SkillStorageEnv('{"SKILL_STORAGE_TYPE":"s3"}'), true);
+  assert.equal(isS3SkillStorageEnv('{"SKILL_STORAGE_TYPE":" S3 "}'), true);
+  assert.equal(isS3SkillStorageEnv('{"SKILL_STORAGE_TYPE":"local"}'), false);
+  assert.equal(isS3SkillStorageEnv('{"OTHER":"s3"}'), false);
+  assert.equal(isS3SkillStorageEnv('{"SKILL_STORAGE_TYPE":true}'), false);
+  assert.equal(isS3SkillStorageEnv(""), false);
+  assert.equal(isS3SkillStorageEnv("   "), false);
+  assert.equal(isS3SkillStorageEnv("not-json"), false);
+  assert.equal(isS3SkillStorageEnv("[]"), false);
+  assert.equal(isS3SkillStorageEnv(undefined), false);
+});
+
+test("nonS3SelectedTargets reports selected services without S3 skill storage and skips missing", () => {
+  const services = [
+    { k8sName: "oaf-agent", displayName: "agent", envJson: '{"SKILL_STORAGE_TYPE":"s3"}' },
+    { k8sName: "oaf-skill-agent", displayName: "skill", envJson: '{"LLM_MODEL":"x"}' },
+    { k8sName: "oaf-bad-env", displayName: "bad", envJson: "{broken" },
+  ];
+  assert.deepEqual(
+    nonS3SelectedTargets(["oaf-agent", "oaf-skill-agent", "oaf-bad-env", "oaf-missing", "oaf-skill-agent"], services),
+    ["oaf-skill-agent", "oaf-bad-env"],
+  );
+  assert.deepEqual(nonS3SelectedTargets([], services), []);
+  assert.deepEqual(nonS3SelectedTargets(["oaf-missing"], services), []);
 });

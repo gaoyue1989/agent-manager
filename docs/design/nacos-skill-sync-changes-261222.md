@@ -1,6 +1,6 @@
 # Nacos 作为技能源（nacos-skill-sync）全部变更记录（2026-12-21 ~ 2026-12-23）
 
-- 文档状态：前四期已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期（多同步源 + 每源验证）已构建并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11）；第六期（同步源独立目标服务）已构建并部署（backend v8 / nacos-skill-sync 0.1.4 / frontend v12，部署清单 `210ad05d`）；第七期（同步源自定义名称）已构建并部署（backend v9 / frontend v13，清单 `bc8f79fd`）；第八期（逐源保存、目标服务可空与移除确认）已构建并部署（backend v10 / frontend v18，清单 `dcec46ab` / `cd12efbe`，syncer 保持 0.1.4）；第九/十期（技能分页与检索）已部署 frontend v20；运行修复见 §12（同步器 allowlist 统一为 `*`，`oaf-agent` 首轮推送 168 个技能）；同步器写闸默认值改为 `APPLY=true` / `ALLOWLIST=*` 见 §13；分支 `nacos-skill-sync-multi-source` **尚未合并 master**
+- 文档状态：前四期已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期（多同步源 + 每源验证）已构建并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11）；第六期（同步源独立目标服务）已构建并部署（backend v8 / nacos-skill-sync 0.1.4 / frontend v12，部署清单 `210ad05d`）；第七期（同步源自定义名称）已构建并部署（backend v9 / frontend v13，清单 `bc8f79fd`）；第八期（逐源保存、目标服务可空与移除确认）已构建并部署（backend v10 / frontend v18，清单 `dcec46ab` / `cd12efbe`，syncer 保持 0.1.4）；第九/十期（技能分页与检索）已部署 frontend v20；运行修复见 §12（同步器 allowlist 统一为 `*`，`oaf-agent` 首轮推送 168 个技能）；同步器写闸默认值改为 `APPLY=true` / `ALLOWLIST=*` 见 §13；阶段十一（勾选未配置 S3 的目标服务提示）已部署 frontend v21（见 §14）；分支 `nacos-skill-sync-multi-source` **尚未合并 master**
 - 关联模块：`backend`、`nacos-skill-sync`、`frontend`、`charts/nacos-skill-sync`、`manifests`、`e2e`
 - 运维与排障手册：[../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)（环境变量、指标、告警、回滚与故障处置以该文档为事实源）
 
@@ -395,7 +395,27 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 
 验证：容器内 `gofmt` + `go test ./...` 通过；e2e `PASS 33 / FAIL 0`；`helm template` 渲染 `NACOS_SYNC_APPLY="true"`、`NACOS_SYNC_ALLOWLIST="*"`。
 
-## 14. 文件变更清单（按模块）
+## 14. 阶段十一：勾选未配置 S3 的目标服务提示（2026-12-23，分支 `nacos-skill-sync-multi-source`）
+
+需求：新建 Agent 默认 `SKILL_STORAGE_TYPE=local` 时仍会出现在同步源「目标服务」选择器（候选来自全量 `listServices`，后端保存仅校验服务存在），勾选并保存后同步器 `/runtime` 会因 `syncEnabled=false` 静默跳过；需在页面给出明确提示，避免误以为已生效。
+
+改动：
+- `frontend/src/lib/skill-sync.ts`：
+  - `TargetServiceOption` 增加 `envJson?: string`；
+  - 新增 `isS3SkillStorageEnv(envJson)`：解析 `envJson`，`SKILL_STORAGE_TYPE` trim + 小写等于 `s3` 才返回 `true`；空值、非法 JSON、非对象、非字符串值均返回 `false`（与后端 `k8s.S3SkillsEnabled` 语义一致）；
+  - 新增 `nonS3SelectedTargets(selected, services)`：返回已选目标中存在于服务列表且未配置 S3 的服务名（去重，保持选中顺序；不存在的目标由既有 `missingTargetServices` 标红，不重复提示）。
+- `frontend/src/app/(admin)/admin/skill-sync/page.tsx`：
+  - 目标服务选择器选项行：服务未配置 S3 时追加琥珀标记「未配置 S3」（`sync-target-option-non-s3`，带 `data-source-index`）；
+  - 已选 chips 下方：`nonS3Targets.length > 0` 时显示琥珀提示条（`sync-source-non-s3-hint`，`role="status"`，带 `data-source-index`），列出服务名并提示「已选目标服务未配置 S3 技能存储（SKILL_STORAGE_TYPE=s3），保存后不会同步：…。请先到「运维侧 → 服务 → 对应服务 → 环境变量」配置 S3 并保存、滚动重启，再回来同步。」；
+  - 不阻止保存，后端契约与同步器零改动。
+- 测试：`frontend/src/lib/skill-sync.test.mjs` 新增 2 例（S3 env 解析边界；`nonS3SelectedTargets` 过滤 S3/未配置/非法 env/缺失服务/去重），`skill-sync.test.mjs` 51/51、`npm test` 202/202。
+
+验证与部署：
+- 前端：`node --test src/lib/skill-sync.test.mjs` 51/51；`npm test` 202/202；`tsc --noEmit`；`npm run lint` 0 error（仅既有 warning）；`npm run build` 成功。
+- 部署：仅构建并导入 `platform-frontend:v21`，滚动更新 `deploy/platform-frontend`；因节点内存 requests 已近 99%，默认 `maxSurge=25%` 下新 Pod 无法调度（Pending），本次将 `platform-frontend` 的 `rollingUpdate.maxSurge=0` / `maxUnavailable=1`（已写入 `manifests/frontend.yaml` 并加注释）后置换成功（`1/1 Running`），`/healthz`、`/login` 均 200；`platform-backend:v10`、`nacos-skill-sync:0.1.5` 不变。
+- 文档：设计文档顶部状态行与 §7.1、本文件（本节与 §15 文件清单）同步更新。
+
+## 15. 文件变更清单（按模块）
 
 | 模块 | 文件 | 说明 |
 |---|---|---|
@@ -404,7 +424,7 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 | backend handler | `internal/handler/skillsync.go` 及 `_test.go`、`router.go`、`router_test.go`、`authhelpers_test.go`、`respond.go` | `/api/v1/admin/skill-sync` 端点与鉴权挂载 |
 | backend cmd/config | `cmd/server/main.go`、`config/config.go` | 密钥回退链展开与配置项 |
 | 同步器 | `nacos-skill-sync/*.go`（`main/loop/control/cursor/proxy_client/gate/plan/push/zipcheck/discover/runtime_config/metrics` 及测试，新增 `multi_source_test.go`）、`README.md`、`Dockerfile` | 全量发现、运行时配置热重建、多源循环、按源目标隔离、目标维度同名冲突、15 项指标（第七期无改动） |
-| 前端 | `src/app/(admin)/admin/skill-sync/page.tsx`、`src/app/(console)/console/agents/[id]/page.tsx`、`src/app/(admin)/layout.tsx`、`src/components/ui.tsx`、`src/lib/api.ts`、`src/lib/skill-sync.ts`、`src/lib/skill-sync.test.mjs`、`src/lib/agent-skills.ts`、`src/lib/agent-skills.test.mjs`、`src/proxy.ts` | 管理页多源卡片 + 验证按钮 + 每源目标服务多选 + 同步源名称输入与展示 + 逐源保存/移除目标确认；控制台技能 tab 改调运行时 `/skills` 并支持分页（包级/用户级独立分页，10/20/50 可选）与技能名检索（`filterSkillsByName`，含匹配计数/无匹配提示） |
-| 部署物 | `manifests/nacos-skill-sync-deployment.yaml`、`charts/nacos-skill-sync/**`、`Makefile`、`manifests/platform.yaml`、`manifests/frontend.yaml` | Deployment/chart/构建目标/镜像标签（当前已部署 backend v10 / syncer 0.1.4 / frontend v20，清单提交 `bc8f79fd`、`dcec46ab`、`cd12efbe`、`618d2d32`、`4a5ed991`） |
+| 前端 | `src/app/(admin)/admin/skill-sync/page.tsx`、`src/app/(console)/console/agents/[id]/page.tsx`、`src/app/(admin)/layout.tsx`、`src/components/ui.tsx`、`src/lib/api.ts`、`src/lib/skill-sync.ts`、`src/lib/skill-sync.test.mjs`、`src/lib/agent-skills.ts`、`src/lib/agent-skills.test.mjs`、`src/proxy.ts` | 管理页多源卡片 + 验证按钮 + 每源目标服务多选 + 同步源名称输入与展示 + 逐源保存/移除目标确认 + 未配置 S3 目标提示（选项标记 + 已选提示条）；控制台技能 tab 改调运行时 `/skills` 并支持分页（包级/用户级独立分页，10/20/50 可选）与技能名检索（`filterSkillsByName`，含匹配计数/无匹配提示） |
+| 部署物 | `manifests/nacos-skill-sync-deployment.yaml`、`charts/nacos-skill-sync/**`、`Makefile`、`manifests/platform.yaml`、`manifests/frontend.yaml` | Deployment/chart/构建目标/镜像标签（当前已部署 backend v10 / syncer 0.1.5 / frontend v21，清单提交 `bc8f79fd`、`dcec46ab`、`cd12efbe`、`618d2d32`、`4a5ed991` 及本期） |
 | e2e | `e2e/mock-skill-proxy.py`、`e2e/mock-skill-sync-control.py`、`e2e/nacos-skill-sync-e2e.sh`、`e2e/AGENTS.md` | 双 mock 与场景脚本（33 场景，含 S30–S32；mock `/config` 支持源 `name`）；其余多源场景 S33–S39 待补 |
 | 文档 | `README.md`、`nacos-skill-sync/README.md`、`docs/design/README.md`、本文件 | 根 README 注意事项、同步器运维手册、设计归档索引 |
