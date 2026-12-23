@@ -472,7 +472,7 @@ RunOnce(ctx)
 - 页面结构：顶部版本信息与消息行；「同步源配置」区（源卡片列表 + 计数 `N / 10` + `+ 添加同步源`）；每张源卡片内嵌该源的「目标服务」多选与独立「保存」按钮（逐源保存，无全局保存按钮）；配置冲突时显示刷新按钮；生效目标（含同步源归属列）/ 游标只读区。
 - 每张源卡片（`data-testid="sync-source-card"`）：
   - 标题（`sync-source-title` 显示自定义名称，未命名显示默认 `同步源 #N`、`sync-source-id`、`sync-source-priority`）、字段 `sync-source-name`（自定义名称，可选，placeholder `可选，默认 同步源 #N`；改名走独立的 `updateSourceName`，不使验证结果过期）/ `sync-source-url` / `namespace` / `username` / `password` / `timeout`；
-  - 「目标服务」子区（`sync-source-targets-hint`、`sync-source-targets-selected`、`sync-source-target-chip` / `-name` / `-remove`、`sync-source-target-search`、`sync-source-targets-picker`，均带 `data-source-index`）：已选 chips（不存在标红 `data-missing="1"`）、每源独立搜索词；下拉选项沿用 `sync-target-option` / `sync-target-option-checkbox`，被其他源绑定的服务复选框禁用并追加文案「· 已绑定同步源「名称」」（未命名显示 `同步源 #N`，`data-bound-source-index`）；提示文案说明「一个目标服务只能绑定一个同步源；解绑、删除源或改绑不会回收已下发技能」；
+  - 「目标服务」子区（`sync-source-targets-hint`、`sync-source-targets-selected`、`sync-source-target-chip` / `-name` / `-remove`、`sync-source-target-search`、`sync-source-targets-picker`，均带 `data-source-index`）：已选 chips（不存在标红 `data-missing="1"`）、每源独立搜索词；下拉选项沿用 `sync-target-option` / `sync-target-option-checkbox`，被其他源绑定的服务复选框禁用并追加文案「· 已绑定同步源「名称」」（未命名显示 `同步源 #N`，`data-bound-source-index`）；提示文案说明「一个目标服务只能绑定一个同步源；解绑、删除源或改绑不会回收已下发技能」；点击 chip 移除或在选择器中取消勾选已选目标时先弹出确认「确认从该源移除目标服务…保存后该源不再向该服务同步，已下发的技能不会被回收」，取消则不修改表单；
   - 「验证」按钮（`sync-source-verify`，验证中禁用并显示「验证中…」）与验证结果行（`sync-source-verify-result`）：成功绿色（`通过 · N 个技能 · Xms`），失败红色（状态映射中文前缀 + 脱敏消息）；字段修改后结果标记「表单已修改，结果已过期」；
   - 「保存」按钮（`sync-source-save`，`data-source-index`，主按钮；保存中显示「保存中…」并禁用同页其他写操作）：仅保存该源当前表单值；
   - 删除按钮（`sync-source-remove`，仅源数 > 1 可点；确认文案带 `sourceReferenceLabel`（`同步源「名称」` 或 `同步源 #N`），并告知「该源绑定的目标服务将被释放，已同步技能不回收；重新添加同一地址与 namespace 视为新源并重新推送」）。

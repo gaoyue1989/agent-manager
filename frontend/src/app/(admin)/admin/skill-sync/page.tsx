@@ -148,6 +148,10 @@ export default function SkillSyncPage() {
     if (!current) return;
     const owner = targetOwnerSource(form.sources, serviceName, index);
     if (owner >= 0) return;
+    const targetName = serviceName.trim();
+    if (dedupeTargets(current.targetServices ?? []).includes(targetName)) {
+      if (!confirm(`确认从${sourceReferenceLabel(current, index)}移除目标服务「${targetName}」？保存后该源不再向该服务同步，已下发的技能不会被回收。`)) return;
+    }
     setForm((prev) => ({
       ...prev,
       sources: prev.sources.map((item, i) =>
