@@ -1,6 +1,6 @@
 # Nacos 作为技能源（nacos-skill-sync）全部变更记录（2026-12-21 ~ 2026-12-23）
 
-- 文档状态：前四期已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期（多同步源 + 每源验证）已构建并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11）；第六期（同步源独立目标服务）已构建并部署（backend v8 / nacos-skill-sync 0.1.4 / frontend v12，部署清单 `210ad05d`）；第七期（同步源自定义名称）已构建并部署（backend v9 / frontend v13，清单 `bc8f79fd`）；第八期（逐源保存、目标服务可空与移除确认）已构建并部署（backend v10 / frontend v18，清单 `dcec46ab` / `cd12efbe`，syncer 保持 0.1.4）；分支 `nacos-skill-sync-multi-source` **尚未合并 master**
+- 文档状态：前四期已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期（多同步源 + 每源验证）已构建并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11）；第六期（同步源独立目标服务）已构建并部署（backend v8 / nacos-skill-sync 0.1.4 / frontend v12，部署清单 `210ad05d`）；第七期（同步源自定义名称）已构建并部署（backend v9 / frontend v13，清单 `bc8f79fd`）；第八期（逐源保存、目标服务可空与移除确认）已构建并部署（backend v10 / frontend v18，清单 `dcec46ab` / `cd12efbe`，syncer 保持 0.1.4）；第九/十期（技能分页与检索）已部署 frontend v20；运行修复见 §12（同步器 allowlist 统一为 `*`，`oaf-agent` 首轮推送 168 个技能）；分支 `nacos-skill-sync-multi-source` **尚未合并 master**
 - 关联模块：`backend`、`nacos-skill-sync`、`frontend`、`charts/nacos-skill-sync`、`manifests`、`e2e`
 - 运维与排障手册：[../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)（环境变量、指标、告警、回滚与故障处置以该文档为事实源）
 
@@ -366,7 +366,22 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 - 部署：仅 `platform-frontend:v19` → `v20` 滚动更新并导入 kind；`platform-backend:v10`、`nacos-skill-sync:0.1.4` 不变；`/healthz`、`/login` 均 200。
 - 文档：设计文档 §7.2、§8.1/§8.2、§9、§11、`docs/implementation/05-agent-detail.md` 与本文件同步更新。
 
-## 12. 文件变更清单（按模块）
+## 12. 运行排障：新增目标 `oaf-agent` 首轮不同步（2026-12-23，无镜像变更）
+
+现象：运维侧新建「全流程验证」Agent（服务 `oaf-agent`，已配置 S3 技能存储）并在同步源 `public` 勾选为目标服务，数分钟后技能列表无新增、S3 前缀 `oaf-skills/oaf-agent/` 为空。
+
+定位到两个叠加原因：
+
+1. **同步器处于失败退避窗口**：`nacos-skill-sync` 在 02:59:46Z 与 03:09:59Z 两轮 `list_failed`（代理返回 `code=10001 message=access denied`，代理/Nacos 侧瞬态鉴权异常，约 03:20 直连代理复测已恢复），按指数退避进入 20 分钟等待（下一轮约 03:29:59Z）；而配置在 03:10:44Z 才保存，同步器只在轮次开始时拉取 `/runtime`，退避期间不会感知配置变化或目标变更。
+2. **部署 env 白名单过窄**：集群 Deployment 实际为 `NACOS_SYNC_APPLY=true`、`NACOS_SYNC_ALLOWLIST=oaf-verify-agent/*`（仓库清单则是 `APPLY=false`、`ALLOWLIST=""`，长期漂移）；重启同步器后首轮日志 `oaf-agent` 全量 `would_push gateReason=not_allowlisted`，即新目标被写死的白名单拦截。
+
+处置：将线上 `NACOS_SYNC_ALLOWLIST` 改为 `*`（目标改由控制面页面决定），同步修正 `manifests/nacos-skill-sync-deployment.yaml` 为 `NACOS_SYNC_APPLY=true` / `NACOS_SYNC_ALLOWLIST=*` 并加注释；删除同步器 Pod 触发新一轮。
+
+结果：首轮 `targets=2 skills=348 hits=168 pushed=168 failed=12`（`durationMs=109136`），`oaf-agent` 写入 168 个技能；S3 `oaf-skills/oaf-agent/` 有 171 个条目（`_bundles`、`_manifest.json` + 169 个技能目录，含 1 个原本地技能），运行时 `GET /skills` 返回 169 条。剩余 6 个技能（`docx`、`pptx`、`xlsx`、`ui-ux-pro-max`、`web-artifacts-builder`、`writing-skills`）两目标均 `push_failed`，直连代理下载确认上游 Nacos 返回 `code=30000` / `Failed to create skill zip: Illegal base64 character 3c`，属 Nacos 侧技能打包数据问题，待上游修复后下一轮自动补齐。
+
+运维提示：同步器 `Loop` 的失败退避（`failures` 递增，20m 封顶）与配置热更新相互独立；修改配置/新增目标后若日志显示正在 `backoff`，需等待退避结束或重启同步器 Pod 以立即触发一轮。
+
+## 13. 文件变更清单（按模块）
 
 | 模块 | 文件 | 说明 |
 |---|---|---|

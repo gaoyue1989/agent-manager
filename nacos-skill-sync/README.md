@@ -191,7 +191,7 @@ bash e2e/nacos-skill-sync-e2e.sh
    - 日志 `action=skills_discovered namespace=public count=174 pages=2`；
    - `/metrics`：`nacos_skill_sync_discovered 174`、`skill_total{action="would_push"} 174`、`cycle_total{result="ok"} 1`、`cycle_duration_seconds < roundTimeout`；
    - 目标服务零写入（`nacos_skill_sync_batch_total` 无新增）。
-3. 开写：`NACOS_SYNC_APPLY=true` + `NACOS_SYNC_ALLOWLIST=<target-service>/*`（从精确条目改成服务通配，否则只有一个技能被放行）。等一轮：
+3. 开写：`NACOS_SYNC_APPLY=true` + `NACOS_SYNC_ALLOWLIST=*`（目标服务由控制面页面的「同步源 → 目标服务」决定，allowlist 配 `*` 即放行全部控制面目标；若写死为某个服务通配，页面新绑定的目标会全部停在 `would_push(gateReason=not_allowlisted)` 而不会推送，S3/agent 侧看不到新增技能）。等一轮：
    - `skill_total{action="pushed"} 174`、`batch_total{service="...",result="ok"} 9`（174 = 8×20 + 14）、`pending` 回 0；
    - 游标 174 行 `state=applied`、`resolved_version=applied_version=latest`；
    - 下一轮稳态：`hit 174`、Detail 0（快速路径）、`list 2`，耗时秒级。
