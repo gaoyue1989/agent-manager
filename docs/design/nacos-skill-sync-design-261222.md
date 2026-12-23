@@ -1,6 +1,6 @@
 # Nacos 技能源（nacos-skill-sync）设计文档
 
-- 文档状态：前四期设计与实现已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期「多同步源 + 每源验证」已实现并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11，分支 `nacos-skill-sync-multi-source` 含部署期修复 `c5e1cc5e`，尚未合并 master）；第六期「同步源独立目标服务」已构建并部署（backend v8 / nacos-skill-sync 0.1.4 / frontend v12，部署清单 `210ad05d`，分支同上）；第七期「同步源自定义名称」已部署（backend v9 / frontend v13，部署清单 `bc8f79fd`，分支同上）；第八期「逐源保存 + 目标服务可空 + 移除目标确认」已部署（backend v10 / frontend v18，部署清单 `dcec46ab` / `cd12efbe`，syncer 保持 0.1.4，分支同上尚未合并 master）；第十一期「勾选未配置 S3 的目标服务提示」已部署（仅 `platform-frontend:v21` 变化，backend v10 / syncer 0.1.5 不变，分支同上尚未合并 master）；第十二期「技能同步页游标分页与按技能名检索」已部署（仅 `platform-frontend:v22` 变化，backend v11 / syncer 0.1.5 不变，分支同上尚未合并 master）
+- 文档状态：前十二期设计与实现均已完成并部署（当前部署：backend v11 / nacos-skill-sync 0.1.5 / frontend v22；部署镜像与清单见 §11）；分支 `nacos-skill-sync-multi-source` 已合并全部关联分支并提交统一 PR 待合入 master。阶段：一 初始落地（backend v6 / syncer 0.1.1 / frontend v10）；二 页面化配置；三 全量自动发现；四 控制台技能展示（frontend v10）；五 多同步源 + 每源验证（backend v7 / syncer 0.1.3 / frontend v11）；六 每源独立目标服务（backend v8 / syncer 0.1.4 / frontend v12）；七 同步源自定义名称（backend v9 / frontend v13）；八 逐源保存 + 目标可空 + 移除确认（backend v10 / frontend v18）；九 控制台技能列表分页（frontend v19）；十 控制台技能列表检索（frontend v20）；十一 未配置 S3 目标提示（frontend v21）；十二 技能同步页游标分页与检索（frontend v22）；另含同步器写闸默认改为 APPLY=true / ALLOWLIST=*（syncer 0.1.5）、平台新建包预建 skills/（backend v11）、同步器部署移除 env 代理兜底与 nacos-skill-proxy 文档归档（§12）。
 - 关联分支：`nacos-skill-sync`、`nacos-skill-sync-page-config`、`nacos-skill-sync-auto-discover`、`agent-skills-tab`、`nacos-skill-sync-multi-source`
 - 关联文档：[nacos-skill-sync-changes-261222.md](nacos-skill-sync-changes-261222.md)（全部变更记录与提交对照）、[../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)（环境变量、指标、告警与排障手册）、[user-skill-admin-design.md](user-skill-admin-design.md)（L4 用户技能管理面）
 
@@ -10,7 +10,7 @@
 
 平台托管的 Agent 服务运行在 agent-framework 上，技能来源有两类：OAF 包内置技能（L2，`/config/skills`）与用户技能（L4）。业务侧在 Nacos AI skills 中沉淀了一批市场技能，需要将其作为平台技能源同步到目标 Agent 服务的技能目录，并经目标服务既有的 `/skills/batch` 写入口进入 S3 技能托管链路；平台与同步器在任何情况下都不直连 Nacos，只经 `nacos-skill-proxy` 的只读接口访问。
 
-此前这条链路由一个独立同步器和控制面表结构承载，首版依赖人工维护的「服务-技能绑定表」与版本 pin，存在运维成本高、同步源凭据只能写在部署环境变量、无法在页面验证配置正确性、技能版本追新不自动、控制台看不到同步技能等问题。本设计在既有链路上分七期演进为：控制面页面化配置 + 全量自动发现 + 多同步源 + 每源验证 + 控制台技能展示 + 同步源独立目标服务 + 同步源自定义名称（仅控制面展示与识别，不进入同步器运行时）。
+此前这条链路由一个独立同步器和控制面表结构承载，首版依赖人工维护的「服务-技能绑定表」与版本 pin，存在运维成本高、同步源凭据只能写在部署环境变量、无法在页面验证配置正确性、技能版本追新不自动、控制台看不到同步技能等问题。本设计在既有链路上分十二期演进为：控制面页面化配置 + 全量自动发现 + 多同步源 + 每源验证 + 控制台技能展示 + 同步源独立目标服务 + 同步源自定义名称（仅控制面展示与识别，不进入同步器运行时）。
 
 ### 1.2 目标与需求
 
@@ -482,7 +482,7 @@ RunOnce(ctx)
 - 单源保存流程：勾选源卡片「保存」→ `savedFormSourcesFromView(config)` 取已保存基线，`planSingleSourceSave` 将当前源替换进基线（已有 `id` 按位置替换，新源追加末尾；其他源的未保存草稿不进入请求）→ `validateSingleSourceSave` 仅校验当前源（名称 trim 后 ≤64 字符、字段与口令规则、目标服务 0–20，允许清空任意源的目标服务，保存后该源暂不同步；所有源均为 0 目标也允许保存）并检查与基线其他源的名称唯一、`(url, namespace)` 去重、目标互斥、总源数 ≤10 → 目标服务并集增长二次确认 → `PUT /config`（整表基线 + 当前源 + 顶层并集 `targetServices`，带 `version`）→ 成功回填该卡（刷新 `id`/`passwordConfigured`、清空口令框与该源验证状态），其他卡未保存编辑保留；409 提示并发修改并提供刷新。保存后若全源目标并集为空，后端允许保存，同步器下一轮以 `targets_empty` 结束本轮不推送。
 - 删除/新增流程：两类删除均先弹确认；新源（无 `id`）确认后仅移除本地卡片；已有源确认后以基线去掉该源并 `PUT /config` 持久化（已保存源数 ≤ 1 时按钮禁用；若竞态触发则提示「至少保留一个已保存的同步源，请先保存其他新同步源后再删除」）；`+ 添加同步源` 仅追加本地卡片，由该卡「保存」持久化。
 - 生效目标表：新增「同步源」列（`sync-target-owner`，按 `config.sources` 的目标归属显示 `同步源「名称」`（未命名显示 `同步源 #N`），找不到显示 `—`）。
-- 游标表：列含 source（`row.source ?? 1`，`sync-cursor-source`）、namespace、skill、target、state（`blocked_conflict` 高亮，`sync-cursor-state`）、appliedVersion、updatedAt；支持按技能名检索（顶部输入框 `sync-cursors-search`，输入变化即过滤并回到第 1 页；纯函数 `filterSyncCursorsBySkillName` 对 `skillName` 做 trim + 小写包含匹配，空关键词返回全部；关键词非空显示「匹配 N 条」`sync-cursors-match-count`；有数据但无匹配时显示「未找到匹配「关键词」的游标」`sync-cursors-no-match`；`cursors.length === 0` 时仍显示「暂无游标」）；支持纯前端分页（复用 `paginateSkills`，默认 20 条/页、可选 10/20/50；页脚 `sync-cursors-pagination` 显示「共 N 条，第 X / Y 页」并带 `sync-cursors-page-size` / `sync-cursors-prev-page` / `sync-cursors-next-page`；`cursorKeyword` 或页大小变化时回到第 1 页；保存/刷新游标后若当前页越界，effect 将页码收敛到 `totalPages`；`total=0` 不渲染页脚）。
+- 游标表：列含 source（`row.source ?? "—"`，`sync-cursor-source`）、namespace、skill、target、state（`blocked_conflict` 高亮，`sync-cursor-state`）、appliedVersion、updatedAt；支持按技能名检索（顶部输入框 `sync-cursors-search`，输入变化即过滤并回到第 1 页；纯函数 `filterSyncCursorsBySkillName` 对 `skillName` 做 trim + 小写包含匹配，空关键词返回全部；关键词非空显示「匹配 N 条」`sync-cursors-match-count`；有数据但无匹配时显示「未找到匹配「关键词」的游标」`sync-cursors-no-match`；`cursors.length === 0` 时仍显示「暂无游标」）；支持纯前端分页（复用 `paginateSkills`，默认 20 条/页、可选 10/20/50；页脚 `sync-cursors-pagination` 显示「共 N 条，第 X / Y 页」并带 `sync-cursors-page-size` / `sync-cursors-prev-page` / `sync-cursors-next-page`；`cursorKeyword` 或页大小变化时回到第 1 页；保存/刷新游标后若当前页越界，effect 将页码收敛到 `totalPages`；`total=0` 不渲染页脚）。
 - 纯函数集中在 `src/lib/skill-sync.ts`（`SKILL_SYNC_SOURCE_LIMIT`、`SKILL_SYNC_SOURCE_NAME_LIMIT`、`blankSource`、`sourceKey`、`sourceDisplayName`、`sourceReferenceLabel`、`sourcesFromView`（旧后端把顶层目标回退到源[0]）、`savedSourcesFromView`、`savedSourceFor`、`validateSource`、`validateSourceName`、`savedFormSourcesFromView`、`planSingleSourceSave`、`validateSingleSourceSave`、`sourcesNameUniqueError`、`sourcesUniqueError`、`targetOwnerSource`、`allSourceTargets`、`sourcesTargetsUniqueError`、`targetListGrew`、`isS3SkillStorageEnv`、`nonS3SelectedTargets`、`filterSyncCursorsBySkillName`、`validateSyncConfigForm`、`buildConfigPayload`、`buildVerifyPayload`、`canVerifySource`、`verifyPrecheckError`、`verifyStatusLabel`、`verifyBadge`、`verifyResultText`、`verifyStateText`、`verifyStateTone` 等），由 `node --test src/lib/skill-sync.test.mjs` 覆盖（52 例；`npm test` 全量 203 例）。
 - 兼容性：Chrome >= 90 约束（不使用 `at()`、`Object.hasOwn`、`structuredClone`、`??=`/`||=`、`findLast`），通过 `npm run check:compat`。
 
@@ -507,7 +507,7 @@ RunOnce(ctx)
 | 2 | syncer 0.1.2 | 与 v7 全功能；连到 v6 时 `/runtime` 无 `sources` → 单源 `id=1`，游标多带 `source:1` 被 v6 忽略，单源模式永不产出 `blocked_conflict` → 可先于 v7 部署（功能退化但不报错） |
 | 3 | frontend v11 | 依赖 v7 的 `sources[]` 与 `/verify`；连到 v6 时页面退化为单源展示，验证按钮报错提示而不崩溃 |
 
-- 第五期实际部署镜像：`platform-backend:v7`、`gaoyue1989/nacos-skill-sync:0.1.3`（`0.1.2` 后追加 `c5e1cc5e` 代理客户端回填修复；构建参数 `BUILD_SHA`）、`platform-frontend:v11`；分支 `nacos-skill-sync-multi-source` 尚未合并 master。
+- 第五期实际部署镜像：`platform-backend:v7`、`gaoyue1989/nacos-skill-sync:0.1.3`（`0.1.2` 后追加 `c5e1cc5e` 代理客户端回填修复；构建参数 `BUILD_SHA`）、`platform-frontend:v11`；该阶段已随分支 `nacos-skill-sync-multi-source` 并入统一 PR。
 - 升级核对项：旧 174 条游标 `source_id=1` 且行数与 `updated_at` 不变；源表出现 `id=1, sort_order=0` 且字段与旧配置一致；新同步器首轮 `sources=1`、`hit` 占绝大多数、无 `pushed` 峰值（不重推）；旧同步器跑在 v7 上游标仍落 `source_id=1`；旧前端在 v7 上 `GET/PUT /config` 正常。
 
 **第六期（每源独立目标服务，已部署 backend v8 / syncer 0.1.4 / frontend v12，清单 `210ad05d`）**：
@@ -553,12 +553,30 @@ RunOnce(ctx)
 - 兼容：frontend v20 与原 backend/syncer 完全兼容；旧前端（v19 及更早）无检索框，功能不受影响。
 - 回滚：frontend v20 → v19 仅失去技能名检索（分页保留），无接口/数据影响。
 
+**第十一期（勾选未配置 S3 的目标服务提示，已部署 frontend v21）**：
+
+- 改动：`frontend/src/lib/skill-sync.ts` 新增 `isS3SkillStorageEnv(envJson)`（解析 `envJson`，`SKILL_STORAGE_TYPE` trim + 小写等于 `s3` 才为 true，空值/非法 JSON/非对象均 false，与后端 `k8s.S3SkillsEnabled` 一致）与 `nonS3SelectedTargets(selected, services)`（已选目标中未配置 S3 的服务名，去重保序）；页面目标选项追加琥珀标记「未配置 S3」（`sync-target-option-non-s3`），已选 chips 下方显示 `sync-source-non-s3-hint` 提示条并列出服务名，不阻止保存（后端契约与同步器零改动，`/runtime` 继续过滤非 `syncEnabled` 目标）。同时将 `platform-frontend` 滚动策略固定为 `maxSurge=0 / maxUnavailable=1`（写入 `manifests/frontend.yaml`），避免单节点 kind 内存 requests 不足时默认 `maxSurge=25%` 导致新 Pod Pending。
+- 推荐顺序：仅需升级 **frontend v21**；backend v10、syncer 0.1.5 无需变更。
+- 兼容与回滚：frontend v21 与原 backend/syncer 完全兼容；回滚 v21 → v20 仅失去未配置 S3 标记与提示，无接口/数据影响。
+
 **第十二期（技能同步页游标分页与按技能名检索，已部署 frontend v22）**：
 
 - 改动：`/admin/skill-sync` 游标表新增按技能名检索（`filterSyncCursorsBySkillName`，trim + 小写包含匹配 `skillName`）与前端分页（复用 `paginateSkills`，默认 20 条/页、可选 10/20/50，页脚「共 N 条，第 X / Y 页」与上一页/下一页），并显示匹配条数、无匹配提示与无数据空态；保存/刷新游标后页码越界自动收敛。
 - 推荐顺序：仅需升级 **frontend v22**；backend v11、syncer 0.1.5 无需变更（`GET /cursor` 仍返回全量）。
 - 兼容：frontend v22 与原 backend/syncer 完全兼容；旧前端（v21 及更早）不分页不检索，功能不受影响。
 - 回滚：frontend v22 → v21 仅失去游标分页与检索（恢复全量表格），无接口/数据影响。
+
+
+**平台修复（新建包预建 `skills/` 目录，已部署 backend v11）**：
+
+- 改动：`backend/internal/store/fs.go` 的 `ExtractZipTo` 解包成功末尾预建 `<dest>/skills`（`0755`），覆盖上传、生成与在线编辑 `CreateVersion` 全部建包路径；S3 技能模式下 `/config` 以 subPath 只读挂载包目录并把 `emptyDir` 挂到 `/config/skills`，挂载点目录必须预先存在于只读包目录中，否则 runc 报 `mkdirat .../rootfs/config/skills: read-only file system`（Exit 128）并致服务 `deploy_failed`。仅对新建/派生包生效，存量缺 `skills/` 的包（如 `packages/7`、`packages/8`）需手工补目录或重建；包内自带 `skills/` 内容时保持原样（详见 `s3-skill-storage-design-261202.md` §5）。
+- 测试：`store.fs_test.TestExtractZipToPrecreatesSkillsDir`、`service.TestUploadPrecreatesSkillsDir`、`service.TestCreateVersionPrecreatesSkillsDir`。
+- 部署：`platform-backend:v11`；`manifests/platform.yaml` 的 `platform-backend` 滚动策略同步固定 `maxSurge=0 / maxUnavailable=1`。
+- 回滚：backend v11 → v10 仅失去自动预建（新包需包内自带 `skills/` 或手工补目录），存量包不受影响。
+
+**部署清理（移除同步器 env 代理兜底，syncer 0.1.5 不变）**：
+
+- `manifests/nacos-skill-sync-deployment.yaml` 删除 `NACOS_SYNC_PROXY_BASE_URL` / `NACOS_SYNC_NAMESPACE` / `NACOS_SYNC_PROXY_TIMEOUT` 及 Secret 注入的 `NACOS_SYNC_PROXY_USERNAME` / `NACOS_SYNC_PROXY_PASSWORD`（集群 Secret 同步删除 `proxy-username` / `proxy-password`，仅保留 `control-auth-token`）；同步器代码仍保留 env 兜底能力，同步源统一由页面配置经 `/runtime` 下发。
 
 ### 8.2 回滚
 
@@ -574,6 +592,9 @@ RunOnce(ctx)
 | frontend v18 → v17 | 仅失去移除目标服务前的确认弹窗；逐源保存与空目标能力保留 |
 | frontend v19 → v18 | 仅失去 Agent 技能列表分页（恢复全量展示），无接口/数据影响 |
 | frontend v20 → v19 | 仅失去 Agent 技能列表按技能名检索（分页保留），无接口/数据影响 |
+| frontend v21 → v20 | 仅失去未配置 S3 目标服务的标记与提示条，无接口/数据影响 |
+| frontend v22 → v21 | 仅失去技能同步页游标分页与检索（恢复全量表格），无接口/数据影响 |
+| backend v11 → v10 | 新建/派生包不再自动预建 `skills/`（存量包不受影响）；新包需包内自带 `skills/` 或手工补目录 |
 
 ### 8.3 已知不一致窗口
 
@@ -589,10 +610,11 @@ RunOnce(ctx)
 | backend store | 游标主键迁移（旧表 174 行、幂等、崩溃残留恢复、全新库、不同源可存同名技能）；`importLegacySkillSyncSource` 各分支；`target_services` 回填（含旧表不存在）；第六期：源 `target_services` 回填（NULL 行首源拿父表目标、其余 `"[]"`、幂等二次零写、显式 `""`/`"[]"` 不覆盖、缺表/无列 no-op、`importLegacySkillSyncSource` 写目标）；第七期：源表 `name` 列由 AutoMigrate 自动新增（无数据迁移/回填，存量空串） | 定向与全包单测已通过（见变更记录 §6.6、§7、§8） |
 | backend service | 多源整表替换保存、口令加密/复用、`(url, namespace)` 去重、源数边界、顺序优先级、源删除、version 409、旧单源兼容；第六期：每源 `targetServices` 保存/回环、跨源重复 400（含双下标）、源内重复、不存在服务、旧请求兼容与 `sources[0]` 回退、`/runtime` schemaVersion 4 每源 targets 与顶层并集；第八期：单源空目标、全源空目标均允许保存（源行/父表 `[]`、`/runtime` targets 为空）；第七期：源名称保存/回环、trim、64 字符（rune）边界、非空重名 400（含双下标）、缺失保留旧名、空串清空、旧单源请求保留名称、`/runtime` 不含 name；`/targets` 保持 2；游标 source 缺省/过滤/上限 500/`blocked_conflict`；verify 全部 status、请求形状、超时上限、脱敏截断、凭据复用规则 | 单测已通过 |
 | backend handler | 鉴权矩阵（无 token 401、admin 200、非 admin 403）、参数非法 400、响应不含密码、runtime schemaVersion 4 与 per-source targets、跨源重复 400、空目标保存 200、第七期源名称回显/重名 400/runtime 不含 name 等 | 单测已通过 |
+| backend 建包目录 | `ExtractZipTo` 解包成功末尾预建 `skills/`（0755）：`fs_test.TestExtractZipToPrecreatesSkillsDir`、`service.TestUploadPrecreatesSkillsDir`、`service.TestCreateVersionPrecreatesSkillsDir`（带 `skills/` 内容的包保持原样） | 单测已通过 |
 | syncer | 单源/多源解析、全源非法 fail-closed、一源失败 `partial`、冲突抢占（按目标维度）与自愈、源重排/删除、跨源不误淘汰、游标 source 归一、预算耗尽、日志不含口令、指标 15 项；第六期：v4 每源 targets 隔离、v3 顶层回退、空目标源跳过（`no_targets`）、全空 targets_empty、目标互不重叠同名不冲突、共享目标先声明者胜、targets gauge 唯一服务计数 | `go test ./...` 已通过（`multi_source_test.go` 等） |
 | 同步器 e2e | 33 场景（S1–S29 + S11b + S30–S32）：dry-run/apply、命中快速路径、淘汰两档、非 s3 跳过、batch 部分失败、代理 502 重试、分片、无 targets、上游禁用/版本下线、凭据仅 multipart、20004、页面配置覆盖 env/无 env/非法/404/500、分页、列表 500/401/截断、latest 追新/回退最高 online/无 online、多 target 缓存、allowlist 服务通配、namespace 隔离；S30 schemaVersion 4 两源各自只推绑定目标、S31 空目标源零调用跳过且不计失败、S32 目标不重叠时同名技能两边均推送无冲突；第七期：mock `/config` 名称回显/缺失保留/空串清空/重名与超长 400、`/runtime` 不输出 `name`（临时契约自测）；第八期：mock `/config` 同步放宽为允许每源 0 目标及全源 0 目标（与 backend v10 一致） | mock 与脚本 33 场景回归通过（第八期改动后复跑 PASS 33 / FAIL 0）；S33–S39 其余多源场景未补 |
-| frontend | `skill-sync.test.mjs` 49 例（第六期每源目标校验/跨源重复/旧后端回退/payload 并集/targetOwnerSource 等；第七期源名称映射/展示回退/64 字符边界/重名与空名/payload trim；第八期逐源保存计划与单源校验、新建源/已绑定源/全空目标允许）、`agent-skills.test.mjs` 14 例（含 `paginateSkills` 分页切片/越界收敛/默认页大小/空列表与页大小选项 4 例，`filterSkillsByName` 大小写与 trim/displayName 匹配与条目保真 2 例）、`npm test` 全量 200 例、`tsc --noEmit`、`npm run build` 与 `check:compat` | 已通过 |
-| 集群验证 | 前四期：frontend v10 部署后 `/agent/verify-agent/skills` 返回 170 条（含 `local-dynamic` / `teach-impeccable`），页面 chunk 命中，`/login` 200。第五期：已部署 backend v7 / syncer 0.1.3 / frontend v11；MySQL 游标 174 行全部 `source_id=1`、源表 `id=1, sort_order=0, namespace=public, timeout=30s`、配置行 `version=5, target_services=["oaf-verify-agent"]`；syncer 首轮日志 `sources=1 discovered=174 pages=2 hits=168 failed=6 pushed=0`（6 个技能 `push_failed`，代理返回 `code=30000 server error`，待上游排查）；`/login` 200、无鉴权 `POST /verify` 401、前端 v11 chunk 命中 `sync-source-verify`；页面验证按钮与 `+ 添加同步源` 人工点验待补。第六期：已构建部署（backend v8 / syncer 0.1.4 / frontend v12，清单 `210ad05d`）。第七期：已部署 backend v9 / frontend v13（清单 `bc8f79fd`）；第八期：已部署 backend v10 / frontend v18（清单 `dcec46ab` / `cd12efbe`）；第九期：已部署 frontend v19（清单 `618d2d32`，`pkg-skills-*` 分页 chunk 已入构建产物）；第十期：已部署 frontend v20（检索输入框与 `filterSkillsByName` 入构建产物），healthz 与 /login 均 200，页面人工点验待补。2026-12-23 运行修复：同步器线上 env 实际为 `NACOS_SYNC_APPLY=true`、`NACOS_SYNC_ALLOWLIST=oaf-verify-agent/*`（与仓库清单不一致），新增目标 `oaf-agent` 处于 `would_push(gateReason=not_allowlisted)` 未推送；已将线上与仓库清单统一为 `APPLY=true` / `ALLOWLIST=*` 并重启同步器，首轮 `targets=2 pushed=168 failed=12`，`oaf-agent` 的 168 个技能写入 S3 `oaf-skills/oaf-agent/`，运行时 `/skills` 返回 169 条；`docx/pptx/xlsx/ui-ux-pro-max/web-artifacts-builder/writing-skills` 6 个技能上游返回 `30000 Failed to create skill zip: Illegal base64 character 3c`（Nacos 打包失败，两目标均缺，待上游修复） | 前四期已通过；第五至十期部署冒烟通过；页面交互人工点验待补 |
+| frontend | `skill-sync.test.mjs` 52 例（第六期每源目标校验/跨源重复/旧后端回退/payload 并集/targetOwnerSource 等；第七期源名称映射/展示回退/64 字符边界/重名与空名/payload trim；第八期逐源保存计划与单源校验、新建源/已绑定源/全空目标允许；第十一期 S3 env 解析与 `nonS3SelectedTargets`；第十二期 `filterSyncCursorsBySkillName` trim/大小写/无匹配/空关键词浅拷贝）、`agent-skills.test.mjs` 14 例（含 `paginateSkills` 分页切片/越界收敛/默认页大小/空列表与页大小选项 4 例，`filterSkillsByName` 大小写与 trim/displayName 匹配与条目保真 2 例）、`npm test` 全量 203 例、`tsc --noEmit`、`npm run build` 与 `check:compat` | 已通过 |
+| 集群验证 | 前四期：frontend v10 部署后 `/agent/verify-agent/skills` 返回 170 条（含 `local-dynamic` / `teach-impeccable`），页面 chunk 命中，`/login` 200。第五期：已部署 backend v7 / syncer 0.1.3 / frontend v11；MySQL 游标 174 行全部 `source_id=1`、源表 `id=1, sort_order=0, namespace=public, timeout=30s`、配置行 `version=5, target_services=["oaf-verify-agent"]`；syncer 首轮日志 `sources=1 discovered=174 pages=2 hits=168 failed=6 pushed=0`（6 个技能 `push_failed`，代理返回 `code=30000 server error`，待上游排查）；`/login` 200、无鉴权 `POST /verify` 401、前端 v11 chunk 命中 `sync-source-verify`；页面验证按钮与 `+ 添加同步源` 人工点验待补。第六期：已构建部署（backend v8 / syncer 0.1.4 / frontend v12，清单 `210ad05d`）。第七期：已部署 backend v9 / frontend v13（清单 `bc8f79fd`）；第八期：已部署 backend v10 / frontend v18（清单 `dcec46ab` / `cd12efbe`）；第九期：已部署 frontend v19（清单 `618d2d32`，`pkg-skills-*` 分页 chunk 已入构建产物）；第十期：已部署 frontend v20（检索输入框与 `filterSkillsByName` 入构建产物），healthz 与 /login 均 200，页面人工点验待补。2026-12-23 运行修复：同步器线上 env 实际为 `NACOS_SYNC_APPLY=true`、`NACOS_SYNC_ALLOWLIST=oaf-verify-agent/*`（与仓库清单不一致），新增目标 `oaf-agent` 处于 `would_push(gateReason=not_allowlisted)` 未推送；已将线上与仓库清单统一为 `APPLY=true` / `ALLOWLIST=*` 并重启同步器，首轮 `targets=2 pushed=168 failed=12`，`oaf-agent` 的 168 个技能写入 S3 `oaf-skills/oaf-agent/`，运行时 `/skills` 返回 169 条；`docx/pptx/xlsx/ui-ux-pro-max/web-artifacts-builder/writing-skills` 6 个技能上游返回 `30000 Failed to create skill zip: Illegal base64 character 3c`（Nacos 打包失败，两目标均缺，待上游修复）；第十一期（frontend v21）、第十二期（frontend v22）与平台修复（backend v11）已部署，`/healthz`、`/login` 200 | 前四期已通过；第五至十二期部署冒烟通过；页面交互人工点验待补 |
 
 - 独立 QA 验收因代理额度限制尚未完成；已知 Low 项见 §10。
 
@@ -630,13 +652,17 @@ RunOnce(ctx)
 | 页面化配置 | `b422716c` | 已部署 | 配置表与加密、`/config` `/runtime`、动态热更新、管理页、e2e 19 场景 |
 | 全量自动发现 | `cc011061` | 已部署（backend v6 / syncer 0.1.1 / frontend 同步 chore `3aefdeee`） | 去绑定表、`target_services`、全量发现与 latest 追新、11 指标、e2e 30 场景 |
 | 控制台技能展示 | `b7f2d496`（chore `ec5874cc`） | 已部署（frontend v10） | 技能 tab 改调运行时 `/skills` |
-| 多同步源 + 每源验证 | 分支 `nacos-skill-sync-multi-source`：`ac9c8443` `0b1d4719` `c1e700e9` `f1825f1b`；部署期修复与清单更新 `c5e1cc5e`；文档提交 `84c64202` `7ecbdb29` `acaf73b3` | **已构建部署（backend v7 / syncer 0.1.3 / frontend v11），分支尚未合并 master** | 新表与迁移、多源配置与 `/verify`、同步器多源与冲突、前端源卡片；目标镜像 backend v7 / syncer 0.1.3 / frontend v11 |
-| 同步源独立目标服务（第六期） | 分支 `nacos-skill-sync-multi-source`：`22a553e4`、部署清单 `210ad05d` | **已构建部署（backend v8 / syncer 0.1.4 / frontend v12），分支尚未合并 master** | 每源 `target_services` 与回填、`/config` 按源目标与跨源互斥、`/runtime` schemaVersion 4 每源 targets、同步器按源目标隔离与目标维度冲突、前端每源目标多选 |
-| 同步源自定义名称（第七期） | 分支 `nacos-skill-sync-multi-source`：`a689bf11`、部署清单 `bc8f79fd` | **已构建部署（backend v9 / frontend v13），分支尚未合并 master** | 源表 `name`、`/config` 名称读写/缺失保留/空串清空与 64 字符/非空唯一校验、`/runtime` 不暴露名称、页面名称输入与标题/绑定/生效目标归属展示 |
-| 逐源保存、目标服务可空与移除确认（第八期） | 分支 `nacos-skill-sync-multi-source`：`ed99c913` `a55911ac` `7cf72f7b` `dcec46ab` `cd12efbe` | **已构建部署（backend v10 / frontend v18，syncer 保持 0.1.4），分支尚未合并 master** | 每源独立保存按钮与单源校验、允许任意源/全源 0 目标（后端+前端）、移除目标确认、空目标提示、单测与文档同步 |
-| 控制台 Agent 技能列表分页（第九期） | 分支 `nacos-skill-sync-multi-source`：`618d2d32`（见变更记录 §10） | **已构建部署（frontend v19；backend v10 / syncer 0.1.4 不变），分支尚未合并 master** | `paginateSkills` 纯函数与分页组件、包级/用户级技能表独立分页（10/20/50 条/页）、页脚计数与上一页/下一页、单测与文档同步 |
-| 控制台 Agent 技能列表检索（第十期） | 分支 `nacos-skill-sync-multi-source`：`4a5ed991`（见变更记录 §11） | **已构建部署（frontend v20；backend v10 / syncer 0.1.4 不变），分支尚未合并 master** | `filterSkillsByName` 纯函数、两表顶部技能名检索框、匹配条数与无匹配提示、检索与分页联动、单测与文档同步 |
-| 技能同步页游标分页与检索（第十二期） | 分支 `nacos-skill-sync-multi-source`：（见变更记录 §17） | **已构建部署（frontend v22；backend v11 / syncer 0.1.5 不变），分支尚未合并 master** | `filterSyncCursorsBySkillName` 纯函数、游标表技能名检索框、匹配条数与无匹配提示、前端分页（10/20/50 条/页）、单测与文档同步 |
+| 多同步源 + 每源验证 | 分支 `nacos-skill-sync-multi-source`：`ac9c8443` `0b1d4719` `c1e700e9` `f1825f1b`；部署期修复与清单更新 `c5e1cc5e`；文档提交 `84c64202` `7ecbdb29` `acaf73b3` | **已构建部署（backend v7 / syncer 0.1.3 / frontend v11），已并入统一 PR 待合入 master** | 新表与迁移、多源配置与 `/verify`、同步器多源与冲突、前端源卡片；目标镜像 backend v7 / syncer 0.1.3 / frontend v11 |
+| 同步源独立目标服务（第六期） | 分支 `nacos-skill-sync-multi-source`：`22a553e4`、部署清单 `210ad05d` | **已构建部署（backend v8 / syncer 0.1.4 / frontend v12），已并入统一 PR 待合入 master** | 每源 `target_services` 与回填、`/config` 按源目标与跨源互斥、`/runtime` schemaVersion 4 每源 targets、同步器按源目标隔离与目标维度冲突、前端每源目标多选 |
+| 同步源自定义名称（第七期） | 分支 `nacos-skill-sync-multi-source`：`a689bf11`、部署清单 `bc8f79fd` | **已构建部署（backend v9 / frontend v13），已并入统一 PR 待合入 master** | 源表 `name`、`/config` 名称读写/缺失保留/空串清空与 64 字符/非空唯一校验、`/runtime` 不暴露名称、页面名称输入与标题/绑定/生效目标归属展示 |
+| 逐源保存、目标服务可空与移除确认（第八期） | 分支 `nacos-skill-sync-multi-source`：`ed99c913` `a55911ac` `7cf72f7b` `dcec46ab` `cd12efbe` | **已构建部署（backend v10 / frontend v18，syncer 保持 0.1.4），已并入统一 PR 待合入 master** | 每源独立保存按钮与单源校验、允许任意源/全源 0 目标（后端+前端）、移除目标确认、空目标提示、单测与文档同步 |
+| 控制台 Agent 技能列表分页（第九期） | 分支 `nacos-skill-sync-multi-source`：`618d2d32`（见变更记录 §10） | **已构建部署（frontend v19；backend v10 / syncer 0.1.4 不变），已并入统一 PR 待合入 master** | `paginateSkills` 纯函数与分页组件、包级/用户级技能表独立分页（10/20/50 条/页）、页脚计数与上一页/下一页、单测与文档同步 |
+| 控制台 Agent 技能列表检索（第十期） | 分支 `nacos-skill-sync-multi-source`：`4a5ed991`（见变更记录 §11） | **已构建部署（frontend v20；backend v10 / syncer 0.1.4 不变），已并入统一 PR 待合入 master** | `filterSkillsByName` 纯函数、两表顶部技能名检索框、匹配条数与无匹配提示、检索与分页联动、单测与文档同步 |
+| 勾选未配置 S3 目标提示（第十一期） | 分支 `nacos-skill-sync-multi-source`：`707cd80b`（见变更记录 §14） | **已构建部署（frontend v21；backend v10 / syncer 0.1.5 不变），已并入统一 PR** | `isS3SkillStorageEnv` / `nonS3SelectedTargets`、选项「未配置 S3」标记与已选提示条、`manifests/frontend.yaml` 固定 `maxSurge=0 / maxUnavailable=1` |
+| 技能同步页游标分页与检索（第十二期） | 分支 `nacos-skill-sync-multi-source`：`67807fc3`（见变更记录 §17） | **已构建部署（frontend v22；backend v11 / syncer 0.1.5 不变），已并入统一 PR** | `filterSyncCursorsBySkillName` 纯函数、游标表技能名检索框、匹配条数与无匹配提示、前端分页（10/20/50 条/页）、单测与文档同步 |
+| 平台修复：新建包预建 `skills/`（backend v11） | 分支 `nacos-skill-sync-multi-source`：`1dfcb024`（见变更记录 §16） | **已构建部署（backend v11；frontend v22 / syncer 0.1.5 不变），已并入统一 PR** | `ExtractZipTo` 预建 `skills/` 覆盖上传/生成/派生、3 个单测、`manifests/platform.yaml` 固定 `maxSurge=0 / maxUnavailable=1`、S3 设计补记 |
+| 部署清理：移除同步器 env 代理兜底 | 分支 `nacos-skill-sync-multi-source`：`7f1e3c2d`（见变更记录 §18） | **已部署（syncer 0.1.5，清单/Secret 变更），已并入统一 PR** | 移除 `NACOS_SYNC_PROXY_*` / `NACOS_SYNC_NAMESPACE` env 与 Secret `proxy-*` 键，同步源统一页面下发 |
+| 文档归档：nacos-skill-proxy 文档迁入 `docs/` | 分支 `nacos-skill-sync-multi-source`：`bfd3ca1e`（见变更记录 §19） | 文档提交（无部署） | 三份文档重命名迁入 `docs/`，设计文档 §2.2 与 §12 附录加链接 |
 
 逐提交的文件清单、API 示例与测试证据见 [nacos-skill-sync-changes-261222.md](nacos-skill-sync-changes-261222.md)；环境变量全表、告警建议与故障处置见 [../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)。
 

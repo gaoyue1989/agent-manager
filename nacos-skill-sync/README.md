@@ -61,7 +61,7 @@
 - **v3 回退（`schemaVersion <= 3`，旧后端）**：忽略 `sources[].targets`，所有源共享顶层 `targets`（行为与旧版一致：同一份 target 列表对每个源都生效）。
 - 顶层 `targets` 是全部源绑定目标的**并集**，只为兼容旧同步器（旧镜像只读顶层 `targets`）与旧客户端；新同步器在 `schemaVersion >= 4` 时只认每个源自己的 `sources[].targets`。
 
-目标服务按源绑定：每个同步源在页面单独配置自己的 `targetServices`（1..20 个，去重且必须存在，由控制面保证一个目标服务只绑定一个源）。同步器逐源发现全量技能，再**只对该源自己的 targets** 逐 target 同步；Detail 在同源同轮内按 `namespace|name` 缓存，多 target 复用。源解绑/改绑目标服务不会回收已下发到该目标的技能（不新增回收），旧游标行变惰性残留。
+目标服务按源绑定：每个同步源在页面单独配置自己的 `targetServices`（0..20 个，去重且必须存在，允许为空；全源均为空时整轮以 `targets_empty` 结束不推送；由控制面保证一个目标服务只绑定一个源）。同步器逐源发现全量技能，再**只对该源自己的 targets** 逐 target 同步；Detail 在同源同轮内按 `namespace|name` 缓存，多 target 复用。源解绑/改绑目标服务不会回收已下发到该目标的技能（不新增回收），旧游标行变惰性残留。
 
 target 可用性：`/runtime` 只下发 `syncEnabled=true` 的目标（`storageType=s3` 且服务 `running` 且有 `baseUrl`），未就绪/非 s3 的目标在 backend 侧已过滤、不会出现在 runtime（`GET /targets?includeDisabled=1` 仍可见，仅页面展示用）。`skipped_not_s3` 只在 target 确实出现在 runtime 但不可用时命中（防御分支，不调 Detail/Download），以及目标服务返回 `403` 只读档（`read_only`）的批次。
 
