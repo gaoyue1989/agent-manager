@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { normalizeRuntimeSkills } from "./agent-skills.ts";
+import { DEFAULT_SKILLS_PAGE_SIZE, SKILLS_PAGE_SIZE_OPTIONS, normalizeRuntimeSkills, paginateSkills } from "./agent-skills.ts";
 
 test("normalizeRuntimeSkills returns empty array for non-array input", () => {
   assert.deepEqual(normalizeRuntimeSkills(null), []);
@@ -120,4 +120,39 @@ test("normalizeRuntimeSkills preserves original order", () => {
 
 test("normalizeRuntimeSkills returns empty array for empty array input", () => {
   assert.deepEqual(normalizeRuntimeSkills([]), []);
+});
+
+test("paginateSkills slices items by page and pageSize", () => {
+  const items = ["a", "b", "c", "d", "e"];
+  const first = paginateSkills(items, 1, 2);
+  assert.deepEqual(first, { items: ["a", "b"], page: 1, pageSize: 2, total: 5, totalPages: 3 });
+  const middle = paginateSkills(items, 2, 2);
+  assert.deepEqual(middle.items, ["c", "d"]);
+  const last = paginateSkills(items, 3, 2);
+  assert.deepEqual(last.items, ["e"]);
+  assert.equal(last.page, 3);
+});
+
+test("paginateSkills clamps out-of-range and invalid pages", () => {
+  const items = Array.from({ length: 12 }, (_, i) => i);
+  assert.equal(paginateSkills(items, 0, 5).page, 1);
+  assert.equal(paginateSkills(items, -4, 5).page, 1);
+  assert.equal(paginateSkills(items, 99, 5).page, 3);
+  assert.equal(paginateSkills(items, Number.NaN, 5).page, 1);
+  assert.deepEqual(paginateSkills(items, 99, 5).items, [10, 11]);
+});
+
+test("paginateSkills falls back to default page size and handles empty lists", () => {
+  const items = Array.from({ length: 25 }, (_, i) => i);
+  const fallback = paginateSkills(items, 1, 0);
+  assert.equal(fallback.pageSize, DEFAULT_SKILLS_PAGE_SIZE);
+  assert.equal(fallback.items.length, DEFAULT_SKILLS_PAGE_SIZE);
+  assert.equal(paginateSkills(items, 1, Number.NaN).pageSize, DEFAULT_SKILLS_PAGE_SIZE);
+  assert.equal(paginateSkills(items, 1, -10).pageSize, DEFAULT_SKILLS_PAGE_SIZE);
+  assert.deepEqual(paginateSkills([], 3, 10), { items: [], page: 1, pageSize: 10, total: 0, totalPages: 1 });
+});
+
+test("SKILLS_PAGE_SIZE_OPTIONS exposes expected choices and includes default", () => {
+  assert.deepEqual([...SKILLS_PAGE_SIZE_OPTIONS], [10, 20, 50]);
+  assert.ok(SKILLS_PAGE_SIZE_OPTIONS.includes(DEFAULT_SKILLS_PAGE_SIZE));
 });

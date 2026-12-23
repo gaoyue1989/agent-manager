@@ -34,3 +34,32 @@ export function normalizeRuntimeSkills(raw: unknown): RuntimeSkill[] {
   }
   return out;
 }
+
+export const SKILLS_PAGE_SIZE_OPTIONS = [10, 20, 50] as const;
+export const DEFAULT_SKILLS_PAGE_SIZE = 20;
+
+export interface PagedSkills<T> {
+  items: T[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}
+
+// 通用前端分页：页码与页大小做防御性收敛（非法/越界值回落到第 1 页或末页），
+// 空列表下 totalPages 恒为 1，保证页脚「第 1 / 1 页」与禁用上一页/下一页。
+export function paginateSkills<T>(items: readonly T[], page: number, pageSize: number): PagedSkills<T> {
+  const safeSize = Number.isFinite(pageSize) && pageSize > 0 ? Math.floor(pageSize) : DEFAULT_SKILLS_PAGE_SIZE;
+  const total = items.length;
+  const totalPages = Math.max(1, Math.ceil(total / safeSize));
+  const rawPage = Number.isFinite(page) ? Math.floor(page) : 1;
+  const safePage = Math.min(Math.max(1, rawPage), totalPages);
+  const start = (safePage - 1) * safeSize;
+  return {
+    items: items.slice(start, start + safeSize),
+    page: safePage,
+    pageSize: safeSize,
+    total,
+    totalPages,
+  };
+}

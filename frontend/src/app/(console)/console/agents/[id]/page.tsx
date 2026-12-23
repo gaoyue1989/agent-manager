@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { api, type ApiKeyView, type ServiceDetail, type PackageRec, type PodInfo } from "@/lib/api";
-import { normalizeRuntimeSkills, type RuntimeSkill } from "@/lib/agent-skills";
+import { DEFAULT_SKILLS_PAGE_SIZE, SKILLS_PAGE_SIZE_OPTIONS, normalizeRuntimeSkills, paginateSkills, type RuntimeSkill } from "@/lib/agent-skills";
 import { useConsoleWs, useConsoleWsRole, useMe } from "@/lib/useMe";
 import { Badge, Btn, Card, CopyBtn, Note, PageHead, Tag } from "@/components/ui";
 import { buildAguiClientSnippet, buildAguiRunsEndpoint, isAguiProtocol, normalizeThreadProtocol, type ThreadProtocol } from "@/lib/thread-protocol";
@@ -297,12 +297,64 @@ function ThreadsTab({ shortName, uid }: { shortName: string; uid: string }) {
   );
 }
 
+function SkillPager({
+  testIdPrefix, total, page, totalPages, pageSize, onPageChange, onPageSizeChange,
+}: {
+  testIdPrefix: string; total: number; page: number; totalPages: number; pageSize: number;
+  onPageChange: (page: number) => void; onPageSizeChange: (pageSize: number) => void;
+}) {
+  if (total <= 0) return null;
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600" data-testid={`${testIdPrefix}-pagination`}>
+      <div>共 {total} 条，第 {page} / {totalPages} 页</div>
+      <div className="flex items-center gap-2">
+        <select
+          value={pageSize}
+          onChange={(e) => onPageSizeChange(Number(e.target.value))}
+          data-testid={`${testIdPrefix}-page-size`}
+          className="rounded border border-gray-300 px-1.5 py-1 text-xs"
+        >
+          {SKILLS_PAGE_SIZE_OPTIONS.map((n) => (
+            <option key={n} value={n}>{n} 条/页</option>
+          ))}
+        </select>
+        <button
+          disabled={page <= 1}
+          onClick={() => onPageChange(page - 1)}
+          data-testid={`${testIdPrefix}-prev-page`}
+          className="rounded border border-gray-300 px-2 py-1 disabled:opacity-40 hover:bg-gray-100"
+        >
+          上一页
+        </button>
+        <button
+          disabled={page >= totalPages}
+          onClick={() => onPageChange(page + 1)}
+          data-testid={`${testIdPrefix}-next-page`}
+          className="rounded border border-gray-300 px-2 py-1 disabled:opacity-40 hover:bg-gray-100"
+        >
+          下一页
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function SkillsTab({ shortName }: { shortName: string }) {
   const [l4, setL4] = useState<{ name: string; description?: string }[]>([]);
   const [l4Err, setL4Err] = useState("");
+  const [l4Page, setL4Page] = useState(1);
+  const [l4PageSize, setL4PageSize] = useState(DEFAULT_SKILLS_PAGE_SIZE);
   const [pkgSkills, setPkgSkills] = useState<RuntimeSkill[]>([]);
   const [pkgLoading, setPkgLoading] = useState(true);
   const [pkgErr, setPkgErr] = useState("");
+  const [pkgPage, setPkgPage] = useState(1);
+  const [pkgPageSize, setPkgPageSize] = useState(DEFAULT_SKILLS_PAGE_SIZE);
+  const l4Paged = paginateSkills(l4, l4Page, l4PageSize);
+  const pkgPaged = paginateSkills(pkgSkills, pkgPage, pkgPageSize);
+  useEffect(() => {
+    setL4Page(1);
+    setPkgPage(1);
+  }, [shortName]);
   useEffect(() => {
     fetch(`/agent/${shortName}/skills/users`)
       .then(async (r) => {
@@ -349,7 +401,7 @@ function SkillsTab({ shortName }: { shortName: string }) {
         <table className="w-full text-sm">
           <thead><tr className="border-b text-left text-xs text-gray-500"><th className="p-2">技能</th><th className="p-2">来源</th><th className="p-2">状态</th></tr></thead>
           <tbody>
-            {pkgSkills.map((s, i) => (
+            {pkgPaged.items.map((s, i) => (
               <tr key={`${s.name}-${i}`} className="border-b last:border-0">
                 <td className="p-2 font-medium">{s.name}</td>
                 <td className="p-2 font-mono text-xs text-gray-500">{s.source}</td>
@@ -362,6 +414,15 @@ function SkillsTab({ shortName }: { shortName: string }) {
           </tbody>
         </table>
         </div>
+        <SkillPager
+          testIdPrefix="pkg-skills"
+          total={pkgPaged.total}
+          page={pkgPaged.page}
+          totalPages={pkgPaged.totalPages}
+          pageSize={pkgPageSize}
+          onPageChange={setPkgPage}
+          onPageSizeChange={(size) => { setPkgPageSize(size); setPkgPage(1); }}
+        />
         <div className="mt-2.5 text-xs text-gray-400">来源：运行时 GET /skills（/config/skills 目录实时扫描）；沙箱模式下于下次会话沙箱启动时生效</div>
       </Card>
       <Card title="用户级技能（L4 · 当前登录用户的技能集）">
@@ -369,7 +430,7 @@ function SkillsTab({ shortName }: { shortName: string }) {
         <table className="w-full text-sm">
           <thead><tr className="border-b text-left text-xs text-gray-500"><th className="p-2">技能</th><th className="p-2">描述</th><th className="p-2 text-right">操作</th></tr></thead>
           <tbody>
-            {l4.map((s) => (
+            {l4Paged.items.map((s) => (
               <tr key={s.name} className="border-b last:border-0">
                 <td className="p-2 font-medium">{s.name}</td>
                 <td className="p-2 max-w-[220px] truncate text-xs text-gray-500">{s.description || "—"}</td>
@@ -381,6 +442,15 @@ function SkillsTab({ shortName }: { shortName: string }) {
           </tbody>
         </table>
         </div>
+        <SkillPager
+          testIdPrefix="l4-skills"
+          total={l4Paged.total}
+          page={l4Paged.page}
+          totalPages={l4Paged.totalPages}
+          pageSize={l4PageSize}
+          onPageChange={setL4Page}
+          onPageSizeChange={(size) => { setL4PageSize(size); setL4Page(1); }}
+        />
       </Card>
     </div>
   );
