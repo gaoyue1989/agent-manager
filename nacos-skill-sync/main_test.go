@@ -111,11 +111,11 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.HTTPAddr != defaultHTTPAddr {
 		t.Fatalf("http addr = %q, want %q", cfg.HTTPAddr, defaultHTTPAddr)
 	}
-	if cfg.Apply || cfg.Evict || cfg.Once {
-		t.Fatalf("boolean switches must default to false, got apply=%t evict=%t once=%t", cfg.Apply, cfg.Evict, cfg.Once)
+	if !cfg.Apply || cfg.Evict || cfg.Once {
+		t.Fatalf("defaults must be apply=true evict=false once=false, got apply=%t evict=%t once=%t", cfg.Apply, cfg.Evict, cfg.Once)
 	}
-	if len(cfg.Allowlist) != 0 {
-		t.Fatalf("allowlist = %v, want empty", cfg.Allowlist)
+	if len(cfg.Allowlist) != 1 || cfg.Allowlist[0] != allowlistAny {
+		t.Fatalf("allowlist = %v, want [*]", cfg.Allowlist)
 	}
 }
 

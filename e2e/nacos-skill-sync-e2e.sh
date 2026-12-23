@@ -273,7 +273,7 @@ fi
 begin "S1 dry-run 只报告（APPLY=false）"
 proxy_reset; proxy_preset '{"skills": [skill]}'
 control_reset; control_preset '{"targets": [target()]}'
-run_round s1
+run_round s1 "NACOS_SYNC_APPLY=false"
 refresh
 expect_eq "batch 请求数" "$(cget "s['batch']")" "0"
 expect_in "skill_total would_push" "$METRICS" 'nacos_skill_sync_skill_total{action="would_push"} 1'

@@ -80,7 +80,7 @@ spec:
             - name: NACOS_SYNC_APPLY
               value: {{ .Values.apply | quote }}
             - name: NACOS_SYNC_ALLOWLIST
-              value: {{ .Values.allowlist | default "" | quote }}
+              value: {{ .Values.allowlist | default "*" | quote }}
             - name: NACOS_SYNC_EVICT
               value: {{ .Values.evict | quote }}
             - name: NACOS_SYNC_MAX_BATCH

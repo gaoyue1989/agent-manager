@@ -382,8 +382,8 @@ RunOnce(ctx)
 
 | 闸 | 来源 | 行为 |
 |---|---|---|
-| `APPLY` | env `NACOS_SYNC_APPLY` | false → 需推送项记 `would_push`、游标写 `pending`，不下载不推送 |
-| `ALLOWLIST` | env `NACOS_SYNC_ALLOWLIST` | 条目 `service/skill`、`service/*` 或 `*`；未命中 → `would_push(gateReason=not_allowlisted)`；`*/skill`、`*/*` 启动期报非法。多源模式目标由控制面页面决定，部署时应配 `*`；写死单个服务通配会导致页面新绑定的目标被 `not_allowlisted` 静默拦截（见变更记录 §12） |
+| `APPLY` | env `NACOS_SYNC_APPLY`（默认 `true`） | false → 需推送项记 `would_push`、游标写 `pending`，不下载不推送；dry-run 需显式设 `false` |
+| `ALLOWLIST` | env `NACOS_SYNC_ALLOWLIST`（默认 `*`） | 条目 `service/skill`、`service/*` 或 `*`；未配置或空串回退默认 `*`；未命中 → `would_push(gateReason=not_allowlisted)`；`*/skill`、`*/*` 启动期报非法。多源模式目标由控制面页面决定，默认 `*` 放行全部控制面目标；写死单个服务通配会导致页面新绑定的目标被 `not_allowlisted` 静默拦截（见变更记录 §12） |
 | `EVICT` | env `NACOS_SYNC_EVICT` | 仅当技能从**完整**列表中消失、游标属于当前源与当前 namespace、有 `appliedName`、`state!=evicted`，且 `EVICT&&APPLY&&allowlisted` 时调用 `DELETE /skills/{name}`；否则只把游标记 `upstream_missing` |
 | 版本闸 | 上游 `enable` / `labels.latest` | 未过闸 → `blocked`，游标不变、不下载 |
 

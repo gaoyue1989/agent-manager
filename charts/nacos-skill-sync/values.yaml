@@ -38,8 +38,10 @@ control:
 interval: 300s
 jitter: 10s
 roundTimeout: 600s
-apply: false
-allowlist: ""
+# 写闸默认放行：目标服务由控制面页面「同步源 → 目标服务」决定，默认 APPLY=true + ALLOWLIST=*。
+# 需要 dry-run 时显式设 apply: false。
+apply: true
+allowlist: "*"
 evict: false
 maxBatch: 20
 maxBatchBytes: 33554432

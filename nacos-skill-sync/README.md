@@ -4,7 +4,7 @@
 
 - 单一用途、零第三方依赖（纯 stdlib）、独立镜像、单副本 Deployment。
 - 同步源可配置 1..10 个（页面 `sources[]`，每源自带 baseUrl / namespace / username / password / proxyTimeout 与 `targetServices`），数组顺序即优先级；一个目标服务只会绑定一个源，同步器按「每个源只同步到自己绑定的目标」执行；**同一目标服务内**跨源同名技能按「**先声明者胜**」，后源落 `blocked_conflict` 游标。
-- 写入闸门只由环境变量控制：`NACOS_SYNC_APPLY` + `NACOS_SYNC_ALLOWLIST`（支持 `服务/*`）+ `NACOS_SYNC_EVICT`；页面不可开关。
+- 写入闸门只由环境变量控制：`NACOS_SYNC_APPLY`（默认 `true`）+ `NACOS_SYNC_ALLOWLIST`（默认 `*`，支持 `服务/*`）+ `NACOS_SYNC_EVICT`（默认 `false`）；页面不可开关。默认放行全部控制面目标，需 dry-run 时显式设 `NACOS_SYNC_APPLY=false`。
 - 上游只有代理：任何情况下不直连 Nacos（只经代理的 3 个只读接口：`skills` 详情、`skills/list` 列表、`version/download` 下载）。
 - 发现失败/列表不完整一律中止**该源本轮**且该源零副作用（fail-closed）；其余源继续，整轮记 `partial`。
 
@@ -23,8 +23,8 @@
 | `NACOS_SYNC_JITTER` | `10s` | 轮前随机抖动 `0..jitter` |
 | `NACOS_SYNC_ROUND_TIMEOUT` | `120s` | 整轮上限（含全部源的所有 HTTP）。每个后续源开始前剩余 < 10s 就跳过它（`budget_exhausted`）；多源部署建议 ≥ `240s`，估算 `源数 × (列表页数 × 上游 RTT + 技能数 × (detail RTT + 下载 RTT)) + 推送耗时` |
 | `NACOS_SYNC_TIMEOUT` | `30s` | 对 backend 与目标服务的单请求超时 |
-| `NACOS_SYNC_APPLY` | `false` | 全局写开关 |
-| `NACOS_SYNC_ALLOWLIST` | `""` | 逗号分隔的 `service/skill`、`service/*`（该服务全部技能）或整体 `*`；死条目 `*/skill`、`*/*` 在启动期直接报非法。`apply=true` 但白名单为空 → 仍 dry-run |
+| `NACOS_SYNC_APPLY` | `true` | 全局写开关；dry-run 需显式设 `false` |
+| `NACOS_SYNC_ALLOWLIST` | `*` | 逗号分隔的 `service/skill`、`service/*`（该服务全部技能）或整体 `*`；未配置或为空串时回退默认 `*`；死条目 `*/skill`、`*/*` 在启动期直接报非法 |
 | `NACOS_SYNC_EVICT` | `false` | 仅当技能从**完整**列表中消失、且 `APPLY&&ALLOWLIST` 命中并有平台侧 `appliedName` 时才 `DELETE /skills/{name}` |
 | `NACOS_SYNC_MAX_BATCH` | `20` | 单批 zip 数上限，1..20 |
 | `NACOS_SYNC_MAX_BATCH_BYTES` | `33554432` | 单批合计字节上限 |
@@ -186,7 +186,7 @@ bash e2e/nacos-skill-sync-e2e.sh
 
 ## 运维：上线与灰度
 
-1. 建 Secret（上节），起 Deployment 时 `NACOS_SYNC_APPLY=false`（默认）——纯 dry-run，只报告。
+1. 建 Secret（上节），起 Deployment 时显式设 `NACOS_SYNC_APPLY=false`（程序与 chart 默认均为 `true`）——纯 dry-run，只报告。
 2. **首次全量**：`manifests/nacos-skill-sync-deployment.yaml` 与 chart 已预置 `NACOS_SYNC_ROUND_TIMEOUT=600s`、`NACOS_SYNC_INTERVAL=300s`（全量 174 个技能是 174 次 Detail + 174 次 Download + 9 个 batch；默认 120s 可能被 `round_ctx` 掐断导致每轮都超时）。dry-run 观察一轮：
    - 日志 `action=skills_discovered namespace=public count=174 pages=2`；
    - `/metrics`：`nacos_skill_sync_discovered 174`、`skill_total{action="would_push"} 174`、`cycle_total{result="ok"} 1`、`cycle_duration_seconds < roundTimeout`；
@@ -246,7 +246,7 @@ bash e2e/nacos-skill-sync-e2e.sh
 
 ## 回滚
 
-- **关写**：`NACOS_SYNC_APPLY=false`（或清空白名单）→ 下一轮起只报告；已推送的技能不受影响。
+- **关写**：`NACOS_SYNC_APPLY=false`（`ALLOWLIST` 留空会回退默认 `*`，不能用于关写）→ 下一轮起只报告；已推送的技能不受影响。
 - **停组件**：删 Deployment（或把页面配置与 `NACOS_SYNC_PROXY_*` 同时清空 → 进程留在 idle 轮，零代理调用、零游标写入）。
 - **回滚同步器镜像（0.1.2 → 0.1.1）**：旧镜像只读 `/runtime.config`（= 源[0] 镜像）→ 只同步优先级最高的源；`source_id>1` 的游标行与 `blocked_conflict` 行变惰性残留（无人读，无副作用）。**多源启用后尽快升级，避免长时间停在旧镜像。**
 - **新同步器 + 旧后端（v6）**：`/runtime` 无 `sources` → 单源模式 `id=1`；游标载荷多带 `source:1`（v6 忽略未知字段，主键仍是旧三元组）→ 正常工作，且单源模式永不产出 `blocked_conflict`（不会撞 v6 的 state 白名单）。**结论：0.1.2 可先于后端 v7 部署**，只是多源能力要等 v7。

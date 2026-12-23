@@ -53,6 +53,7 @@ const (
 	defaultMaxBatchBytes  = int64(32) << 20
 	defaultMaxZipBytes    = int64(20) << 20
 	defaultHTTPAddr       = ":9090"
+	defaultApply          = true
 	minProxyTimeout       = 20 * time.Second
 	minInterval           = 10 * time.Second
 	maxBatchLimit         = 20
@@ -104,7 +105,7 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		MaxBatchBytes:  defaultMaxBatchBytes,
 		MaxZipBytes:    defaultMaxZipBytes,
 		HTTPAddr:       defaultHTTPAddr,
-		Allowlist:      []string{},
+		Allowlist:      []string{allowlistAny},
 		LogPath:        strings.TrimSpace(getenv(envLog)),
 	}
 	base := strings.TrimSpace(getenv(envProxyBaseURL))
@@ -172,7 +173,7 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		return cfg, err
 	}
 
-	if cfg.Apply, err = parseBoolEnv(getenv, envApply, false); err != nil {
+	if cfg.Apply, err = parseBoolEnv(getenv, envApply, defaultApply); err != nil {
 		return cfg, err
 	}
 	if cfg.Evict, err = parseBoolEnv(getenv, envEvict, false); err != nil {
@@ -181,8 +182,10 @@ func loadConfig(getenv func(string) string) (Config, error) {
 	if cfg.Once, err = parseBoolEnv(getenv, envOnce, false); err != nil {
 		return cfg, err
 	}
-	if cfg.Allowlist, err = parseAllowlist(getenv(envAllowlist)); err != nil {
-		return cfg, err
+	if rawAllowlist := strings.TrimSpace(getenv(envAllowlist)); rawAllowlist != "" {
+		if cfg.Allowlist, err = parseAllowlist(rawAllowlist); err != nil {
+			return cfg, err
+		}
 	}
 
 	if err := applyInt(getenv, envMaxBatch, &cfg.MaxBatch, func(n int) bool {

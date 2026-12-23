@@ -1,6 +1,6 @@
 # Nacos 作为技能源（nacos-skill-sync）全部变更记录（2026-12-21 ~ 2026-12-23）
 
-- 文档状态：前四期已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期（多同步源 + 每源验证）已构建并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11）；第六期（同步源独立目标服务）已构建并部署（backend v8 / nacos-skill-sync 0.1.4 / frontend v12，部署清单 `210ad05d`）；第七期（同步源自定义名称）已构建并部署（backend v9 / frontend v13，清单 `bc8f79fd`）；第八期（逐源保存、目标服务可空与移除确认）已构建并部署（backend v10 / frontend v18，清单 `dcec46ab` / `cd12efbe`，syncer 保持 0.1.4）；第九/十期（技能分页与检索）已部署 frontend v20；运行修复见 §12（同步器 allowlist 统一为 `*`，`oaf-agent` 首轮推送 168 个技能）；分支 `nacos-skill-sync-multi-source` **尚未合并 master**
+- 文档状态：前四期已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期（多同步源 + 每源验证）已构建并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11）；第六期（同步源独立目标服务）已构建并部署（backend v8 / nacos-skill-sync 0.1.4 / frontend v12，部署清单 `210ad05d`）；第七期（同步源自定义名称）已构建并部署（backend v9 / frontend v13，清单 `bc8f79fd`）；第八期（逐源保存、目标服务可空与移除确认）已构建并部署（backend v10 / frontend v18，清单 `dcec46ab` / `cd12efbe`，syncer 保持 0.1.4）；第九/十期（技能分页与检索）已部署 frontend v20；运行修复见 §12（同步器 allowlist 统一为 `*`，`oaf-agent` 首轮推送 168 个技能）；同步器写闸默认值改为 `APPLY=true` / `ALLOWLIST=*` 见 §13；分支 `nacos-skill-sync-multi-source` **尚未合并 master**
 - 关联模块：`backend`、`nacos-skill-sync`、`frontend`、`charts/nacos-skill-sync`、`manifests`、`e2e`
 - 运维与排障手册：[../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)（环境变量、指标、告警、回滚与故障处置以该文档为事实源）
 
@@ -381,7 +381,21 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 
 运维提示：同步器 `Loop` 的失败退避（`failures` 递增，20m 封顶）与配置热更新相互独立；修改配置/新增目标后若日志显示正在 `backoff`，需等待退避结束或重启同步器 Pod 以立即触发一轮。
 
-## 13. 文件变更清单（按模块）
+## 13. 同步器写闸默认值改为 APPLY=true / ALLOWLIST=*（2026-12-23）
+
+需求：把 `NACOS_SYNC_APPLY=true` 与 `NACOS_SYNC_ALLOWLIST=*` 设为 `nacos-skill-sync` 的默认配置，避免新部署或未配 env 时默认落在 dry-run（且 allowlist 为空时即使 apply=true 也不推送），并防止页面新绑定的目标再次被旧白名单拦截。
+
+改动：
+- `nacos-skill-sync/main.go`：新增 `defaultApply = true`；`Config.Allowlist` 初始为 `["*"]`；`NACOS_SYNC_APPLY` 未设置时默认 `true`；`NACOS_SYNC_ALLOWLIST` 未设置或为空串时保留默认 `*`，非空才按原规则解析并校验。`NACOS_SYNC_EVICT` 保持默认 `false`。
+- `nacos-skill-sync/main_test.go`：`TestLoadConfigDefaults` 断言改为 `Apply=true`、`Allowlist=["*"]`；其余解析用例保持。
+- `charts/nacos-skill-sync/values.yaml`：`apply: true`、`allowlist: "*"`；`templates/deployment.yaml` 对 allowlist 使用 `default "*"`；`_helpers.tpl` 删除「apply=true 且 allowlist 为空仍 dry-run」告警（空值现回退 `*`）。
+- `e2e/nacos-skill-sync-e2e.sh`：S1 dry-run 用例显式传 `NACOS_SYNC_APPLY=false`（不再依赖默认 false）。
+- `nacos-skill-sync/README.md`：环境变量默认值表、上线 dry-run 步骤（显式 `APPLY=false`）、关写说明（`ALLOWLIST` 留空回退 `*`，不能用于关写）同步更新。`manifests/nacos-skill-sync-deployment.yaml` 已为 `APPLY=true` / `ALLOWLIST=*`（§12 已改）。
+- 镜像：已重建 `gaoyue1989/nacos-skill-sync:0.1.5` 并导入 kind，更新部署清单标签与线上镜像；`platform-backend:v10`、`platform-frontend:v20` 不变。
+
+验证：容器内 `gofmt` + `go test ./...` 通过；e2e `PASS 33 / FAIL 0`；`helm template` 渲染 `NACOS_SYNC_APPLY="true"`、`NACOS_SYNC_ALLOWLIST="*"`。
+
+## 14. 文件变更清单（按模块）
 
 | 模块 | 文件 | 说明 |
 |---|---|---|

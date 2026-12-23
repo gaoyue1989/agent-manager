@@ -53,9 +53,6 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{- define "nacos-skill-sync.warnings" -}}
 {{- $warnings := list -}}
-{{- if and .Values.apply (not .Values.allowlist) -}}
-{{- $warnings = append $warnings "apply=true with empty allowlist: syncer stays in dry-run" -}}
-{{- end -}}
 {{- if and .Values.proxy.baseUrl (or (contains "ingress" .Values.proxy.baseUrl) (not (contains ".svc.cluster.local" .Values.proxy.baseUrl))) -}}
 {{- $warnings = append $warnings "proxy.baseUrl is not an in-cluster service address: GET body forwarding must be verified" -}}
 {{- end -}}
