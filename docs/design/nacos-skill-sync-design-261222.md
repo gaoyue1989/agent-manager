@@ -626,6 +626,6 @@ RunOnce(ctx)
 | 同步源自定义名称（第七期） | 分支 `nacos-skill-sync-multi-source`：`a689bf11`、部署清单 `bc8f79fd` | **已构建部署（backend v9 / frontend v13），分支尚未合并 master** | 源表 `name`、`/config` 名称读写/缺失保留/空串清空与 64 字符/非空唯一校验、`/runtime` 不暴露名称、页面名称输入与标题/绑定/生效目标归属展示 |
 | 逐源保存、目标服务可空与移除确认（第八期） | 分支 `nacos-skill-sync-multi-source`：`ed99c913` `a55911ac` `7cf72f7b` `dcec46ab` `cd12efbe` | **已构建部署（backend v10 / frontend v18，syncer 保持 0.1.4），分支尚未合并 master** | 每源独立保存按钮与单源校验、允许任意源/全源 0 目标（后端+前端）、移除目标确认、空目标提示、单测与文档同步 |
 | 控制台 Agent 技能列表分页（第九期） | 分支 `nacos-skill-sync-multi-source`：`618d2d32`（见变更记录 §10） | **已构建部署（frontend v19；backend v10 / syncer 0.1.4 不变），分支尚未合并 master** | `paginateSkills` 纯函数与分页组件、包级/用户级技能表独立分页（10/20/50 条/页）、页脚计数与上一页/下一页、单测与文档同步 |
-| 控制台 Agent 技能列表检索（第十期） | 分支 `nacos-skill-sync-multi-source`：本次提交（见变更记录 §11） | **已构建部署（frontend v20；backend v10 / syncer 0.1.4 不变），分支尚未合并 master** | `filterSkillsByName` 纯函数、两表顶部技能名检索框、匹配条数与无匹配提示、检索与分页联动、单测与文档同步 |
+| 控制台 Agent 技能列表检索（第十期） | 分支 `nacos-skill-sync-multi-source`：`4a5ed991`（见变更记录 §11） | **已构建部署（frontend v20；backend v10 / syncer 0.1.4 不变），分支尚未合并 master** | `filterSkillsByName` 纯函数、两表顶部技能名检索框、匹配条数与无匹配提示、检索与分页联动、单测与文档同步 |
 
 逐提交的文件清单、API 示例与测试证据见 [nacos-skill-sync-changes-261222.md](nacos-skill-sync-changes-261222.md)；环境变量全表、告警建议与故障处置见 [../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)。
