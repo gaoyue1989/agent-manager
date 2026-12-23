@@ -267,7 +267,7 @@ spec:
       serviceAccountName: platform-backend
       containers:
         - name: backend
-          image: platform-backend:v8
+          image: platform-backend:v9
           imagePullPolicy: IfNotPresent
           ports: [{ containerPort: 8080 }]
           env:
