@@ -257,14 +257,34 @@ func TestSkillSyncPutConfigBumpsVersionAndRecordsOperator(t *testing.T) {
 	}
 }
 
-func TestSkillSyncPutConfigRejectsEmptyTargetServices(t *testing.T) {
+func TestSkillSyncPutConfigAllowsEmptyTargetServices(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
 	in := validSyncConfigInput()
 	in.TargetServices = []string{}
-	_, err := core.SkillSyncPutConfig(in, "admin")
-	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "at least 1") {
-		t.Fatalf("want ErrInvalidForm mentioning at least 1, got %v", err)
+	view, err := core.SkillSyncPutConfig(in, "admin")
+	if err != nil {
+		t.Fatalf("put config with empty targets: %v", err)
+	}
+	if len(view.Sources) != 1 || view.Sources[0].TargetServices == nil || len(view.Sources[0].TargetServices) != 0 {
+		t.Fatalf("sources = %+v, want single source with empty non-nil targets", view.Sources)
+	}
+	if view.TargetServices == nil || len(view.TargetServices) != 0 {
+		t.Fatalf("top-level targetServices = %#v, want empty non-nil", view.TargetServices)
+	}
+	row := store.NacosSkillSyncSource{}
+	if err := core.DB.First(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.TargetServices != "[]" {
+		t.Fatalf("source target_services = %q, want []", row.TargetServices)
+	}
+	runtime, err := core.SkillSyncRuntime()
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	if len(runtime.Sources) != 1 || len(runtime.Sources[0].Targets) != 0 || len(runtime.Targets) != 0 {
+		t.Fatalf("runtime = %+v, want one source with no targets", runtime)
 	}
 }
 
@@ -1090,7 +1110,7 @@ func TestSkillSyncPutConfigAllowsOneSourceWithEmptyTargets(t *testing.T) {
 	}
 }
 
-func TestSkillSyncPutConfigRejectsAllSourcesWithoutTargets(t *testing.T) {
+func TestSkillSyncPutConfigAllowsAllSourcesWithoutTargets(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
 	seedConfigTargetServices(t, core, "oaf-a", "oaf-b")
@@ -1099,9 +1119,46 @@ func TestSkillSyncPutConfigRejectsAllSourcesWithoutTargets(t *testing.T) {
 		syncSourceInputWithTargets(0, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret, []string{}),
 	)
 	in.TargetServices = nil
-	_, err := core.SkillSyncPutConfig(in, "admin")
-	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "targetServices must contain at least 1 service") {
-		t.Fatalf("want ErrInvalidForm mentioning at least 1 service, got %v", err)
+	view, err := core.SkillSyncPutConfig(in, "admin")
+	if err != nil {
+		t.Fatalf("put config with all empty targets: %v", err)
+	}
+	if view.TargetServices == nil || len(view.TargetServices) != 0 {
+		t.Fatalf("top-level targetServices = %#v, want empty non-nil", view.TargetServices)
+	}
+	if len(view.Sources) != 2 {
+		t.Fatalf("sources = %+v, want 2", view.Sources)
+	}
+	for i, source := range view.Sources {
+		if source.TargetServices == nil || len(source.TargetServices) != 0 {
+			t.Fatalf("sources[%d].targetServices = %#v, want empty non-nil", i, source.TargetServices)
+		}
+	}
+	rows := []store.NacosSkillSyncSource{}
+	if err := core.DB.Order("sort_order asc, id asc").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].TargetServices != "[]" || rows[1].TargetServices != "[]" {
+		t.Fatalf("source rows = %+v, want both []", rows)
+	}
+	parent := store.NacosSkillSyncConfig{}
+	if err := core.DB.First(&parent, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if parent.TargetServices != "[]" {
+		t.Fatalf("parent target_services = %q, want []", parent.TargetServices)
+	}
+	runtime, err := core.SkillSyncRuntime()
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	if len(runtime.Sources) != 2 || len(runtime.Targets) != 0 {
+		t.Fatalf("runtime = %+v, want 2 sources and no top-level targets", runtime)
+	}
+	for i, source := range runtime.Sources {
+		if len(source.Targets) != 0 {
+			t.Fatalf("runtime sources[%d].targets = %+v, want empty", i, source.Targets)
+		}
 	}
 }
 

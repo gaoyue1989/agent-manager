@@ -215,7 +215,6 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 - `PUT /config`：
   - 每源 `targetServices` 允许 0–20 个（页面校验要求每源 ≥1）；逐项 trim、非空、≤63 rune、源内去重；错误 `sources[%d]: targetServices[%d] ...`；
   - 跨源唯一：同一目标服务出现在多个源 → 400 `sources[<cur>]: targetServices[<j>] "<name>" is already bound to sources[<prev>]`；
-  - 所有源并集至少 1 个 → 否则 `targetServices must contain at least 1 service`；
   - 存在性校验：`sources[%d]: targetServices[%d]: service %q does not exist`；
   - 旧请求兼容：无 `sources` 的旧单源输入把顶层 `targetServices` 赋给该源；有 `sources` 且所有源均缺省 `targetServices` 且顶层 `targetServices` 非空时，顶层列表落到 `sources[0]`、其余为空；
   - 事务内持久化：源行写 `target_services`，父表写并集；删除源即释放其目标。

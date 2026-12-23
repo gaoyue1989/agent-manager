@@ -445,9 +445,6 @@ export function validateSingleSourceSave(plan: SingleSourceSavePlan, configured 
   const err = validateSource(source, requiresPassword);
   if (err) return `同步源 #${plan.index + 1}：${err}`;
   const targets = dedupeTargets(source.targetServices ?? []);
-  if (targets.length === 0 && allSourceTargets(sources).length === 0) {
-    return "至少为一个同步源选择一个目标服务";
-  }
   if (targets.length > SKILL_SYNC_TARGET_SERVICE_LIMIT) {
     return `同步源 #${plan.index + 1}：最多选择 ${SKILL_SYNC_TARGET_SERVICE_LIMIT} 个目标服务`;
   }

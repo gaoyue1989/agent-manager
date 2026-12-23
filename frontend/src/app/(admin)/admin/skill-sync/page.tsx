@@ -368,12 +368,7 @@ export default function SkillSyncPage() {
             const text = verifyStateText(state);
             const verifying = state?.phase === "verifying";
             const sourceTargets = dedupeTargets(source.targetServices ?? []);
-            const otherHasTargets = form.sources.some(
-              (item, i) => i !== index && dedupeTargets(item.targetServices ?? []).length > 0,
-            );
-            const emptyTargetsHint = otherHasTargets
-              ? "可不选目标服务，保存后该源暂不同步"
-              : "至少为一个同步源选择一个目标服务";
+            const emptyTargetsHint = "可不选目标服务，保存后该源暂不同步";
             const missingTargets = missingTargetServices(sourceTargets, knownServiceNames);
             const searchKeyword = targetSearches[key] ?? "";
             const visibleServices = filterTargetServices(services, searchKeyword);

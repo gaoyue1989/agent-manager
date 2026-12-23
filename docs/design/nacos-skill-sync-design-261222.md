@@ -256,7 +256,7 @@ nacos-skill-proxy → Nacos AI skills
 | 端点 | schemaVersion | 说明 |
 |---|---|---|
 | `GET /config` | — | 脱敏配置视图：`configured`、`sources[]`（每项含 `name` 与 `targetServices`）、镜像字段、顶层 `targetServices`（各源并集，兼容旧前端）、`version`、`updatedBy`、`updatedAt`；绝不返回口令，只返回 `passwordConfigured` |
-| `PUT /config` | — | 整表替换保存：`version` 必填乐观锁；`sources[]` 数组顺序即优先级；`id` 缺省为新增；缺失的旧源即删除；新源必填口令；旧源空口令沿用密文；`(proxyBaseUrl, namespace)` 去重；源数 1–10；每源 `name` 可选（`*string`：缺省/null 时已有源保留原名称、新源为空串；显式空串清空；trim 后 ≤64 字符；非空名称跨源唯一，重复返回 `sources[<i>]: name "<name>" is duplicated with sources[<j>]`，超长返回 `sources[<i>]: name must be at most 64 chars`）；每源 `targetServices` 0–20、去重、必须存在；同一目标服务跨源重复 400（`sources[<i>]: targetServices[<j>] "<name>" is already bound to sources[<k>]`）；所有源并集至少 1 个；请求无 `sources` 且现有源 ≤1 走旧单源兼容输入（顶层 `targetServices` 归该源，已有单源保留原 `name`），请求有 `sources` 且所有源均缺省 `targetServices` 时顶层列表落到 `sources[0]`，现有源 ≥2 且无 `sources` 时返回 400 |
+| `PUT /config` | — | 整表替换保存：`version` 必填乐观锁；`sources[]` 数组顺序即优先级；`id` 缺省为新增；缺失的旧源即删除；新源必填口令；旧源空口令沿用密文；`(proxyBaseUrl, namespace)` 去重；源数 1–10；每源 `name` 可选（`*string`：缺省/null 时已有源保留原名称、新源为空串；显式空串清空；trim 后 ≤64 字符；非空名称跨源唯一，重复返回 `sources[<i>]: name "<name>" is duplicated with sources[<j>]`，超长返回 `sources[<i>]: name must be at most 64 chars`）；每源 `targetServices` 0–20、去重、必须存在；同一目标服务跨源重复 400（`sources[<i>]: targetServices[<j>] "<name>" is already bound to sources[<k>]`）；允许所有源均为 0 个目标服务；请求无 `sources` 且现有源 ≤1 走旧单源兼容输入（顶层 `targetServices` 归该源，已有单源保留原 `name`），请求有 `sources` 且所有源均缺省 `targetServices` 时顶层列表落到 `sources[0]`，现有源 ≥2 且无 `sources` 时返回 400 |
 | `GET /runtime` | `4` | 同步器每轮消费：`configVersion`、`sources[]`（含明文口令与各自的 `targets[]`：仅该源绑定且 `syncEnabled=true` 的目标，按该源配置顺序；**不输出 `name`**）、`config`（源[0] 镜像，未配置时为 `null`）、顶层 `targets[]`（所有源目标按源顺序去重的并集，兼容旧同步器）；任一源密文为空或解密失败 → 整个端点报错（fail-closed） |
 | `GET /targets` | `2` | 目标服务列表；`includeDisabled=1` 返回选中的全部目标（页面展示用，含 `syncEnabled=false`）；其余只返回可同步目标 |
 | `GET /cursor` | `2` | 行带 `source` 字段；支持 `?namespace=&skill=&state=&source=` 过滤（`source` 非法值 400）；按 `(source_id, namespace, skill_name, target_service)` 排序 |
@@ -477,7 +477,7 @@ RunOnce(ctx)
   - 「保存」按钮（`sync-source-save`，`data-source-index`，主按钮；保存中显示「保存中…」并禁用同页其他写操作）：仅保存该源当前表单值；
   - 删除按钮（`sync-source-remove`，仅源数 > 1 可点；确认文案带 `sourceReferenceLabel`（`同步源「名称」` 或 `同步源 #N`），并告知「该源绑定的目标服务将被释放，已同步技能不回收；重新添加同一地址与 namespace 视为新源并重新推送」）。
 - 验证点击流程：先客户端校验 `validateSource(src, !src.id)`（失败不发请求）→ 调 `api.admin.skillSync.verify(buildVerifyPayload(src, index))` → HTTP 200 写结果；HTTP 400/500 生成失败结果展示；401 由请求层跳登录。空口令只在源已存在时随 `sourceId` 发送，由后端按 §6.3 校验。
-- 单源保存流程：勾选源卡片「保存」→ `savedFormSourcesFromView(config)` 取已保存基线，`planSingleSourceSave` 将当前源替换进基线（已有 `id` 按位置替换，新源追加末尾；其他源的未保存草稿不进入请求）→ `validateSingleSourceSave` 仅校验当前源（名称 trim 后 ≤64 字符、字段与口令规则、目标服务 0–20，允许清空任意源的目标服务，保存后该源暂不同步；所有源并集至少 1 个）并检查与基线其他源的名称唯一、`(url, namespace)` 去重、目标互斥、总源数 ≤10 → 目标服务并集增长二次确认 → `PUT /config`（整表基线 + 当前源 + 顶层并集 `targetServices`，带 `version`）→ 成功回填该卡（刷新 `id`/`passwordConfigured`、清空口令框与该源验证状态），其他卡未保存编辑保留；409 提示并发修改并提供刷新。
+- 单源保存流程：勾选源卡片「保存」→ `savedFormSourcesFromView(config)` 取已保存基线，`planSingleSourceSave` 将当前源替换进基线（已有 `id` 按位置替换，新源追加末尾；其他源的未保存草稿不进入请求）→ `validateSingleSourceSave` 仅校验当前源（名称 trim 后 ≤64 字符、字段与口令规则、目标服务 0–20，允许清空任意源的目标服务，保存后该源暂不同步；所有源均为 0 目标也允许保存）并检查与基线其他源的名称唯一、`(url, namespace)` 去重、目标互斥、总源数 ≤10 → 目标服务并集增长二次确认 → `PUT /config`（整表基线 + 当前源 + 顶层并集 `targetServices`，带 `version`）→ 成功回填该卡（刷新 `id`/`passwordConfigured`、清空口令框与该源验证状态），其他卡未保存编辑保留；409 提示并发修改并提供刷新。
 - 删除/新增流程：新源删除仅移除本地卡片；已有源删除立即以基线去掉该源后 `PUT /config` 持久化（至少保留 1 个已保存源，否则禁用/提示）；`+ 添加同步源` 仅追加本地卡片，由该卡「保存」持久化。
 - 生效目标表：新增「同步源」列（`sync-target-owner`，按 `config.sources` 的目标归属显示 `同步源「名称」`（未命名显示 `同步源 #N`），找不到显示 `—`）。
 - 游标表：新增「源」列（`row.source ?? 1`）与状态筛选（`sync-cursor-source` / `sync-cursor-state`），`blocked_conflict` 高亮显示。
@@ -579,12 +579,12 @@ RunOnce(ctx)
 | R13 | 代理无调用方鉴权，网络层是唯一防线 | 集群 CNI 支持时可加 NetworkPolicy（flannel 集群跳过） |
 | R14 | 已知 Low 项（未修）：verify 上游 HTTP 401/403 但响应体非 JSON 信封时归 `upstream_error`；verify 成功文案 `namespace` 带反引号；多源 e2e 仅补 S30–S32，S33–S39 其余场景未补 | 记录待后续修复/补齐 |
 | R15 | 第六期：目标服务改绑/解绑不回收已下发技能（源 A 的技能仍留在目标端；源 B 对该目标无历史游标，按自身技能覆盖推送） | 页面每源提示与删除确认文案明示；需回收可在新源 upstream 下线该技能走 `handleAbsent` |
-| R16 | 第六期：存量多源库升级时原全局目标只回填给第一个源，其余源 `target_services="[]"`，升级后这些源不会同步（不报错，`no_targets` 跳过） | 迁移日志打印首源与其余源数量；升级核对项要求在页面为其余源重新绑定目标；页面保存时校验每源至少 1 个目标 |
-| R17 | 第六期：backend v8 允许某源保存 0 个目标（兼容迁移态）；页面任意源（新建或已绑定）均允许清空目标服务保存，保存后该源暂不同步，所有源并集至少 1 个；无目标源被同步器跳过 | 契约文档写明（§4）；需停用某源可直接删除源或保持空目标，行为确定 |
+| R16 | 第六期：存量多源库升级时原全局目标只回填给第一个源，其余源 `target_services="[]"`，升级后这些源不会同步（不报错，`no_targets` 跳过） | 迁移日志打印首源与其余源数量；升级核对项要求在页面为其余源重新绑定目标；页面允许空目标源保存 |
+| R17 | 第六期：backend v8 与页面均允许任意源保存 0 个目标服务（含所有源均为空），保存后该源暂不同步；全部源为空时同步器以 `targets_empty` 结束本轮不推送；无目标源被同步器跳过 | 契约文档写明（§4）；需停用某源可直接删除源或保持空目标，行为确定 |
 | R18 | 第七期：源名称仅作控制面标识；同步器日志、游标、冲突/指标仍按 source id，名称不进入 `/runtime` | 改名不影响同步行为也不触发重推；排障时按 source id 对照页面名称 |
 | R19 | 第七期：滚动升级窗口旧后端 v8 忽略 `name`，新前端在旧后端上改名不生效；旧前端 v12 向 v9 保存不发送 `name` | 推荐 backend 先于 frontend 升级；旧前端保存不丢名称由 `Name *string` 缺省保留语义保证 |
 
-默认取舍（已按默认值实现，待最终确认）：源上限 10；不提供 0 源停用；同名冲突先声明者胜（第六期起按目标服务维度判定，目标互斥时同名不冲突）；删除源/解绑目标/改绑不回收已下发技能；页面不提供上下移动按钮（顺序=保存数组顺序）；`partial` 计入 `last_success`；每源目标 0–20（后端/页面校验），可清空任意源目标；并集至少 1 个，跨源互斥；源名称可选（空=页面显示默认 `同步源 #N`），trim 后 ≤64 字符，非空时组内唯一，改名不使验证结果过期也不触发重推。
+默认取舍（已按默认值实现，待最终确认）：源上限 10；不提供 0 源停用；同名冲突先声明者胜（第六期起按目标服务维度判定，目标互斥时同名不冲突）；删除源/解绑目标/改绑不回收已下发技能；页面不提供上下移动按钮（顺序=保存数组顺序）；`partial` 计入 `last_success`；每源目标 0–20（后端/页面校验），可清空任意源目标（允许全部为空），跨源互斥；源名称可选（空=页面显示默认 `同步源 #N`），trim 后 ≤64 字符，非空时组内唯一，改名不使验证结果过期也不触发重推。
 
 ## 11. 实现与部署对照
 

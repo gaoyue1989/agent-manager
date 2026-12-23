@@ -275,9 +275,6 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 			return targetErr
 		}
 		unionTargets := unionSkillSyncTargetServices(perSourceTargets)
-		if len(unionTargets) == 0 {
-			return fmt.Errorf("%w: targetServices must contain at least 1 service", ErrInvalidForm)
-		}
 		if existErr := validateSkillSyncSourceTargetServices(tx, perSourceTargets); existErr != nil {
 			return existErr
 		}

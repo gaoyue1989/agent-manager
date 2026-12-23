@@ -469,7 +469,7 @@ func TestSkillSyncRuntimeTargetsHaveNoSkillsField(t *testing.T) {
 	}
 }
 
-func TestSkillSyncPutConfigRejectsEmptyTargetServicesIs400(t *testing.T) {
+func TestSkillSyncPutConfigAllowsEmptyTargetServices(t *testing.T) {
 	r, _, _, done := newTestServerToken(t, "admin-token")
 	defer done()
 	body := `{"proxyBaseUrl":"http://proxy.internal:18080","namespace":"public","username":"reader-ro","password":"unit-test-pw","proxyTimeout":"30s","targetServices":[],"version":0}`
@@ -477,8 +477,13 @@ func TestSkillSyncPutConfigRejectsEmptyTargetServicesIs400(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer admin-token")
 	req.Header.Set("Content-Type", "application/json")
 	w := doReq(t, r, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400 (body: %s)", w.Code, w.Body.String())
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	data := decodeBody(t, w)["data"].(map[string]interface{})
+	targets, ok := data["targetServices"].([]interface{})
+	if !ok || len(targets) != 0 {
+		t.Fatalf("targetServices = %v, want empty array", data["targetServices"])
 	}
 }
 
