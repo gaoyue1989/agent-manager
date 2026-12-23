@@ -12,11 +12,11 @@
 
 | env | 默认 | 说明 |
 |---|---|---|
-| `NACOS_SYNC_PROXY_BASE_URL` | — | 代理基址，必须 `http(s)://`；**可选兜底**：为空时不报错，等控制面页面配置；两者都没有则进 idle 轮 |
+| `NACOS_SYNC_PROXY_BASE_URL` | — | 代理基址，必须 `http(s)://`；**可选兜底**：为空时不报错，等控制面页面配置；两者都没有则进 idle 轮。**本环境部署清单已移除（同步源统一页面管理）** |
 | `NACOS_SYNC_PROXY_USERNAME` | — | 代理侧 Nacos 只读账号；与 baseUrl/口令三者缺任一 → 无兜底（idle） |
 | `NACOS_SYNC_PROXY_PASSWORD` | — | 代理侧账号口令；**永不入日志、永不入 query** |
 | `NACOS_SYNC_NAMESPACE` | `public` | **env 兜底单源**的同步命名空间；空串取 `public`，不退出。页面配置了源以后，各源用自己的 `namespace`，该 env 不参与 |
-| `NACOS_SYNC_PROXY_TIMEOUT` | `30s` | 对代理的单请求超时（env 兜底单源）；**必须 > 20s**，否则配置非法退出 1 |
+| `NACOS_SYNC_PROXY_TIMEOUT` | `30s` | 对代理的单请求超时（env 兜底单源）；**必须 > 20s**，否则配置非法退出 1。页面配置的源用自己的 `proxyTimeout` |
 | `NACOS_SYNC_CONTROL_URL` | — | backend 基址，必填 |
 | `NACOS_SYNC_CONTROL_TOKEN` | — | `Authorization: Bearer` 令牌（与 backend `AUTH_TOKEN` 同值），必填 |
 | `NACOS_SYNC_INTERVAL` | `60s` | 轮次间隔，≥ 10s |

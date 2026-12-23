@@ -65,14 +65,14 @@ nacos-skill-proxy → Nacos AI skills
 |---|---|---|
 | 控制面 | `backend/internal/service/skillsync*.go`、`internal/handler/skillsync.go`、`internal/store/model.go` / `migrate*.go` | 配置与源管理、口令加解密、`/runtime` 投影、目标服务判定、游标读写、verify 校验 |
 | 同步器 | `nacos-skill-sync/` | 每轮拉运行时配置与游标 → 逐源分页发现 → 版本判定 → 批推/淘汰 → 按源刷游标 → 指标与日志 |
-| 同步器部署物 | `manifests/nacos-skill-sync-deployment.yaml`、`charts/nacos-skill-sync/`、`Makefile` | 单副本（`Recreate`）、`/healthz` 与 `/metrics` 监听 `:9090`、Secret 注入代理凭据与控制面令牌 |
+| 同步器部署物 | `manifests/nacos-skill-sync-deployment.yaml`、`charts/nacos-skill-sync/`、`Makefile` | 单副本（`Recreate`）、`/healthz` 与 `/metrics` 监听 `:9090`、Secret 仅保留控制面令牌 `control-auth-token`（同步源代理地址与凭据统一由页面配置经 `/runtime` 下发，部署清单不再设置 `NACOS_SYNC_PROXY_*` / `NACOS_SYNC_NAMESPACE` env 兜底） |
 | 管理页 | `frontend/src/app/(admin)/admin/skill-sync/page.tsx`、`src/lib/skill-sync.ts`、`src/lib/api.ts` | 同步源卡片、每源验证、每源目标服务多选（跨源互斥）、生效目标（含源归属）与游标表（含源列） |
 | 控制台展示 | `frontend/src/app/(console)/console/agents/[id]/page.tsx`、`src/lib/agent-skills.ts`、`src/proxy.ts` | 技能 tab 包级区块调运行时 `GET /skills` |
 | 测试 | `e2e/nacos-skill-sync-e2e.sh`、`e2e/mock-skill-proxy.py`、`e2e/mock-skill-sync-control.py` | 双 mock 自举 33 场景（S1–S29 + S11b + S30–S32） |
 
 ### 2.2 nacos-skill-proxy 接口详情
 
-平台访问 Nacos AI skills 的唯一通道是 `nacos-skill-proxy`（集群内默认地址 `http://nacos-skill-proxy.agent-platform.svc.cluster.local:18080`，由同步源 `proxyBaseUrl` 或 env `NACOS_SYNC_PROXY_BASE_URL` 配置）。代理只暴露只读 GET 接口，平台使用其中 3 个：列表、详情、下载。同步器 `nacos-skill-sync/proxy_client.go` 是唯一完整调用方（`List` / `Detail` / `Download`），backend 的 `POST /verify` 只调用列表（`skillsync_verify.go`）。代理本身不做调用方鉴权，网络层隔离是唯一防线。
+平台访问 Nacos AI skills 的唯一通道是 `nacos-skill-proxy`（集群内默认地址 `http://nacos-skill-proxy.agent-platform.svc.cluster.local:18080`，由页面同步源 `proxyBaseUrl` 配置；env `NACOS_SYNC_PROXY_BASE_URL` 仅作无页面配置时的兜底，本环境部署清单已不配置）。代理只暴露只读 GET 接口，平台使用其中 3 个：列表、详情、下载。同步器 `nacos-skill-sync/proxy_client.go` 是唯一完整调用方（`List` / `Detail` / `Download`），backend 的 `POST /verify` 只调用列表（`skillsync_verify.go`）。代理本身不做调用方鉴权，网络层隔离是唯一防线。
 
 #### 2.2.1 通用约定
 

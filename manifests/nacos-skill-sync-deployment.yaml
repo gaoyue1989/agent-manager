@@ -30,12 +30,9 @@ spec:
             - name: metrics
               containerPort: 9090
           env:
-            - name: NACOS_SYNC_PROXY_BASE_URL
-              value: "http://nacos-skill-proxy.agent-platform.svc.cluster.local:18080"
-            - name: NACOS_SYNC_NAMESPACE
-              value: "public"
-            - name: NACOS_SYNC_PROXY_TIMEOUT
-              value: "30s"
+            # 同步源统一由控制面页面「技能同步 → 同步源」管理（proxyBaseUrl / namespace /
+            # username / password / proxyTimeout 随 /runtime 逐源下发）；本部署不再设置
+            # NACOS_SYNC_PROXY_* / NACOS_SYNC_NAMESPACE env 兜底，避免与页面配置双份不一致。
             - name: NACOS_SYNC_CONTROL_URL
               value: "http://platform-backend.agent-platform.svc.cluster.local:8080"
             # 全量发现首轮会同步该 namespace 的全部技能（当前 174 个）：
@@ -59,16 +56,6 @@ spec:
               value: ":9090"
             - name: NACOS_SYNC_LOG
               value: "stderr"
-            - name: NACOS_SYNC_PROXY_USERNAME
-              valueFrom:
-                secretKeyRef:
-                  name: nacos-skill-sync
-                  key: proxy-username
-            - name: NACOS_SYNC_PROXY_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: nacos-skill-sync
-                  key: proxy-password
             - name: NACOS_SYNC_CONTROL_TOKEN
               valueFrom:
                 secretKeyRef:

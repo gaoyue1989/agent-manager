@@ -461,3 +461,17 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 - 前端：`node --test src/lib/skill-sync.test.mjs` 52/52；`npm test` 203/203；`tsc --noEmit` 通过；`npm run lint` 0 error（12 条既有 warning）；`npm run check:compat` PASS；`npm run build` 成功（Docker 构建）。
 - 部署：仅构建并导入 `platform-frontend:v22`，滚动更新 `deploy/platform-frontend`（`manifests/frontend.yaml` 已固定 `maxSurge=0 / maxUnavailable=1`）；`platform-backend:v11`、`nacos-skill-sync:0.1.5` 不变。
 - 文档：设计文档状态行、§7.1、§8.1、§9、§11 与本文件同步更新。
+
+## 18. 部署清理：移除 `NACOS_SYNC_PROXY_*` env 兜底（2026-12-23）
+
+确认后续所有同步源统一在「技能同步 → 同步源」页面管理，部署不再保留 env 兜底配置，避免与页面配置出现两份不一致的代理地址/账号。
+
+改动：
+- `manifests/nacos-skill-sync-deployment.yaml`：删除 `NACOS_SYNC_PROXY_BASE_URL`、`NACOS_SYNC_NAMESPACE`、`NACOS_SYNC_PROXY_TIMEOUT` 与 Secret 注入的 `NACOS_SYNC_PROXY_USERNAME` / `NACOS_SYNC_PROXY_PASSWORD`；仅保留 `NACOS_SYNC_CONTROL_URL`、`NACOS_SYNC_CONTROL_TOKEN` 及轮次/写闸配置，并加注释说明同步源由页面经 `/runtime` 下发。
+- 集群：从 `namespace/agent-platform` 的 Secret `nacos-skill-sync` 删除 `proxy-username`、`proxy-password` 两键（仅保留 `control-auth-token`），重放清单触发 `Recreate` 滚动。
+- 同步器代码与 chart 保留 env 兜底语义（无页面配置时仍可用，兼容非页面部署场景），本次仅调整本环境部署配置。
+- 文档：`docs/design/nacos-skill-sync-design-261222.md` §1 组件表与 §2.2、`nacos-skill-sync/README.md` 配置表补记。
+
+验证：
+- `kubectl rollout status deploy/nacos-skill-sync` 成功；启动日志 `proxyBase= hasProxyCreds=false proxyUserLen=0 control=http://platform-backend.agent-platform.svc.cluster.local:8080`。
+- 首轮同步 `cycle=1`：`source=1`（public）与 `source=2`（skill_test）均 `action=config_applied ... gateReason=control revision=32`，随后 `oaf-skill-c-test` 技能持续 `hit` / `pushed`，证明读源完全来自控制面配置、idle 兜底未触发。
