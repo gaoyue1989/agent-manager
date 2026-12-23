@@ -412,6 +412,7 @@ export interface SingleSourceSavePlan {
   sources: SyncSourceForm[];
   index: number;
   isNew: boolean;
+  allowEmptyTargets: boolean;
 }
 
 export function planSingleSourceSave(
@@ -427,10 +428,11 @@ export function planSingleSourceSave(
     if (idx >= 0) {
       const sources = persistedSources.slice();
       sources[idx] = target;
-      return { sources, index: idx, isNew: false };
+      const persistedTargets = dedupeTargets(persistedSources[idx].targetServices ?? []);
+      return { sources, index: idx, isNew: false, allowEmptyTargets: persistedTargets.length === 0 };
     }
   }
-  return { sources: [...persistedSources, target], index: persistedSources.length, isNew: true };
+  return { sources: [...persistedSources, target], index: persistedSources.length, isNew: true, allowEmptyTargets: true };
 }
 
 export function validateSingleSourceSave(plan: SingleSourceSavePlan, configured = false): string | null {
@@ -445,7 +447,10 @@ export function validateSingleSourceSave(plan: SingleSourceSavePlan, configured 
   const err = validateSource(source, requiresPassword);
   if (err) return `同步源 #${plan.index + 1}：${err}`;
   const targets = dedupeTargets(source.targetServices ?? []);
-  if (targets.length === 0) return `同步源 #${plan.index + 1}：至少选择一个目标服务`;
+  if (targets.length === 0) {
+    if (!plan.allowEmptyTargets) return `同步源 #${plan.index + 1}：至少选择一个目标服务`;
+    if (allSourceTargets(sources).length === 0) return "至少为一个同步源选择一个目标服务";
+  }
   if (targets.length > SKILL_SYNC_TARGET_SERVICE_LIMIT) {
     return `同步源 #${plan.index + 1}：最多选择 ${SKILL_SYNC_TARGET_SERVICE_LIMIT} 个目标服务`;
   }

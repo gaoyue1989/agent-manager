@@ -368,6 +368,16 @@ export default function SkillSyncPage() {
             const text = verifyStateText(state);
             const verifying = state?.phase === "verifying";
             const sourceTargets = dedupeTargets(source.targetServices ?? []);
+            const savedRow = source.id ? (config?.sources ?? []).find((item) => item.id === source.id) : undefined;
+            const persistedTargetsEmpty = !source.id || dedupeTargets(savedRow?.targetServices ?? []).length === 0;
+            const otherHasTargets = form.sources.some(
+              (item, i) => i !== index && dedupeTargets(item.targetServices ?? []).length > 0,
+            );
+            const emptyTargetsHint = persistedTargetsEmpty && otherHasTargets
+              ? "可不选目标服务，保存后该源暂不同步"
+              : persistedTargetsEmpty
+                ? "至少为一个同步源选择一个目标服务"
+                : "至少选择一个目标服务";
             const missingTargets = missingTargetServices(sourceTargets, knownServiceNames);
             const searchKeyword = targetSearches[key] ?? "";
             const visibleServices = filterTargetServices(services, searchKeyword);
@@ -506,7 +516,9 @@ export default function SkillSyncPage() {
                       );
                     })}
                     {sourceTargets.length === 0 && (
-                      <span className="text-xs text-gray-400">至少选择一个目标服务</span>
+                      <span data-testid="sync-source-targets-empty" data-source-index={index} className="text-xs text-gray-400">
+                        {emptyTargetsHint}
+                      </span>
                     )}
                   </div>
                   <input
