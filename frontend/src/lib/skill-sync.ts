@@ -343,6 +343,16 @@ export function nonS3SelectedTargets(selected: string[], services: TargetService
   });
 }
 
+// 按技能名检索同步游标：关键词 trim + 小写后做包含匹配，空关键词返回浅拷贝。
+export function filterSyncCursorsBySkillName<T extends { skillName: string }>(
+  rows: readonly T[],
+  keyword: string,
+): T[] {
+  const needle = keyword.trim().toLowerCase();
+  if (needle === "") return rows.slice();
+  return rows.filter((row) => row.skillName.toLowerCase().includes(needle));
+}
+
 export function filterTargetServices<T extends TargetServiceOption>(services: T[], keyword: string): T[] {
   const needle = keyword.trim().toLowerCase();
   if (!needle) return services;

@@ -1,6 +1,6 @@
 # Nacos 作为技能源（nacos-skill-sync）全部变更记录（2026-12-21 ~ 2026-12-23）
 
-- 文档状态：前四期已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期（多同步源 + 每源验证）已构建并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11）；第六期（同步源独立目标服务）已构建并部署（backend v8 / nacos-skill-sync 0.1.4 / frontend v12，部署清单 `210ad05d`）；第七期（同步源自定义名称）已构建并部署（backend v9 / frontend v13，清单 `bc8f79fd`）；第八期（逐源保存、目标服务可空与移除确认）已构建并部署（backend v10 / frontend v18，清单 `dcec46ab` / `cd12efbe`，syncer 保持 0.1.4）；第九/十期（技能分页与检索）已部署 frontend v20；运行修复见 §12（同步器 allowlist 统一为 `*`，`oaf-agent` 首轮推送 168 个技能）；同步器写闸默认值改为 `APPLY=true` / `ALLOWLIST=*` 见 §13；阶段十一（勾选未配置 S3 的目标服务提示）已部署 frontend v21（见 §14）；平台修复「新建包预建 `skills/` 目录」已部署 backend v11（见 §16）；分支 `nacos-skill-sync-multi-source` **尚未合并 master**
+- 文档状态：前四期已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期（多同步源 + 每源验证）已构建并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11）；第六期（同步源独立目标服务）已构建并部署（backend v8 / nacos-skill-sync 0.1.4 / frontend v12，部署清单 `210ad05d`）；第七期（同步源自定义名称）已构建并部署（backend v9 / frontend v13，清单 `bc8f79fd`）；第八期（逐源保存、目标服务可空与移除确认）已构建并部署（backend v10 / frontend v18，清单 `dcec46ab` / `cd12efbe`，syncer 保持 0.1.4）；第九/十期（技能分页与检索）已部署 frontend v20；运行修复见 §12（同步器 allowlist 统一为 `*`，`oaf-agent` 首轮推送 168 个技能）；同步器写闸默认值改为 `APPLY=true` / `ALLOWLIST=*` 见 §13；阶段十一（勾选未配置 S3 的目标服务提示）已部署 frontend v21（见 §14）；平台修复「新建包预建 `skills/` 目录」已部署 backend v11（见 §16）；阶段十二（技能同步页游标分页与按技能名检索）已部署 frontend v22（见 §17）；分支 `nacos-skill-sync-multi-source` **尚未合并 master**
 - 关联模块：`backend`、`nacos-skill-sync`、`frontend`、`charts/nacos-skill-sync`、`manifests`、`e2e`
 - 运维与排障手册：[../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)（环境变量、指标、告警、回滚与故障处置以该文档为事实源）
 
@@ -424,8 +424,8 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 | backend handler | `internal/handler/skillsync.go` 及 `_test.go`、`router.go`、`router_test.go`、`authhelpers_test.go`、`respond.go` | `/api/v1/admin/skill-sync` 端点与鉴权挂载 |
 | backend cmd/config | `cmd/server/main.go`、`config/config.go` | 密钥回退链展开与配置项 |
 | 同步器 | `nacos-skill-sync/*.go`（`main/loop/control/cursor/proxy_client/gate/plan/push/zipcheck/discover/runtime_config/metrics` 及测试，新增 `multi_source_test.go`）、`README.md`、`Dockerfile` | 全量发现、运行时配置热重建、多源循环、按源目标隔离、目标维度同名冲突、15 项指标（第七期无改动） |
-| 前端 | `src/app/(admin)/admin/skill-sync/page.tsx`、`src/app/(console)/console/agents/[id]/page.tsx`、`src/app/(admin)/layout.tsx`、`src/components/ui.tsx`、`src/lib/api.ts`、`src/lib/skill-sync.ts`、`src/lib/skill-sync.test.mjs`、`src/lib/agent-skills.ts`、`src/lib/agent-skills.test.mjs`、`src/proxy.ts` | 管理页多源卡片 + 验证按钮 + 每源目标服务多选 + 同步源名称输入与展示 + 逐源保存/移除目标确认 + 未配置 S3 目标提示（选项标记 + 已选提示条）；控制台技能 tab 改调运行时 `/skills` 并支持分页（包级/用户级独立分页，10/20/50 可选）与技能名检索（`filterSkillsByName`，含匹配计数/无匹配提示） |
-| 部署物 | `manifests/nacos-skill-sync-deployment.yaml`、`charts/nacos-skill-sync/**`、`Makefile`、`manifests/platform.yaml`、`manifests/frontend.yaml` | Deployment/chart/构建目标/镜像标签（当前已部署 backend v10 / syncer 0.1.5 / frontend v21，清单提交 `bc8f79fd`、`dcec46ab`、`cd12efbe`、`618d2d32`、`4a5ed991` 及本期） |
+| 前端 | `src/app/(admin)/admin/skill-sync/page.tsx`、`src/app/(console)/console/agents/[id]/page.tsx`、`src/app/(admin)/layout.tsx`、`src/components/ui.tsx`、`src/lib/api.ts`、`src/lib/skill-sync.ts`、`src/lib/skill-sync.test.mjs`、`src/lib/agent-skills.ts`、`src/lib/agent-skills.test.mjs`、`src/proxy.ts` | 管理页多源卡片 + 验证按钮 + 每源目标服务多选 + 同步源名称输入与展示 + 逐源保存/移除目标确认 + 未配置 S3 目标提示（选项标记 + 已选提示条）+ 游标表技能名检索与分页；控制台技能 tab 改调运行时 `/skills` 并支持分页（包级/用户级独立分页，10/20/50 可选）与技能名检索（`filterSkillsByName`，含匹配计数/无匹配提示） |
+| 部署物 | `manifests/nacos-skill-sync-deployment.yaml`、`charts/nacos-skill-sync/**`、`Makefile`、`manifests/platform.yaml`、`manifests/frontend.yaml` | Deployment/chart/构建目标/镜像标签（当前已部署 backend v11 / syncer 0.1.5 / frontend v22，清单提交 `bc8f79fd`、`dcec46ab`、`cd12efbe`、`618d2d32`、`4a5ed991`、`707cd80b`、`1dfcb024` 及本期） |
 | e2e | `e2e/mock-skill-proxy.py`、`e2e/mock-skill-sync-control.py`、`e2e/nacos-skill-sync-e2e.sh`、`e2e/AGENTS.md` | 双 mock 与场景脚本（33 场景，含 S30–S32；mock `/config` 支持源 `name`）；其余多源场景 S33–S39 待补 |
 | 文档 | `README.md`、`nacos-skill-sync/README.md`、`docs/design/README.md`、本文件 | 根 README 注意事项、同步器运维手册、设计归档索引 |
 
@@ -442,3 +442,22 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 - 后端单测（容器 `golang:1.26`，挂载整仓）：`go test ./internal/store ./internal/service ./internal/handler` 全通过。
 - 部署：构建 `platform-backend:v11` 导入 kind；节点内存 requests 已 99%，先将 `deploy/platform-backend` 滚动策略设为 `maxSurge=0 / maxUnavailable=1`（写入 `manifests/platform.yaml` 并加注释）再更新镜像，rollout 完成 `/healthz` 200。
 - 说明：本修复只对**新建/派生**的包生效，存量 `packages/7`、`packages/8` 仍缺 `skills/`，需手工补目录或重建包。
+
+## 17. 阶段十二：技能同步页游标分页与按技能名检索（2026-12-23，frontend v22）
+
+需求：`/admin/skill-sync` 的「游标」只读表此前一次性渲染 `GET /cursor` 返回的全部行，数据量大时不便查阅；需支持分页展示并按技能名检索，与先前控制台技能表的分页/检索交互保持一致。
+
+改动：
+- `frontend/src/lib/skill-sync.ts`：新增 `filterSyncCursorsBySkillName(rows, keyword)`：关键词 trim + 小写后对 `skillName` 做包含匹配；空关键词返回浅拷贝（不修改入参顺序）。
+- `frontend/src/app/(admin)/admin/skill-sync/page.tsx`：
+  - 游标区新增 `SyncCursorPager` 组件（沿用控制台 `SkillPager` 交互与样式；`total<=0` 不渲染），数据源复用 `agent-skills.ts` 的 `paginateSkills`、`DEFAULT_SKILLS_PAGE_SIZE`、`SKILLS_PAGE_SIZE_OPTIONS`（默认 20 条/页，可选 10/20/50）。
+  - 状态：`cursorKeyword`、`cursorPage`、`cursorPageSize`；`filteredCursors = filterSyncCursorsBySkillName(cursors, cursorKeyword)`，`pagedCursors = paginateSkills(filteredCursors, cursorPage, cursorPageSize)`。
+  - 搜索框 `sync-cursors-search`（placeholder「按技能名检索」）输入变化即过滤并重置第 1 页；关键词非空显示 `sync-cursors-match-count`「匹配 N 条」；有数据但过滤为空显示 `sync-cursors-no-match`「未找到匹配「关键词」的游标」；`cursors.length === 0` 仍显示「暂无游标」。
+  - 页脚 `sync-cursors-pagination` 显示「共 N 条，第 X / Y 页」，含 `sync-cursors-page-size` / `sync-cursors-prev-page` / `sync-cursors-next-page`；切换页大小重置第 1 页；游标刷新（保存/删除源后 `loadCursors`）导致当前页越界时由 effect 收敛至 `totalPages`。
+  - 表格仅渲染当前页 `pagedCursors.items`；后端 `GET /cursor`、同步器与契约零改动。
+- 测试：`frontend/src/lib/skill-sync.test.mjs` 新增 1 例（trim/大小写/无匹配/空关键词浅拷贝），`skill-sync.test.mjs` 52/52、`npm test` 203/203。
+
+验证与部署：
+- 前端：`node --test src/lib/skill-sync.test.mjs` 52/52；`npm test` 203/203；`tsc --noEmit` 通过；`npm run lint` 0 error（12 条既有 warning）；`npm run check:compat` PASS；`npm run build` 成功（Docker 构建）。
+- 部署：仅构建并导入 `platform-frontend:v22`，滚动更新 `deploy/platform-frontend`（`manifests/frontend.yaml` 已固定 `maxSurge=0 / maxUnavailable=1`）；`platform-backend:v11`、`nacos-skill-sync:0.1.5` 不变。
+- 文档：设计文档状态行、§7.1、§8.1、§9、§11 与本文件同步更新。

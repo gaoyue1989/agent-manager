@@ -10,6 +10,7 @@ import {
   buildVerifyPayload,
   canVerifySource,
   dedupeTargets,
+  filterSyncCursorsBySkillName,
   filterTargetServices,
   isNewSource,
   isS3SkillStorageEnv,
@@ -836,4 +837,18 @@ test("nonS3SelectedTargets reports selected services without S3 skill storage an
   );
   assert.deepEqual(nonS3SelectedTargets([], services), []);
   assert.deepEqual(nonS3SelectedTargets(["oaf-missing"], services), []);
+});
+
+test("filterSyncCursorsBySkillName matches skill name case-insensitively and returns all for blank keyword", () => {
+  const rows = [
+    { skillName: "pptx", target: "oaf-agent", state: "applied" },
+    { skillName: "docx-helper", target: "oaf-agent", state: "pushed" },
+    { skillName: "PPTX-TEMPLATE", target: "oaf-verify-agent", state: "applied" },
+  ];
+  assert.deepEqual(filterSyncCursorsBySkillName(rows, "  pptx ").map((r) => r.skillName), ["pptx", "PPTX-TEMPLATE"]);
+  assert.deepEqual(filterSyncCursorsBySkillName(rows, "DOCX").map((r) => r.skillName), ["docx-helper"]);
+  assert.deepEqual(filterSyncCursorsBySkillName(rows, "missing"), []);
+  const all = filterSyncCursorsBySkillName(rows, "   ");
+  assert.notEqual(all, rows);
+  assert.deepEqual(all.map((r) => r.skillName), rows.map((r) => r.skillName));
 });

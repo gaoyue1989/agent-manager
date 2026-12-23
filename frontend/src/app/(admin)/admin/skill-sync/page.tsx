@@ -14,6 +14,7 @@ import {
   buildConfigPayload,
   buildVerifyPayload,
   dedupeTargets,
+  filterSyncCursorsBySkillName,
   filterTargetServices,
   isS3SkillStorageEnv,
   nonS3SelectedTargets,
@@ -39,6 +40,7 @@ import {
   type SyncConfigForm,
   type SyncSourceForm,
 } from "@/lib/skill-sync";
+import { DEFAULT_SKILLS_PAGE_SIZE, SKILLS_PAGE_SIZE_OPTIONS, paginateSkills } from "@/lib/agent-skills";
 import { formatDateTime } from "@/lib/time";
 import { Btn, PageHead } from "@/components/ui";
 
@@ -51,6 +53,48 @@ const TONE_CLASS: Record<string, string> = {
   error: "text-red-600",
   pending: "text-gray-500",
 };
+
+function SyncCursorPager({
+  total, page, totalPages, pageSize, onPageChange, onPageSizeChange,
+}: {
+  total: number; page: number; totalPages: number; pageSize: number;
+  onPageChange: (page: number) => void; onPageSizeChange: (pageSize: number) => void;
+}) {
+  if (total <= 0) return null;
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600" data-testid="sync-cursors-pagination">
+      <div>共 {total} 条，第 {page} / {totalPages} 页</div>
+      <div className="flex items-center gap-2">
+        <select
+          value={pageSize}
+          onChange={(e) => onPageSizeChange(Number(e.target.value))}
+          data-testid="sync-cursors-page-size"
+          className="rounded border border-gray-300 px-1.5 py-1 text-xs"
+        >
+          {SKILLS_PAGE_SIZE_OPTIONS.map((n) => (
+            <option key={n} value={n}>{n} 条/页</option>
+          ))}
+        </select>
+        <button
+          disabled={page <= 1}
+          onClick={() => onPageChange(page - 1)}
+          data-testid="sync-cursors-prev-page"
+          className="rounded border border-gray-300 px-2 py-1 disabled:opacity-40 hover:bg-gray-100"
+        >
+          上一页
+        </button>
+        <button
+          disabled={page >= totalPages}
+          onClick={() => onPageChange(page + 1)}
+          data-testid="sync-cursors-next-page"
+          className="rounded border border-gray-300 px-2 py-1 disabled:opacity-40 hover:bg-gray-100"
+        >
+          下一页
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export default function SkillSyncPage() {
   const [config, setConfig] = useState<SkillSyncConfigView | null>(null);
@@ -67,6 +111,11 @@ export default function SkillSyncPage() {
 
   const [targets, setTargets] = useState<SkillSyncTargetsView | null>(null);
   const [cursors, setCursors] = useState<SkillSyncCursorRow[]>([]);
+  const [cursorKeyword, setCursorKeyword] = useState("");
+  const [cursorPage, setCursorPage] = useState(1);
+  const [cursorPageSize, setCursorPageSize] = useState(DEFAULT_SKILLS_PAGE_SIZE);
+  const filteredCursors = filterSyncCursorsBySkillName(cursors, cursorKeyword);
+  const pagedCursors = paginateSkills(filteredCursors, cursorPage, cursorPageSize);
 
   const bumpEpoch = (key: string) => {
     const current = verifyEpochRef.current[key] ?? 0;
@@ -118,6 +167,10 @@ export default function SkillSyncPage() {
   useEffect(() => {
     Promise.all([loadConfig(), loadServices(), loadTargets(), loadCursors()]).catch(() => {});
   }, [loadConfig, loadServices, loadTargets, loadCursors]);
+
+  useEffect(() => {
+    setCursorPage((prev) => Math.min(Math.max(1, prev), pagedCursors.totalPages));
+  }, [pagedCursors.totalPages]);
 
   const savedSnapshots = savedSourcesFromView(config);
 
@@ -653,7 +706,21 @@ export default function SkillSyncPage() {
         </details>
         <details className="rounded-xl border border-gray-200 bg-white p-4">
           <summary className="cursor-pointer text-[13px] font-semibold">游标</summary>
-          <div className="mt-3 overflow-x-auto">
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <input
+              value={cursorKeyword}
+              onChange={(e) => { setCursorKeyword(e.target.value); setCursorPage(1); }}
+              placeholder="按技能名检索"
+              data-testid="sync-cursors-search"
+              className="w-[220px] rounded-md border border-gray-300 px-2.5 py-1.5 text-[13px]"
+            />
+            {cursorKeyword.trim() !== "" && (
+              <span className="text-xs text-gray-400" data-testid="sync-cursors-match-count">
+                匹配 {filteredCursors.length} 条
+              </span>
+            )}
+          </div>
+          <div className="mt-2 overflow-x-auto">
             <table data-testid="sync-cursors" className="w-full text-sm">
               <thead>
                 <tr className="border-b border-gray-200 bg-gray-50 text-left text-xs text-gray-500">
@@ -667,7 +734,7 @@ export default function SkillSyncPage() {
                 </tr>
               </thead>
               <tbody>
-                {cursors.map((row) => (
+                {pagedCursors.items.map((row) => (
                   <tr
                     key={`${row.source ?? 1}-${row.namespace}-${row.skillName}-${row.target}`}
                     className="border-b border-gray-100 last:border-0"
@@ -686,9 +753,24 @@ export default function SkillSyncPage() {
                     <td colSpan={7} className="p-4 text-center text-sm text-gray-400">暂无游标</td>
                   </tr>
                 )}
+                {cursors.length > 0 && filteredCursors.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="p-4 text-center text-sm text-gray-400" data-testid="sync-cursors-no-match">
+                      未找到匹配「{cursorKeyword.trim()}」的游标
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
+          <SyncCursorPager
+            total={pagedCursors.total}
+            page={pagedCursors.page}
+            totalPages={pagedCursors.totalPages}
+            pageSize={cursorPageSize}
+            onPageChange={setCursorPage}
+            onPageSizeChange={(size) => { setCursorPageSize(size); setCursorPage(1); }}
+          />
         </details>
       </section>
     </div>
