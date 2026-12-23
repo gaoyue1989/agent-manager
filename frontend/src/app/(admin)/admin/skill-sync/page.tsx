@@ -16,7 +16,10 @@ import {
   dedupeTargets,
   filterTargetServices,
   missingTargetServices,
+  normalizeBaseUrl,
   passwordPlaceholder,
+  planSingleSourceSave,
+  savedFormSourcesFromView,
   savedSourceFor,
   savedSourcesFromView,
   sourceDisplayName,
@@ -26,7 +29,7 @@ import {
   targetListGrew,
   targetOwnerSource,
   toggleTargetService,
-  validateSyncConfigForm,
+  validateSingleSourceSave,
   verifyPrecheckError,
   verifyStateText,
   verifyStateTone,
@@ -52,7 +55,7 @@ export default function SkillSyncPage() {
   const [form, setForm] = useState<SyncConfigForm>(EMPTY_FORM);
   const [configMsg, setConfigMsg] = useState("");
   const [configConflict, setConfigConflict] = useState(false);
-  const [savingConfig, setSavingConfig] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [verify, setVerify] = useState<Record<string, SourceVerifyState>>({});
   const verifyEpochRef = useRef<Record<string, number>>({});
 
@@ -158,11 +161,9 @@ export default function SkillSyncPage() {
     setForm((prev) => ({ ...prev, sources: [...prev.sources, blankSource()] }));
   };
 
-  const removeSource = (index: number) => {
-    if (form.sources.length <= 1) return;
+  const removeLocalSource = (index: number) => {
     const current = form.sources[index];
     if (!current) return;
-    if (!confirm(`删除${sourceReferenceLabel(current, index)}后，该源绑定的目标服务将被释放，已同步的技能不会被回收；重新添加同一地址与 namespace 将视为新源并重新推送。确认删除？`)) return;
     const key = sourceKey(current, index);
     bumpEpoch(key);
     setForm((prev) => ({ ...prev, sources: prev.sources.filter((_, i) => i !== index) }));
@@ -176,6 +177,52 @@ export default function SkillSyncPage() {
       delete next[key];
       return next;
     });
+  };
+
+  const showSaveError = (e: unknown) => {
+    const message = e instanceof Error ? e.message : String(e);
+    if (/conflict/i.test(message)) {
+      setConfigConflict(true);
+      setConfigMsg("配置已被其他人修改，点击刷新后重试");
+    } else {
+      setConfigMsg(`保存失败: ${message}`);
+    }
+  };
+
+  const removeSource = async (index: number) => {
+    if (form.sources.length <= 1) return;
+    const current = form.sources[index];
+    if (!current) return;
+    if (!confirm(`删除${sourceReferenceLabel(current, index)}后，该源绑定的目标服务将被释放，已同步的技能不会被回收；重新添加同一地址与 namespace 将视为新源并重新推送。确认删除？`)) return;
+    if (!current.id) {
+      removeLocalSource(index);
+      return;
+    }
+    if (!config) return;
+    const persisted = savedFormSourcesFromView(config);
+    if (persisted.length <= 1) {
+      setConfigMsg("至少保留一个已保存的同步源，请先保存其他新同步源后再删除");
+      setConfigConflict(false);
+      return;
+    }
+    const key = sourceKey(current, index);
+    setBusyKey(key);
+    setConfigMsg("");
+    setConfigConflict(false);
+    try {
+      const remaining = persisted.filter((item) => item.id !== current.id);
+      const view = await api.admin.skillSync.saveConfig(
+        buildConfigPayload({ sources: remaining }, config),
+      );
+      setConfig(view && Array.isArray(view.sources) ? view : await api.admin.skillSync.getConfig());
+      removeLocalSource(index);
+      setConfigMsg(`已删除${sourceReferenceLabel(current, index)}，同步器将在下一轮自动同步（约 1 分钟内生效）`);
+      await Promise.all([loadTargets(), loadCursors()]);
+    } catch (e: unknown) {
+      showSaveError(e);
+    } finally {
+      setBusyKey(null);
+    }
   };
 
   const runVerify = async (index: number) => {
@@ -200,44 +247,74 @@ export default function SkillSyncPage() {
     }
   };
 
-  const saveConfig = async () => {
+  const saveSource = async (index: number) => {
     if (!config) return;
-    const err = validateSyncConfigForm(form, config.configured);
+    const target = form.sources[index];
+    if (!target) return;
+    const persisted = savedFormSourcesFromView(config);
+    const plan = planSingleSourceSave(form.sources, index, persisted);
+    if (!plan) return;
+    const err = validateSingleSourceSave(plan, config.configured);
     if (err) {
       setConfigMsg(err);
       setConfigConflict(false);
       return;
     }
-    const selected = allSourceTargets(form.sources);
+    const selected = allSourceTargets(plan.sources);
     if (targetListGrew(config.targetServices ?? [], selected)) {
       if (!confirm("新增目标服务后，下一轮将向对应目标服务同步所绑定同步源 namespace 下的全部技能，确认？")) return;
     }
-    setSavingConfig(true);
+    const key = sourceKey(target, index);
+    setBusyKey(key);
     setConfigMsg("");
     setConfigConflict(false);
     try {
-      await api.admin.skillSync.saveConfig(
-        buildConfigPayload({ sources: form.sources }, config),
+      const savedView = await api.admin.skillSync.saveConfig(
+        buildConfigPayload({ sources: plan.sources }, config),
       );
+      const nextView = savedView && Array.isArray(savedView.sources)
+        ? savedView
+        : await api.admin.skillSync.getConfig();
+      const rows = nextView.sources ?? [];
+      const oldIds = persisted.map((item) => item.id).filter((id): id is number => typeof id === "number");
+      let row = target.id ? rows.find((item) => item.id === target.id) : undefined;
+      if (!row && plan.isNew) {
+        row = rows.find((item) => !oldIds.includes(item.id))
+          ?? rows.find((item) => normalizeBaseUrl(item.proxyBaseUrl ?? "") === normalizeBaseUrl(target.proxyBaseUrl) && (item.namespace ?? "") === target.namespace.trim());
+      }
+      let savedSource: SyncSourceForm = { ...target, password: "" };
+      if (row) {
+        savedSource = {
+          id: row.id,
+          localKey: target.localKey,
+          name: row.name ?? "",
+          proxyBaseUrl: row.proxyBaseUrl ?? "",
+          namespace: row.namespace ?? "",
+          username: row.username ?? "",
+          password: "",
+          passwordConfigured: !!row.passwordConfigured,
+          proxyTimeout: row.proxyTimeout ?? "",
+          targetServices: (row.targetServices ?? []).slice(),
+        };
+      }
+      setConfig(nextView);
       setForm((prev) => ({
         ...prev,
-        sources: prev.sources.map((source) => ({ ...source, password: "" })),
+        sources: prev.sources.map((item, i) => (i === index ? savedSource : item)),
       }));
-      setVerify({});
-      setConfigMsg(
-        `已保存 ${form.sources.length} 个同步源，同步器将在下一轮自动同步（约 1 分钟内生效）`,
-      );
-      await Promise.all([loadConfig(), loadTargets(), loadCursors()]);
+      bumpEpoch(key);
+      setVerify((prev) => {
+        if (!(key in prev)) return prev;
+        const next: Record<string, SourceVerifyState> = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setConfigMsg(`已保存${sourceReferenceLabel(savedSource, index)}，同步器将在下一轮自动同步（约 1 分钟内生效）`);
+      await Promise.all([loadTargets(), loadCursors()]);
     } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : String(e);
-      if (/conflict/i.test(message)) {
-        setConfigConflict(true);
-        setConfigMsg("配置已被其他人修改，点击刷新后重试");
-      } else {
-        setConfigMsg(`保存失败: ${message}`);
-      }
+      showSaveError(e);
     } finally {
-      setSavingConfig(false);
+      setBusyKey(null);
     }
   };
 
@@ -248,6 +325,7 @@ export default function SkillSyncPage() {
   };
 
   const sourceLimitReached = form.sources.length >= SKILL_SYNC_SOURCE_LIMIT;
+  const persistedSourceCount = savedFormSourcesFromView(config).length;
   const knownServiceNames = services.map((service) => service.k8sName);
   const targetOwnerLabels: Record<string, string> = {};
   (config?.sources ?? []).forEach((item, index) => {
@@ -314,10 +392,13 @@ export default function SkillSyncPage() {
                     )}
                   </div>
                   <div className="flex items-center gap-2">
-                    <Btn sm testid="sync-source-verify" disabled={verifying} onClick={() => { runVerify(index).catch(() => {}); }}>
+                    <Btn sm testid="sync-source-verify" dataSourceIndex={index} disabled={verifying || busyKey !== null} onClick={() => { runVerify(index).catch(() => {}); }}>
                       {verifying ? "验证中…" : "验证"}
                     </Btn>
-                    <Btn sm kind="danger" testid="sync-source-remove" disabled={form.sources.length <= 1} onClick={() => removeSource(index)}>
+                    <Btn sm kind="pri" testid="sync-source-save" dataSourceIndex={index} disabled={busyKey !== null || !config} onClick={() => { saveSource(index).catch(() => {}); }}>
+                      {busyKey === key ? "保存中…" : "保存"}
+                    </Btn>
+                    <Btn sm kind="danger" testid="sync-source-remove" dataSourceIndex={index} disabled={busyKey !== null || form.sources.length <= 1 || (!!source.id && persistedSourceCount <= 1)} onClick={() => { removeSource(index).catch(() => {}); }}>
                       删除
                     </Btn>
                   </div>
@@ -503,12 +584,11 @@ export default function SkillSyncPage() {
           )}
         </div>
 
-        <div className="mt-3 flex gap-2">
-          <Btn kind="pri" testid="sync-config-save" disabled={savingConfig || !config} onClick={saveConfig}>保存</Btn>
-          {configConflict && (
+        {configConflict && (
+          <div className="mt-3 flex gap-2">
             <Btn testid="sync-config-reload" onClick={reloadConfig}>刷新</Btn>
-          )}
-        </div>
+          </div>
+        )}
       </section>
 
       <section className="space-y-3">

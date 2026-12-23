@@ -469,17 +469,19 @@ RunOnce(ctx)
 
 ### 7.1 技能同步管理页 `/admin/skill-sync`
 
-- 页面结构：顶部保存/刷新与消息行；「同步源配置」区（源卡片列表 + 计数 `N / 10` + `+ 添加同步源`）；每张源卡片内嵌该源的「目标服务」多选；生效目标（含同步源归属列）/ 游标只读区。
+- 页面结构：顶部版本信息与消息行；「同步源配置」区（源卡片列表 + 计数 `N / 10` + `+ 添加同步源`）；每张源卡片内嵌该源的「目标服务」多选与独立「保存」按钮（逐源保存，无全局保存按钮）；配置冲突时显示刷新按钮；生效目标（含同步源归属列）/ 游标只读区。
 - 每张源卡片（`data-testid="sync-source-card"`）：
   - 标题（`sync-source-title` 显示自定义名称，未命名显示默认 `同步源 #N`、`sync-source-id`、`sync-source-priority`）、字段 `sync-source-name`（自定义名称，可选，placeholder `可选，默认 同步源 #N`；改名走独立的 `updateSourceName`，不使验证结果过期）/ `sync-source-url` / `namespace` / `username` / `password` / `timeout`；
   - 「目标服务」子区（`sync-source-targets-hint`、`sync-source-targets-selected`、`sync-source-target-chip` / `-name` / `-remove`、`sync-source-target-search`、`sync-source-targets-picker`，均带 `data-source-index`）：已选 chips（不存在标红 `data-missing="1"`）、每源独立搜索词；下拉选项沿用 `sync-target-option` / `sync-target-option-checkbox`，被其他源绑定的服务复选框禁用并追加文案「· 已绑定同步源「名称」」（未命名显示 `同步源 #N`，`data-bound-source-index`）；提示文案说明「一个目标服务只能绑定一个同步源；解绑、删除源或改绑不会回收已下发技能」；
   - 「验证」按钮（`sync-source-verify`，验证中禁用并显示「验证中…」）与验证结果行（`sync-source-verify-result`）：成功绿色（`通过 · N 个技能 · Xms`），失败红色（状态映射中文前缀 + 脱敏消息）；字段修改后结果标记「表单已修改，结果已过期」；
+  - 「保存」按钮（`sync-source-save`，`data-source-index`，主按钮；保存中显示「保存中…」并禁用同页其他写操作）：仅保存该源当前表单值；
   - 删除按钮（`sync-source-remove`，仅源数 > 1 可点；确认文案带 `sourceReferenceLabel`（`同步源「名称」` 或 `同步源 #N`），并告知「该源绑定的目标服务将被释放，已同步技能不回收；重新添加同一地址与 namespace 视为新源并重新推送」）。
 - 验证点击流程：先客户端校验 `validateSource(src, !src.id)`（失败不发请求）→ 调 `api.admin.skillSync.verify(buildVerifyPayload(src, index))` → HTTP 200 写结果；HTTP 400/500 生成失败结果展示；401 由请求层跳登录。空口令只在源已存在时随 `sourceId` 发送，由后端按 §6.3 校验。
-- 保存流程：`validateSyncConfigForm`（源数 1–10、逐源校验、名称 trim 后 ≤64 字符且非空名称跨源不重复、每源目标服务 1–20 且跨源不重复）+ `sourcesUniqueError`（`(url, namespace)` 去重）+ `sourcesTargetsUniqueError`（跨源目标重复）+ 名称长度/重名（`validateSourceName` / `sourcesNameUniqueError`）+ 目标服务并集增长二次确认 → `PUT /config`（`sources[].name` + `sources[].targetServices` + 顶层并集 `targetServices` 兼容旧后端，带 `version`）→ 成功后重新 `GET /config` 回填（刷新 id、顺序与名称）、清空所有口令框与验证状态；409 提示并发修改并提供刷新。
+- 单源保存流程：勾选源卡片「保存」→ `savedFormSourcesFromView(config)` 取已保存基线，`planSingleSourceSave` 将当前源替换进基线（已有 `id` 按位置替换，新源追加末尾；其他源的未保存草稿不进入请求）→ `validateSingleSourceSave` 仅校验当前源（名称 trim 后 ≤64 字符、字段与口令规则、目标服务 1–20）并检查与基线其他源的名称唯一、`(url, namespace)` 去重、目标互斥、总源数 ≤10 → 目标服务并集增长二次确认 → `PUT /config`（整表基线 + 当前源 + 顶层并集 `targetServices`，带 `version`）→ 成功回填该卡（刷新 `id`/`passwordConfigured`、清空口令框与该源验证状态），其他卡未保存编辑保留；409 提示并发修改并提供刷新。
+- 删除/新增流程：新源删除仅移除本地卡片；已有源删除立即以基线去掉该源后 `PUT /config` 持久化（至少保留 1 个已保存源，否则禁用/提示）；`+ 添加同步源` 仅追加本地卡片，由该卡「保存」持久化。
 - 生效目标表：新增「同步源」列（`sync-target-owner`，按 `config.sources` 的目标归属显示 `同步源「名称」`（未命名显示 `同步源 #N`），找不到显示 `—`）。
 - 游标表：新增「源」列（`row.source ?? 1`）与状态筛选（`sync-cursor-source` / `sync-cursor-state`），`blocked_conflict` 高亮显示。
-- 纯函数集中在 `src/lib/skill-sync.ts`（`SKILL_SYNC_SOURCE_LIMIT`、`SKILL_SYNC_SOURCE_NAME_LIMIT`、`blankSource`、`sourceKey`、`sourceDisplayName`、`sourceReferenceLabel`、`sourcesFromView`（旧后端把顶层目标回退到源[0]）、`savedSourcesFromView`、`savedSourceFor`、`validateSource`、`validateSourceName`、`sourcesNameUniqueError`、`sourcesUniqueError`、`targetOwnerSource`、`allSourceTargets`、`sourcesTargetsUniqueError`、`targetListGrew`、`validateSyncConfigForm`、`buildConfigPayload`、`buildVerifyPayload`、`canVerifySource`、`verifyPrecheckError`、`verifyStatusLabel`、`verifyBadge`、`verifyResultText`、`verifyStateText`、`verifyStateTone` 等），由 `node --test src/lib/skill-sync.test.mjs` 覆盖（44 例）。
+- 纯函数集中在 `src/lib/skill-sync.ts`（`SKILL_SYNC_SOURCE_LIMIT`、`SKILL_SYNC_SOURCE_NAME_LIMIT`、`blankSource`、`sourceKey`、`sourceDisplayName`、`sourceReferenceLabel`、`sourcesFromView`（旧后端把顶层目标回退到源[0]）、`savedSourcesFromView`、`savedSourceFor`、`validateSource`、`validateSourceName`、`savedFormSourcesFromView`、`planSingleSourceSave`、`validateSingleSourceSave`、`sourcesNameUniqueError`、`sourcesUniqueError`、`targetOwnerSource`、`allSourceTargets`、`sourcesTargetsUniqueError`、`targetListGrew`、`validateSyncConfigForm`、`buildConfigPayload`、`buildVerifyPayload`、`canVerifySource`、`verifyPrecheckError`、`verifyStatusLabel`、`verifyBadge`、`verifyResultText`、`verifyStateText`、`verifyStateTone` 等），由 `node --test src/lib/skill-sync.test.mjs` 覆盖（44 例）。
 - 兼容性：Chrome >= 90 约束（不使用 `at()`、`Object.hasOwn`、`structuredClone`、`??=`/`||=`、`findLast`），通过 `npm run check:compat`。
 
 ### 7.2 控制台技能 tab 的运行时展示

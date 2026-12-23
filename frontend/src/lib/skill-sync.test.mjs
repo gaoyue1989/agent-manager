@@ -16,6 +16,8 @@ import {
   normalizeBaseUrl,
   parseDurationSeconds,
   passwordPlaceholder,
+  planSingleSourceSave,
+  savedFormSourcesFromView,
   savedSourceFor,
   savedSourcesFromView,
   sourceDisplayName,
@@ -28,6 +30,7 @@ import {
   targetListGrew,
   targetOwnerSource,
   toggleTargetService,
+  validateSingleSourceSave,
   validateSource,
   validateSourceName,
   validateSyncConfigForm,
@@ -705,4 +708,85 @@ test("validateSyncConfigForm validates per-source names and rejects duplicates",
     ),
     "同步源 #2：名称不能超过 64 个字符",
   );
+});
+
+const savedViewForSingleSave = {
+  configured: true,
+  version: 10,
+  sources: [
+    { id: 1, name: "甲", proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", passwordConfigured: true, proxyTimeout: "30s", sortOrder: 0, targetServices: ["svc-a"] },
+    { id: 2, name: "乙", proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", passwordConfigured: true, proxyTimeout: "30s", sortOrder: 1, targetServices: ["svc-b"] },
+  ],
+  proxyBaseUrl: "http://proxy-a:18080",
+  namespace: "public",
+  username: "u-a",
+  passwordConfigured: true,
+  proxyTimeout: "30s",
+  targetServices: ["svc-a", "svc-b"],
+};
+
+test("savedFormSourcesFromView returns persisted sources only when configured", () => {
+  assert.deepEqual(savedFormSourcesFromView(null), []);
+  assert.deepEqual(savedFormSourcesFromView({ version: 1, configured: false }), []);
+  const persisted = savedFormSourcesFromView(savedViewForSingleSave);
+  assert.equal(persisted.length, 2);
+  assert.equal(persisted[0].id, 1);
+  assert.equal(persisted[1].id, 2);
+  assert.deepEqual(persisted[0].targetServices, ["svc-a"]);
+});
+
+test("planSingleSourceSave replaces one persisted source and ignores other unsaved drafts", () => {
+  const persisted = savedFormSourcesFromView(savedViewForSingleSave);
+  const editedFirst = { ...persisted[0], name: "甲改", proxyTimeout: "45s", targetServices: ["svc-x"] };
+  const draftSecond = { ...persisted[1], name: "乙草稿", targetServices: ["svc-draft"] };
+  const plan = planSingleSourceSave([editedFirst, draftSecond], 0, persisted);
+  assert.equal(plan.index, 0);
+  assert.equal(plan.isNew, false);
+  assert.equal(plan.sources.length, 2);
+  assert.equal(plan.sources[0], editedFirst);
+  assert.equal(plan.sources[1], persisted[1]);
+  assert.deepEqual(plan.sources[1].targetServices, ["svc-b"]);
+  assert.deepEqual(persisted[0].targetServices, ["svc-a"]);
+});
+
+test("planSingleSourceSave appends new or unknown-id sources", () => {
+  const persisted = savedFormSourcesFromView(savedViewForSingleSave);
+  const fresh = { ...blankSource("local-1"), name: "新源", proxyBaseUrl: "http://proxy-c:18080", namespace: "team", username: "u-c", password: "pw", proxyTimeout: "40s", targetServices: ["svc-c"] };
+  const plan = planSingleSourceSave([fresh], 0, persisted);
+  assert.equal(plan.index, 2);
+  assert.equal(plan.isNew, true);
+  assert.equal(plan.sources.length, 3);
+  assert.equal(plan.sources[2], fresh);
+  const orphan = { ...persisted[0], id: 99 };
+  const orphanPlan = planSingleSourceSave([orphan], 0, persisted);
+  assert.equal(orphanPlan.index, 2);
+  assert.equal(orphanPlan.isNew, true);
+});
+
+test("validateSingleSourceSave validates only the target source in payload context", () => {
+  const persisted = savedFormSourcesFromView(savedViewForSingleSave);
+  const persistedWithEmptyTargets = persisted.map((item, index) => (index === 1 ? { ...item, targetServices: [] } : item));
+  const editedFirst = { ...persisted[0], name: "甲改", targetServices: ["svc-x"] };
+  const plan = planSingleSourceSave([editedFirst], 0, persistedWithEmptyTargets);
+  assert.equal(validateSingleSourceSave(plan, true), null);
+
+  const newMissingPassword = { ...blankSource("local-2"), name: "新源", proxyBaseUrl: "http://proxy-c:18080", namespace: "team", username: "u-c", password: "", proxyTimeout: "40s", targetServices: ["svc-c"] };
+  const pwPlan = planSingleSourceSave([newMissingPassword], 0, persisted);
+  assert.match(validateSingleSourceSave(pwPlan, true), /新同步源必须填写密码/);
+
+  const emptyTargets = { ...persisted[0], targetServices: [] };
+  assert.match(validateSingleSourceSave(planSingleSourceSave([emptyTargets], 0, persisted), true), /至少选择一个目标服务/);
+
+  const dupName = { ...persisted[0], name: "乙", targetServices: ["svc-x"] };
+  assert.match(validateSingleSourceSave(planSingleSourceSave([dupName], 0, persisted), true), /名称 "乙" 与同步源 #2 重复/);
+
+  const dupAddr = { ...persisted[0], proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", targetServices: ["svc-x"] };
+  assert.match(validateSingleSourceSave(planSingleSourceSave([dupAddr], 0, persisted), true), /proxyBaseUrl 与 namespace 重复/);
+
+  const dupTarget = { ...persisted[0], targetServices: ["svc-b"] };
+  assert.match(validateSingleSourceSave(planSingleSourceSave([dupTarget], 0, persisted), true), /只能绑定一个同步源/);
+
+  const full = Array.from({ length: SKILL_SYNC_SOURCE_LIMIT }, (_, i) => ({ ...persisted[0], id: i + 1, proxyBaseUrl: "http://p" + i + ":18080", targetServices: ["svc-" + i] }));
+  const fresh = { ...blankSource("local-3"), proxyBaseUrl: "http://proxy-z:18080", namespace: "team", username: "u-z", password: "pw", proxyTimeout: "40s", targetServices: ["svc-z"] };
+  assert.match(validateSingleSourceSave(planSingleSourceSave([fresh], 0, full), true), /最多配置 10 个同步源/);
 });

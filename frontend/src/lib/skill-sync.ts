@@ -400,6 +400,89 @@ export function sourcesNameUniqueError(sources: SyncSourceForm[]): string | null
   return null;
 }
 
+export function savedFormSourcesFromView(view: SyncConfigViewLike | null | undefined): SyncSourceForm[] {
+  if (!view) return [];
+  const rows = view.sources ?? [];
+  if (rows.length > 0) return sourcesFromView(view);
+  if (!view.configured) return [];
+  return sourcesFromView(view);
+}
+
+export interface SingleSourceSavePlan {
+  sources: SyncSourceForm[];
+  index: number;
+  isNew: boolean;
+}
+
+export function planSingleSourceSave(
+  formSources: SyncSourceForm[],
+  targetIndex: number,
+  persistedSources: SyncSourceForm[],
+): SingleSourceSavePlan | null {
+  const target = formSources[targetIndex];
+  if (!target) return null;
+  const id = target.id && target.id > 0 ? target.id : 0;
+  if (id) {
+    const idx = persistedSources.findIndex((item) => item.id === id);
+    if (idx >= 0) {
+      const sources = persistedSources.slice();
+      sources[idx] = target;
+      return { sources, index: idx, isNew: false };
+    }
+  }
+  return { sources: [...persistedSources, target], index: persistedSources.length, isNew: true };
+}
+
+export function validateSingleSourceSave(plan: SingleSourceSavePlan, configured = false): string | null {
+  const sources = plan.sources ?? [];
+  if (sources.length === 0) return "至少配置一个同步源";
+  if (sources.length > SKILL_SYNC_SOURCE_LIMIT) return `最多配置 ${SKILL_SYNC_SOURCE_LIMIT} 个同步源`;
+  const source = sources[plan.index];
+  if (!source) return "同步源不存在";
+  const nameErr = validateSourceName(source, plan.index);
+  if (nameErr) return nameErr;
+  const requiresPassword = isNewSource(source) || (!configured && !(source.id && source.id > 0));
+  const err = validateSource(source, requiresPassword);
+  if (err) return `同步源 #${plan.index + 1}：${err}`;
+  const targets = dedupeTargets(source.targetServices ?? []);
+  if (targets.length === 0) return `同步源 #${plan.index + 1}：至少选择一个目标服务`;
+  if (targets.length > SKILL_SYNC_TARGET_SERVICE_LIMIT) {
+    return `同步源 #${plan.index + 1}：最多选择 ${SKILL_SYNC_TARGET_SERVICE_LIMIT} 个目标服务`;
+  }
+  const targetName = (source.name ?? "").trim();
+  if (targetName) {
+    for (let i = 0; i < sources.length; i += 1) {
+      if (i === plan.index) continue;
+      if ((sources[i].name ?? "").trim() === targetName) {
+        return `同步源 #${plan.index + 1}：名称 "${targetName}" 与同步源 #${i + 1} 重复`;
+      }
+    }
+  }
+  const baseUrl = normalizeBaseUrl(source.proxyBaseUrl);
+  if (baseUrl) {
+    const namespace = source.namespace.trim() || "public";
+    for (let i = 0; i < sources.length; i += 1) {
+      if (i === plan.index) continue;
+      const otherUrl = normalizeBaseUrl(sources[i].proxyBaseUrl);
+      if (!otherUrl) continue;
+      const otherNamespace = sources[i].namespace.trim() || "public";
+      if (otherUrl === baseUrl && otherNamespace === namespace) {
+        return `同步源 #${plan.index + 1}：与同步源 #${i + 1} 的 proxyBaseUrl 与 namespace 重复`;
+      }
+    }
+  }
+  for (let t = 0; t < targets.length; t += 1) {
+    const targetNameValue = targets[t];
+    for (let i = 0; i < sources.length; i += 1) {
+      if (i === plan.index) continue;
+      if (dedupeTargets(sources[i].targetServices ?? []).includes(targetNameValue)) {
+        return `目标服务 "${targetNameValue}" 只能绑定一个同步源，已在同步源 #${i + 1} 与同步源 #${plan.index + 1} 中选中`;
+      }
+    }
+  }
+  return null;
+}
+
 export function validateSyncConfigForm(form: SyncConfigForm, configured = false): string | null {
   const sources = form.sources ?? [];
   if (sources.length === 0) return "至少配置一个同步源";
