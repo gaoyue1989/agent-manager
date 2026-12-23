@@ -58,7 +58,7 @@ Tab 条（URL query `?tab=` 同步，刷新保位）：
 
 **Tab3 会话**（demo `p3`）：表格（会话 id/标题/用户/模型/消息数/更新时间/回放·删除），数据 `GET {agentBase}/threads?userId=u-{me}` 前端直取（**不经 backend**）；回放 = 跳调试 Tab 并 `?session=` 预载；删除 = `DELETE {agentBase}/threads/{sid}`。页脚注（demo 原文）：checkpoint + Redis Streams 跨副本续传说明。
 
-**Tab4 技能**（demo `p4`）：左「包级技能（L2/L3 随包只读）」——解包 `skillsJson`/包 skills 声明；右「用户级技能（L4 本空间共享）」——`GET {agentBase}/skills/users`（经 proxy）+ 停用/删除动作 + 上传（复用 agent-framework 既有 L4 端点，backend 不转发）。两张技能表均支持前端分页（默认 20 条/页，可选 10/20/50，页脚「共 N 条，第 X / Y 页」+ 上一页/下一页，逻辑见 `lib/agent-skills.ts` 的 `paginateSkills`）。
+**Tab4 技能**（demo `p4`）：左「包级技能（L2/L3 随包只读）」——解包 `skillsJson`/包 skills 声明；右「用户级技能（L4 本空间共享）」——`GET {agentBase}/skills/users`（经 proxy）+ 停用/删除动作 + 上传（复用 agent-framework 既有 L4 端点，backend 不转发）。两张技能表均支持前端分页（默认 20 条/页，可选 10/20/50，页脚「共 N 条，第 X / Y 页」+ 上一页/下一页，逻辑见 `lib/agent-skills.ts` 的 `paginateSkills`）与按技能名检索（顶部输入框，`filterSkillsByName` trim + 小写包含匹配，包级同时匹配 `displayName`，检索后从第 1 页重新分页）。
 
 **Tab5 版本**（demo `p5`）：包版本表（版本/变更说明/派生自/发布状态/操作）；当前版本行「编辑」= 跳 M3 编辑页（表单级，copy-on-write 新版本 + republish）；历史版本行「升级到此版本」= `POST .../versions/:pkgId/upgrade`；包编辑器（`/admin/packages/{id}`，文件级高级编辑，owner/admin）从编辑页/版本说明进入，两者共用 copy-on-write 版本链。
 
@@ -78,7 +78,7 @@ Tab 条（URL query `?tab=` 同步，刷新保位）：
 - [ ] 概览 Tab：Pod 表实时刷新；事件时间线与运维侧服务详情同源同序。
 - [ ] 调试 Tab：发消息走 SSE 流（AGENT_START/工具步骤/文本增量/AGENT_END 帧序列与发布助手一致）；HITL 卡出现且三按钮生效（挑 `platform-mcp` ask 工具或包内 ask 工具验证）；会话历史按当前用户隔离（另一账号看不到）。
 - [ ] 会话 Tab：回放能带 session 打开调试；删除后列表消失（业务侧真删）。
-- [ ] 技能 Tab：包级只读正确解包；L4 列表与停用/删除生效（debug console 可验证下发）；包级/用户级列表分页与页大小切换正常。
+- [ ] 技能 Tab：包级只读正确解包；L4 列表与停用/删除生效（debug console 可验证下发）；包级/用户级列表分页与页大小切换正常；技能名检索可命中/清空，无匹配时提示文案正确。
 - [ ] 版本 Tab：升级到旧版本 = republish 语义（Endpoint 不变、包切版本、事件时间线新增记录）。
 - [ ] assistant 页（运维侧发布助手）重构后行为零回归（e2e 核心 job 覆盖）。
 - [ ] member 可看全部 Tab 但动作按钮（重发布/下线/删除/升级/技能删）隐藏或 403。

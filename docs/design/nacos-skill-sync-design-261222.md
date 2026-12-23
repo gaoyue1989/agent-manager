@@ -488,9 +488,9 @@ RunOnce(ctx)
 
 - 问题：控制台 `skills` tab 的包级区块此前读取 `services.skills_json`（存量快照），同步到目标服务的新技能不可见。根因确认：`verify-agent` 目标服务上已有 174 个同步技能，但 `skills_json` 未更新。
 - 方案：包级区块改为调用运行时 `GET /agent/{shortName}/skills`（由 `frontend/src/proxy.ts` 反代到 `http://oaf-{short}-svc.agent-platform.svc.cluster.local:8100` 并注入 `X-User-Id`），数据由 agent-framework `ToolController` → `SkillCatalogService.list()` 实时扫描 `/config/skills` ∪ frontmatter 声明（过滤禁用项，`source=local-dynamic`）得到。
-- 归一化：`frontend/src/lib/agent-skills.ts` 的 `normalizeRuntimeSkills(raw)`——非数组返回 `[]`、跳过非对象与空 `name`、缺省字段补空串、`enabled` 非布尔归一为 `true`、保持原序；`paginateSkills(items, page, pageSize)` 前端分页纯函数（页大小缺省 20、可选 10/20/50，非法/越界页码自动收敛到第 1 页或末页，空列表 `totalPages=1`）；12 个单测（含 4 个分页用例）。
+- 归一化：`frontend/src/lib/agent-skills.ts` 的 `normalizeRuntimeSkills(raw)`——非数组返回 `[]`、跳过非对象与空 `name`、缺省字段补空串、`enabled` 非布尔归一为 `true`、保持原序；`paginateSkills(items, page, pageSize)` 前端分页纯函数（页大小缺省 20、可选 10/20/50，非法/越界页码自动收敛到第 1 页或末页，空列表 `totalPages=1`）；`filterSkillsByName(items, keyword)` 按技能名检索纯函数（关键词 trim + 小写做包含匹配，包级同时匹配 `displayName`，空关键词返回全部）；14 个单测（含 4 个分页用例与 2 个检索用例）。
 - 交互：`SkillsTab` 带 `cancelled` 标记防止切换 Agent 串号；列技能 / 来源（原始 `source`）/ 状态（启用或停用徽标）；补充错误行、空态「当前无可用技能」与口径说明。
-- 分页：包级技能与用户级技能两张表各自独立分页（默认 20 条/页，可选 10/20/50 条/页），页脚显示「共 N 条，第 X / Y 页」与上一页/下一页按钮（`pkg-skills-*` / `l4-skills-*` 的 `pagination`/`page-size`/`prev-page`/`next-page` 测试定位）；切换 Agent 时回到第 1 页，切换页大小时回到第 1 页；数据减少导致当前页越界时由 `paginateSkills` 自动收敛显示末页，`total=0` 时不渲染页脚。纯前端分页，后端与同步器零改动。
+- 分页：包级技能与用户级技能两张表各自独立分页（默认 20 条/页，可选 10/20/50 条/页），页脚显示「共 N 条，第 X / Y 页」与上一页/下一页按钮（`pkg-skills-*` / `l4-skills-*` 的 `pagination`/`page-size`/`prev-page`/`next-page` 测试定位）；切换 Agent 时回到第 1 页，切换页大小时回到第 1 页；数据减少导致当前页越界时由 `paginateSkills` 自动收敛显示末页，`total=0` 时不渲染页脚。检索：两张表顶部各有「按技能名检索」输入框（`pkg-skills-search` / `l4-skills-search`），输入变化即过滤并重置到第 1 页；关键词非空时显示「匹配 N 条」（`pkg-skills-match-count` / `l4-skills-match-count`），无匹配时该表显示「未找到匹配「关键词」的技能」（`pkg-skills-no-match` / `l4-skills-no-match`）；原空态「当前无可用技能」/「暂无用户级技能…」保持不变；切换 Agent 时清空关键词。检索与分页均为纯前端处理，后端与同步器零改动。
 - 沙箱语义：`/skills` 是宿主 L2 目录视图，不含 L4 用户技能；沙箱模式下的技能变更在下一次沙箱启动/换代时生效；`SANDBOX_PROJECTION_ENABLED=false` 或 `SANDBOX_SKILLS_SHARED_STORE=off` 时可能出现假阳性；回写 L4 时同步技能属包基线，被 `SANDBOX_SYNC_SKIP_PACKAGE_BASELINE` 跳过。L4 用户技能区块与 `ServiceDetail.skillsJson` 类型保持不变，backend 零改动。
 
 ## 8. 兼容、发布与回滚
@@ -544,6 +544,13 @@ RunOnce(ctx)
 - 兼容：frontend v19 与原 backend/syncer 完全兼容；旧前端（v18 及更早）不分页，功能不受影响。
 - 回滚：frontend v19 → v18 仅失去分页（列表恢复全量展示），无数据影响。
 
+**第十期（控制台 Agent 技能列表按技能名检索，已部署 frontend v20）**：
+
+- 改动：技能 tab 包级/用户级两张表顶部增加「按技能名检索」输入框，`filterSkillsByName` 做 trim + 小写包含匹配（包级同时匹配 `displayName`），与分页联动（过滤后从第 1 页开始分页、重置页码）；显示匹配条数与无匹配提示。
+- 推荐顺序：仅需升级 **frontend v20**；backend v10、syncer 0.1.4 无需变更。
+- 兼容：frontend v20 与原 backend/syncer 完全兼容；旧前端（v19 及更早）无检索框，功能不受影响。
+- 回滚：frontend v20 → v19 仅失去技能名检索（分页保留），无接口/数据影响。
+
 ### 8.2 回滚
 
 | 回滚 | 影响 |
@@ -557,6 +564,7 @@ RunOnce(ctx)
 | backend v10 → v9 | 恢复全源并集至少 1 目标校验；已有全空目标配置仍可读取且同步器 `targets_empty` 安全跳过，但 v9 下重新保存需至少选 1 个目标 |
 | frontend v18 → v17 | 仅失去移除目标服务前的确认弹窗；逐源保存与空目标能力保留 |
 | frontend v19 → v18 | 仅失去 Agent 技能列表分页（恢复全量展示），无接口/数据影响 |
+| frontend v20 → v19 | 仅失去 Agent 技能列表按技能名检索（分页保留），无接口/数据影响 |
 
 ### 8.3 已知不一致窗口
 
@@ -574,8 +582,8 @@ RunOnce(ctx)
 | backend handler | 鉴权矩阵（无 token 401、admin 200、非 admin 403）、参数非法 400、响应不含密码、runtime schemaVersion 4 与 per-source targets、跨源重复 400、空目标保存 200、第七期源名称回显/重名 400/runtime 不含 name 等 | 单测已通过 |
 | syncer | 单源/多源解析、全源非法 fail-closed、一源失败 `partial`、冲突抢占（按目标维度）与自愈、源重排/删除、跨源不误淘汰、游标 source 归一、预算耗尽、日志不含口令、指标 15 项；第六期：v4 每源 targets 隔离、v3 顶层回退、空目标源跳过（`no_targets`）、全空 targets_empty、目标互不重叠同名不冲突、共享目标先声明者胜、targets gauge 唯一服务计数 | `go test ./...` 已通过（`multi_source_test.go` 等） |
 | 同步器 e2e | 33 场景（S1–S29 + S11b + S30–S32）：dry-run/apply、命中快速路径、淘汰两档、非 s3 跳过、batch 部分失败、代理 502 重试、分片、无 targets、上游禁用/版本下线、凭据仅 multipart、20004、页面配置覆盖 env/无 env/非法/404/500、分页、列表 500/401/截断、latest 追新/回退最高 online/无 online、多 target 缓存、allowlist 服务通配、namespace 隔离；S30 schemaVersion 4 两源各自只推绑定目标、S31 空目标源零调用跳过且不计失败、S32 目标不重叠时同名技能两边均推送无冲突；第七期：mock `/config` 名称回显/缺失保留/空串清空/重名与超长 400、`/runtime` 不输出 `name`（临时契约自测）；第八期：mock `/config` 同步放宽为允许每源 0 目标及全源 0 目标（与 backend v10 一致） | mock 与脚本 33 场景回归通过（第八期改动后复跑 PASS 33 / FAIL 0）；S33–S39 其余多源场景未补 |
-| frontend | `skill-sync.test.mjs` 49 例（第六期每源目标校验/跨源重复/旧后端回退/payload 并集/targetOwnerSource 等；第七期源名称映射/展示回退/64 字符边界/重名与空名/payload trim；第八期逐源保存计划与单源校验、新建源/已绑定源/全空目标允许）、`agent-skills.test.mjs` 12 例（含 `paginateSkills` 分页切片/越界收敛/默认页大小/空列表与页大小选项 4 例）、`npm test` 全量 198 例、`tsc --noEmit`、`npm run build` 与 `check:compat` | 已通过 |
-| 集群验证 | 前四期：frontend v10 部署后 `/agent/verify-agent/skills` 返回 170 条（含 `local-dynamic` / `teach-impeccable`），页面 chunk 命中，`/login` 200。第五期：已部署 backend v7 / syncer 0.1.3 / frontend v11；MySQL 游标 174 行全部 `source_id=1`、源表 `id=1, sort_order=0, namespace=public, timeout=30s`、配置行 `version=5, target_services=["oaf-verify-agent"]`；syncer 首轮日志 `sources=1 discovered=174 pages=2 hits=168 failed=6 pushed=0`（6 个技能 `push_failed`，代理返回 `code=30000 server error`，待上游排查）；`/login` 200、无鉴权 `POST /verify` 401、前端 v11 chunk 命中 `sync-source-verify`；页面验证按钮与 `+ 添加同步源` 人工点验待补。第六期：已构建部署（backend v8 / syncer 0.1.4 / frontend v12，清单 `210ad05d`）。第七期：已部署 backend v9 / frontend v13（清单 `bc8f79fd`）；第八期：已部署 backend v10 / frontend v18（清单 `dcec46ab` / `cd12efbe`）；第九期：已部署 frontend v19（清单 `618d2d32`，`pkg-skills-*` 分页 chunk 已入构建产物），healthz 与 /login 均 200，页面人工点验待补 | 前四期已通过；第五至九期部署冒烟通过；页面交互人工点验待补 |
+| frontend | `skill-sync.test.mjs` 49 例（第六期每源目标校验/跨源重复/旧后端回退/payload 并集/targetOwnerSource 等；第七期源名称映射/展示回退/64 字符边界/重名与空名/payload trim；第八期逐源保存计划与单源校验、新建源/已绑定源/全空目标允许）、`agent-skills.test.mjs` 14 例（含 `paginateSkills` 分页切片/越界收敛/默认页大小/空列表与页大小选项 4 例，`filterSkillsByName` 大小写与 trim/displayName 匹配与条目保真 2 例）、`npm test` 全量 200 例、`tsc --noEmit`、`npm run build` 与 `check:compat` | 已通过 |
+| 集群验证 | 前四期：frontend v10 部署后 `/agent/verify-agent/skills` 返回 170 条（含 `local-dynamic` / `teach-impeccable`），页面 chunk 命中，`/login` 200。第五期：已部署 backend v7 / syncer 0.1.3 / frontend v11；MySQL 游标 174 行全部 `source_id=1`、源表 `id=1, sort_order=0, namespace=public, timeout=30s`、配置行 `version=5, target_services=["oaf-verify-agent"]`；syncer 首轮日志 `sources=1 discovered=174 pages=2 hits=168 failed=6 pushed=0`（6 个技能 `push_failed`，代理返回 `code=30000 server error`，待上游排查）；`/login` 200、无鉴权 `POST /verify` 401、前端 v11 chunk 命中 `sync-source-verify`；页面验证按钮与 `+ 添加同步源` 人工点验待补。第六期：已构建部署（backend v8 / syncer 0.1.4 / frontend v12，清单 `210ad05d`）。第七期：已部署 backend v9 / frontend v13（清单 `bc8f79fd`）；第八期：已部署 backend v10 / frontend v18（清单 `dcec46ab` / `cd12efbe`）；第九期：已部署 frontend v19（清单 `618d2d32`，`pkg-skills-*` 分页 chunk 已入构建产物）；第十期：已部署 frontend v20（检索输入框与 `filterSkillsByName` 入构建产物），healthz 与 /login 均 200，页面人工点验待补 | 前四期已通过；第五至十期部署冒烟通过；页面交互人工点验待补 |
 
 - 独立 QA 验收因代理额度限制尚未完成；已知 Low 项见 §10。
 
@@ -618,5 +626,6 @@ RunOnce(ctx)
 | 同步源自定义名称（第七期） | 分支 `nacos-skill-sync-multi-source`：`a689bf11`、部署清单 `bc8f79fd` | **已构建部署（backend v9 / frontend v13），分支尚未合并 master** | 源表 `name`、`/config` 名称读写/缺失保留/空串清空与 64 字符/非空唯一校验、`/runtime` 不暴露名称、页面名称输入与标题/绑定/生效目标归属展示 |
 | 逐源保存、目标服务可空与移除确认（第八期） | 分支 `nacos-skill-sync-multi-source`：`ed99c913` `a55911ac` `7cf72f7b` `dcec46ab` `cd12efbe` | **已构建部署（backend v10 / frontend v18，syncer 保持 0.1.4），分支尚未合并 master** | 每源独立保存按钮与单源校验、允许任意源/全源 0 目标（后端+前端）、移除目标确认、空目标提示、单测与文档同步 |
 | 控制台 Agent 技能列表分页（第九期） | 分支 `nacos-skill-sync-multi-source`：`618d2d32`（见变更记录 §10） | **已构建部署（frontend v19；backend v10 / syncer 0.1.4 不变），分支尚未合并 master** | `paginateSkills` 纯函数与分页组件、包级/用户级技能表独立分页（10/20/50 条/页）、页脚计数与上一页/下一页、单测与文档同步 |
+| 控制台 Agent 技能列表检索（第十期） | 分支 `nacos-skill-sync-multi-source`：本次提交（见变更记录 §11） | **已构建部署（frontend v20；backend v10 / syncer 0.1.4 不变），分支尚未合并 master** | `filterSkillsByName` 纯函数、两表顶部技能名检索框、匹配条数与无匹配提示、检索与分页联动、单测与文档同步 |
 
 逐提交的文件清单、API 示例与测试证据见 [nacos-skill-sync-changes-261222.md](nacos-skill-sync-changes-261222.md)；环境变量全表、告警建议与故障处置见 [../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)。

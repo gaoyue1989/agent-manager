@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_SKILLS_PAGE_SIZE, SKILLS_PAGE_SIZE_OPTIONS, normalizeRuntimeSkills, paginateSkills } from "./agent-skills.ts";
+import { DEFAULT_SKILLS_PAGE_SIZE, SKILLS_PAGE_SIZE_OPTIONS, filterSkillsByName, normalizeRuntimeSkills, paginateSkills } from "./agent-skills.ts";
 
 test("normalizeRuntimeSkills returns empty array for non-array input", () => {
   assert.deepEqual(normalizeRuntimeSkills(null), []);
@@ -155,4 +155,24 @@ test("paginateSkills falls back to default page size and handles empty lists", (
 test("SKILLS_PAGE_SIZE_OPTIONS exposes expected choices and includes default", () => {
   assert.deepEqual([...SKILLS_PAGE_SIZE_OPTIONS], [10, 20, 50]);
   assert.ok(SKILLS_PAGE_SIZE_OPTIONS.includes(DEFAULT_SKILLS_PAGE_SIZE));
+});
+
+test("filterSkillsByName trims keyword and matches name case-insensitively", () => {
+  const items = [{ name: "teach-impeccable" }, { name: "pdf-tools" }, { name: "Alpha" }];
+  assert.deepEqual(filterSkillsByName(items, "").map((s) => s.name), ["teach-impeccable", "pdf-tools", "Alpha"]);
+  assert.deepEqual(filterSkillsByName(items, "   ").map((s) => s.name), ["teach-impeccable", "pdf-tools", "Alpha"]);
+  assert.deepEqual(filterSkillsByName(items, " IMPECC ").map((s) => s.name), ["teach-impeccable"]);
+  assert.deepEqual(filterSkillsByName(items, "alpha").map((s) => s.name), ["Alpha"]);
+  assert.deepEqual(filterSkillsByName(items, "nope"), []);
+});
+
+test("filterSkillsByName also matches optional displayName and preserves item identity", () => {
+  const items = [
+    { name: "alpha", displayName: "阿尔法技能" },
+    { name: "beta", displayName: "" },
+    { name: "gamma" },
+  ];
+  assert.deepEqual(filterSkillsByName(items, "阿尔法").map((s) => s.name), ["alpha"]);
+  assert.equal(filterSkillsByName(items, "alpha")[0], items[0]);
+  assert.deepEqual(filterSkillsByName(items, "a").map((s) => s.name), ["alpha", "beta", "gamma"]);
 });

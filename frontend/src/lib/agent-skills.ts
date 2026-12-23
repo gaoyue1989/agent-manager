@@ -63,3 +63,18 @@ export function paginateSkills<T>(items: readonly T[], page: number, pageSize: n
     totalPages,
   };
 }
+
+// 按技能名检索：关键词 trim + 小写后做包含匹配，同时兼容 name 与可选 displayName；
+// 空关键词原样返回全部条目（不复制排序）。
+export function filterSkillsByName<T extends { name: string; displayName?: string }>(
+  items: readonly T[],
+  keyword: string,
+): T[] {
+  const needle = keyword.trim().toLowerCase();
+  if (needle === "") return items.slice();
+  return items.filter((item) => {
+    if (item.name.toLowerCase().includes(needle)) return true;
+    const displayName = typeof item.displayName === "string" ? item.displayName : "";
+    return displayName.toLowerCase().includes(needle);
+  });
+}

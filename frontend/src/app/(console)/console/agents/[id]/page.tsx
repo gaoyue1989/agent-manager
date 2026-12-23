@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { api, type ApiKeyView, type ServiceDetail, type PackageRec, type PodInfo } from "@/lib/api";
-import { DEFAULT_SKILLS_PAGE_SIZE, SKILLS_PAGE_SIZE_OPTIONS, normalizeRuntimeSkills, paginateSkills, type RuntimeSkill } from "@/lib/agent-skills";
+import { DEFAULT_SKILLS_PAGE_SIZE, SKILLS_PAGE_SIZE_OPTIONS, filterSkillsByName, normalizeRuntimeSkills, paginateSkills, type RuntimeSkill } from "@/lib/agent-skills";
 import { useConsoleWs, useConsoleWsRole, useMe } from "@/lib/useMe";
 import { Badge, Btn, Card, CopyBtn, Note, PageHead, Tag } from "@/components/ui";
 import { buildAguiClientSnippet, buildAguiRunsEndpoint, isAguiProtocol, normalizeThreadProtocol, type ThreadProtocol } from "@/lib/thread-protocol";
@@ -344,16 +344,22 @@ function SkillsTab({ shortName }: { shortName: string }) {
   const [l4Err, setL4Err] = useState("");
   const [l4Page, setL4Page] = useState(1);
   const [l4PageSize, setL4PageSize] = useState(DEFAULT_SKILLS_PAGE_SIZE);
+  const [l4Keyword, setL4Keyword] = useState("");
   const [pkgSkills, setPkgSkills] = useState<RuntimeSkill[]>([]);
   const [pkgLoading, setPkgLoading] = useState(true);
   const [pkgErr, setPkgErr] = useState("");
   const [pkgPage, setPkgPage] = useState(1);
   const [pkgPageSize, setPkgPageSize] = useState(DEFAULT_SKILLS_PAGE_SIZE);
-  const l4Paged = paginateSkills(l4, l4Page, l4PageSize);
-  const pkgPaged = paginateSkills(pkgSkills, pkgPage, pkgPageSize);
+  const [pkgKeyword, setPkgKeyword] = useState("");
+  const l4Filtered = filterSkillsByName(l4, l4Keyword);
+  const pkgFiltered = filterSkillsByName(pkgSkills, pkgKeyword);
+  const l4Paged = paginateSkills(l4Filtered, l4Page, l4PageSize);
+  const pkgPaged = paginateSkills(pkgFiltered, pkgPage, pkgPageSize);
   useEffect(() => {
     setL4Page(1);
     setPkgPage(1);
+    setL4Keyword("");
+    setPkgKeyword("");
   }, [shortName]);
   useEffect(() => {
     fetch(`/agent/${shortName}/skills/users`)
@@ -397,6 +403,20 @@ function SkillsTab({ shortName }: { shortName: string }) {
   return (
     <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
       <Card title="包级技能（L2/L3 · 随包只读）">
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <input
+            value={pkgKeyword}
+            onChange={(e) => { setPkgKeyword(e.target.value); setPkgPage(1); }}
+            placeholder="按技能名检索"
+            data-testid="pkg-skills-search"
+            className="w-[220px] rounded-md border border-gray-300 px-2.5 py-1.5 text-[13px]"
+          />
+          {pkgKeyword.trim() !== "" && (
+            <span className="text-xs text-gray-400" data-testid="pkg-skills-match-count">
+              匹配 {pkgFiltered.length} 条
+            </span>
+          )}
+        </div>
         <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead><tr className="border-b text-left text-xs text-gray-500"><th className="p-2">技能</th><th className="p-2">来源</th><th className="p-2">状态</th></tr></thead>
@@ -410,7 +430,8 @@ function SkillsTab({ shortName }: { shortName: string }) {
             ))}
             {pkgErr ? <tr><td colSpan={3} className="p-4 text-xs text-red-600">{pkgErr}</td></tr>
               : pkgLoading ? <tr><td colSpan={3} className="p-4 text-xs text-gray-400">加载中…</td></tr>
-              : pkgSkills.length === 0 && <tr><td colSpan={3} className="p-4 text-xs text-gray-400">当前无可用技能</td></tr>}
+              : pkgSkills.length === 0 ? <tr><td colSpan={3} className="p-4 text-xs text-gray-400">当前无可用技能</td></tr>
+              : pkgFiltered.length === 0 && <tr><td colSpan={3} className="p-4 text-xs text-gray-400" data-testid="pkg-skills-no-match">未找到匹配「{pkgKeyword.trim()}」的技能</td></tr>}
           </tbody>
         </table>
         </div>
@@ -426,6 +447,20 @@ function SkillsTab({ shortName }: { shortName: string }) {
         <div className="mt-2.5 text-xs text-gray-400">来源：运行时 GET /skills（/config/skills 目录实时扫描）；沙箱模式下于下次会话沙箱启动时生效</div>
       </Card>
       <Card title="用户级技能（L4 · 当前登录用户的技能集）">
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <input
+            value={l4Keyword}
+            onChange={(e) => { setL4Keyword(e.target.value); setL4Page(1); }}
+            placeholder="按技能名检索"
+            data-testid="l4-skills-search"
+            className="w-[220px] rounded-md border border-gray-300 px-2.5 py-1.5 text-[13px]"
+          />
+          {l4Keyword.trim() !== "" && (
+            <span className="text-xs text-gray-400" data-testid="l4-skills-match-count">
+              匹配 {l4Filtered.length} 条
+            </span>
+          )}
+        </div>
         <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead><tr className="border-b text-left text-xs text-gray-500"><th className="p-2">技能</th><th className="p-2">描述</th><th className="p-2 text-right">操作</th></tr></thead>
@@ -438,7 +473,8 @@ function SkillsTab({ shortName }: { shortName: string }) {
               </tr>
             ))}
             {l4Err ? <tr><td colSpan={3} className="p-4 text-xs text-red-600">{l4Err}</td></tr>
-              : l4.length === 0 && <tr><td colSpan={3} className="p-4 text-xs text-gray-400">暂无用户级技能（上传入口见「资产管理 → Skill 管理」，L4 按用户隔离）</td></tr>}
+              : l4.length === 0 ? <tr><td colSpan={3} className="p-4 text-xs text-gray-400">暂无用户级技能（上传入口见「资产管理 → Skill 管理」，L4 按用户隔离）</td></tr>
+              : l4Filtered.length === 0 && <tr><td colSpan={3} className="p-4 text-xs text-gray-400" data-testid="l4-skills-no-match">未找到匹配「{l4Keyword.trim()}」的技能</td></tr>}
           </tbody>
         </table>
         </div>
