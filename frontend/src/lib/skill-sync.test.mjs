@@ -775,7 +775,7 @@ test("validateSingleSourceSave validates only the target source in payload conte
   assert.match(validateSingleSourceSave(pwPlan, true), /新同步源必须填写密码/);
 
   const emptyTargets = { ...persisted[0], targetServices: [] };
-  assert.match(validateSingleSourceSave(planSingleSourceSave([emptyTargets], 0, persisted), true), /至少选择一个目标服务/);
+  assert.equal(validateSingleSourceSave(planSingleSourceSave([emptyTargets], 0, persisted), true), null);
 
   const dupName = { ...persisted[0], name: "乙", targetServices: ["svc-x"] };
   assert.match(validateSingleSourceSave(planSingleSourceSave([dupName], 0, persisted), true), /名称 "乙" 与同步源 #2 重复/);
@@ -791,23 +791,20 @@ test("validateSingleSourceSave validates only the target source in payload conte
   assert.match(validateSingleSourceSave(planSingleSourceSave([fresh], 0, full), true), /最多配置 10 个同步源/);
 });
 
-test("validateSingleSourceSave allows empty targets for new or already-unbound sources", () => {
+test("validateSingleSourceSave allows empty targets while union stays non-empty", () => {
   const persisted = savedFormSourcesFromView(savedViewForSingleSave);
   const newNoTargets = { ...blankSource("local-x"), name: "新源", proxyBaseUrl: "http://proxy-c:18080", namespace: "team", username: "u-c", password: "pw", proxyTimeout: "40s", targetServices: [] };
-  const newPlan = planSingleSourceSave([newNoTargets], 0, persisted);
-  assert.equal(newPlan.allowEmptyTargets, true);
-  assert.equal(validateSingleSourceSave(newPlan, true), null);
+  assert.equal(validateSingleSourceSave(planSingleSourceSave([newNoTargets], 0, persisted), true), null);
 
   const onlyPlan = planSingleSourceSave([newNoTargets], 0, []);
-  assert.equal(onlyPlan.allowEmptyTargets, true);
   assert.match(validateSingleSourceSave(onlyPlan, false), /至少为一个同步源选择一个目标服务/);
 
   const persistedWithEmpty = persisted.map((item, index) => (index === 1 ? { ...item, targetServices: [] } : item));
-  const unboundPlan = planSingleSourceSave([persistedWithEmpty[1]], 0, persistedWithEmpty);
-  assert.equal(unboundPlan.allowEmptyTargets, true);
-  assert.equal(validateSingleSourceSave(unboundPlan, true), null);
+  assert.equal(validateSingleSourceSave(planSingleSourceSave([persistedWithEmpty[1]], 0, persistedWithEmpty), true), null);
 
-  const clearPlan = planSingleSourceSave([{ ...persisted[0], targetServices: [] }], 0, persisted);
-  assert.equal(clearPlan.allowEmptyTargets, false);
-  assert.match(validateSingleSourceSave(clearPlan, true), /至少选择一个目标服务/);
+  const clearBoundPlan = planSingleSourceSave([{ ...persisted[0], targetServices: [] }], 0, persisted);
+  assert.equal(validateSingleSourceSave(clearBoundPlan, true), null);
+
+  const bothEmpty = persisted.map((item) => ({ ...item, targetServices: [] }));
+  assert.match(validateSingleSourceSave(planSingleSourceSave([bothEmpty[0]], 0, bothEmpty), true), /至少为一个同步源选择一个目标服务/);
 });

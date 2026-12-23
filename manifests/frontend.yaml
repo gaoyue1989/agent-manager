@@ -14,7 +14,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: platform-frontend:v15
+          image: platform-frontend:v16
           # IfNotPresent（与 platform-backend 及流水线裸 tag 部署语义对齐）：Always 会让
           # containerd 对裸 tag（无 registry 前缀）强制回源 docker.io 解析，kind 离线环境
           # 必然 i/o timeout → ImagePullBackOff（2026-11-08 第 1 轮部署实锤）；本地 registry
