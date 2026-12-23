@@ -1,6 +1,6 @@
 # Nacos 技能源（nacos-skill-sync）设计文档
 
-- 文档状态：前四期设计与实现已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期「多同步源 + 每源验证」已实现并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11，分支 `nacos-skill-sync-multi-source` 含部署期修复 `c5e1cc5e`，尚未合并 master）；第六期「同步源独立目标服务」已构建并部署（backend v8 / nacos-skill-sync 0.1.4 / frontend v12，部署清单 `210ad05d`，分支同上）；第七期「同步源自定义名称」已实现并通过本机定向测试与 e2e 33 场景回归（尚未构建/部署，分支同上）
+- 文档状态：前四期设计与实现已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期「多同步源 + 每源验证」已实现并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11，分支 `nacos-skill-sync-multi-source` 含部署期修复 `c5e1cc5e`，尚未合并 master）；第六期「同步源独立目标服务」已构建并部署（backend v8 / nacos-skill-sync 0.1.4 / frontend v12，部署清单 `210ad05d`，分支同上）；第七期「同步源自定义名称」已部署（backend v9 / frontend v13，部署清单 `bc8f79fd`，分支同上）；第八期「逐源保存 + 目标服务可空 + 移除目标确认」已部署（backend v10 / frontend v18，部署清单 `dcec46ab` / `cd12efbe`，syncer 保持 0.1.4，分支同上尚未合并 master）
 - 关联分支：`nacos-skill-sync`、`nacos-skill-sync-page-config`、`nacos-skill-sync-auto-discover`、`agent-skills-tab`、`nacos-skill-sync-multi-source`
 - 关联文档：[nacos-skill-sync-changes-261222.md](nacos-skill-sync-changes-261222.md)（全部变更记录与提交对照）、[../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)（环境变量、指标、告警与排障手册）、[user-skill-admin-design.md](user-skill-admin-design.md)（L4 用户技能管理面）
 
@@ -472,16 +472,16 @@ RunOnce(ctx)
 - 页面结构：顶部版本信息与消息行；「同步源配置」区（源卡片列表 + 计数 `N / 10` + `+ 添加同步源`）；每张源卡片内嵌该源的「目标服务」多选与独立「保存」按钮（逐源保存，无全局保存按钮）；配置冲突时显示刷新按钮；生效目标（含同步源归属列）/ 游标只读区。
 - 每张源卡片（`data-testid="sync-source-card"`）：
   - 标题（`sync-source-title` 显示自定义名称，未命名显示默认 `同步源 #N`、`sync-source-id`、`sync-source-priority`）、字段 `sync-source-name`（自定义名称，可选，placeholder `可选，默认 同步源 #N`；改名走独立的 `updateSourceName`，不使验证结果过期）/ `sync-source-url` / `namespace` / `username` / `password` / `timeout`；
-  - 「目标服务」子区（`sync-source-targets-hint`、`sync-source-targets-selected`、`sync-source-target-chip` / `-name` / `-remove`、`sync-source-target-search`、`sync-source-targets-picker`，均带 `data-source-index`）：已选 chips（不存在标红 `data-missing="1"`）、每源独立搜索词；下拉选项沿用 `sync-target-option` / `sync-target-option-checkbox`，被其他源绑定的服务复选框禁用并追加文案「· 已绑定同步源「名称」」（未命名显示 `同步源 #N`，`data-bound-source-index`）；提示文案说明「一个目标服务只能绑定一个同步源；解绑、删除源或改绑不会回收已下发技能」；点击 chip 移除或在选择器中取消勾选已选目标时先弹出确认「确认从该源移除目标服务…保存后该源不再向该服务同步，已下发的技能不会被回收」，取消则不修改表单；
+  - 「目标服务」子区（`sync-source-targets-hint`、`sync-source-targets-selected`、`sync-source-target-chip` / `-name` / `-remove`、`sync-source-target-search`、`sync-source-targets-picker`、`sync-source-targets-empty`，均带 `data-source-index`）：已选 chips（不存在标红 `data-missing="1"`）、每源独立搜索词；下拉选项沿用 `sync-target-option` / `sync-target-option-checkbox`，被其他源绑定的服务复选框禁用并追加文案「· 已绑定同步源「名称」」（未命名显示 `同步源 #N`，`data-bound-source-index`）；提示文案说明「一个目标服务只能绑定一个同步源；解绑、删除源或改绑不会回收已下发技能」；目标为空时显示提示「可不选目标服务，保存后该源暂不同步」；点击 chip 移除或在选择器中取消勾选已选目标时先弹出确认「确认从{同步源标识}移除目标服务「{服务名}」？保存后该源不再向该服务同步，已下发的技能不会被回收。」，取消则不修改表单；
   - 「验证」按钮（`sync-source-verify`，验证中禁用并显示「验证中…」）与验证结果行（`sync-source-verify-result`）：成功绿色（`通过 · N 个技能 · Xms`），失败红色（状态映射中文前缀 + 脱敏消息）；字段修改后结果标记「表单已修改，结果已过期」；
-  - 「保存」按钮（`sync-source-save`，`data-source-index`，主按钮；保存中显示「保存中…」并禁用同页其他写操作）：仅保存该源当前表单值；
-  - 删除按钮（`sync-source-remove`，仅源数 > 1 可点；确认文案带 `sourceReferenceLabel`（`同步源「名称」` 或 `同步源 #N`），并告知「该源绑定的目标服务将被释放，已同步技能不回收；重新添加同一地址与 namespace 视为新源并重新推送」）。
-- 验证点击流程：先客户端校验 `validateSource(src, !src.id)`（失败不发请求）→ 调 `api.admin.skillSync.verify(buildVerifyPayload(src, index))` → HTTP 200 写结果；HTTP 400/500 生成失败结果展示；401 由请求层跳登录。空口令只在源已存在时随 `sourceId` 发送，由后端按 §6.3 校验。
-- 单源保存流程：勾选源卡片「保存」→ `savedFormSourcesFromView(config)` 取已保存基线，`planSingleSourceSave` 将当前源替换进基线（已有 `id` 按位置替换，新源追加末尾；其他源的未保存草稿不进入请求）→ `validateSingleSourceSave` 仅校验当前源（名称 trim 后 ≤64 字符、字段与口令规则、目标服务 0–20，允许清空任意源的目标服务，保存后该源暂不同步；所有源均为 0 目标也允许保存）并检查与基线其他源的名称唯一、`(url, namespace)` 去重、目标互斥、总源数 ≤10 → 目标服务并集增长二次确认 → `PUT /config`（整表基线 + 当前源 + 顶层并集 `targetServices`，带 `version`）→ 成功回填该卡（刷新 `id`/`passwordConfigured`、清空口令框与该源验证状态），其他卡未保存编辑保留；409 提示并发修改并提供刷新。
-- 删除/新增流程：新源删除仅移除本地卡片；已有源删除立即以基线去掉该源后 `PUT /config` 持久化（至少保留 1 个已保存源，否则禁用/提示）；`+ 添加同步源` 仅追加本地卡片，由该卡「保存」持久化。
+  - 「保存」按钮（`sync-source-save`，`data-source-index`，主按钮；当前源保存中显示「保存中…」，任何源保存期间禁用同页验证/保存/删除操作）：仅保存该源当前表单值；
+  - 删除按钮（`sync-source-remove`，`data-source-index`；总源数 ≤ 1、当前为已保存源且已保存源数 ≤ 1、或写操作进行中时禁用；确认文案带 `sourceReferenceLabel`（`同步源「名称」` 或 `同步源 #N`），并告知「该源绑定的目标服务将被释放，已同步技能不回收；重新添加同一地址与 namespace 视为新源并重新推送」）。
+- 验证点击流程：先客户端校验 `verifyPrecheckError(source, savedSourceFor(source, savedSnapshots))`（`validateSource(source, false)` 校验字段/口令长度，`canVerifySource` 在口令为空时要求该源已保存且 url/username 与已保存一致，失败不发请求）→ 调 `api.admin.skillSync.verify(buildVerifyPayload(source))` → HTTP 200 写结果；HTTP 400/500 生成失败结果展示；401 由请求层跳登录。已保存源（`id>0`）携带 `sourceId`，空口令以空字符串发送，由后端按 §6.3 校验并沿用已存凭据。
+- 单源保存流程：勾选源卡片「保存」→ `savedFormSourcesFromView(config)` 取已保存基线，`planSingleSourceSave` 将当前源替换进基线（已有 `id` 按位置替换，新源追加末尾；其他源的未保存草稿不进入请求）→ `validateSingleSourceSave` 仅校验当前源（名称 trim 后 ≤64 字符、字段与口令规则、目标服务 0–20，允许清空任意源的目标服务，保存后该源暂不同步；所有源均为 0 目标也允许保存）并检查与基线其他源的名称唯一、`(url, namespace)` 去重、目标互斥、总源数 ≤10 → 目标服务并集增长二次确认 → `PUT /config`（整表基线 + 当前源 + 顶层并集 `targetServices`，带 `version`）→ 成功回填该卡（刷新 `id`/`passwordConfigured`、清空口令框与该源验证状态），其他卡未保存编辑保留；409 提示并发修改并提供刷新。保存后若全源目标并集为空，后端允许保存，同步器下一轮以 `targets_empty` 结束本轮不推送。
+- 删除/新增流程：两类删除均先弹确认；新源（无 `id`）确认后仅移除本地卡片；已有源确认后以基线去掉该源并 `PUT /config` 持久化（已保存源数 ≤ 1 时按钮禁用；若竞态触发则提示「至少保留一个已保存的同步源，请先保存其他新同步源后再删除」）；`+ 添加同步源` 仅追加本地卡片，由该卡「保存」持久化。
 - 生效目标表：新增「同步源」列（`sync-target-owner`，按 `config.sources` 的目标归属显示 `同步源「名称」`（未命名显示 `同步源 #N`），找不到显示 `—`）。
 - 游标表：新增「源」列（`row.source ?? 1`）与状态筛选（`sync-cursor-source` / `sync-cursor-state`），`blocked_conflict` 高亮显示。
-- 纯函数集中在 `src/lib/skill-sync.ts`（`SKILL_SYNC_SOURCE_LIMIT`、`SKILL_SYNC_SOURCE_NAME_LIMIT`、`blankSource`、`sourceKey`、`sourceDisplayName`、`sourceReferenceLabel`、`sourcesFromView`（旧后端把顶层目标回退到源[0]）、`savedSourcesFromView`、`savedSourceFor`、`validateSource`、`validateSourceName`、`savedFormSourcesFromView`、`planSingleSourceSave`、`validateSingleSourceSave`、`sourcesNameUniqueError`、`sourcesUniqueError`、`targetOwnerSource`、`allSourceTargets`、`sourcesTargetsUniqueError`、`targetListGrew`、`validateSyncConfigForm`、`buildConfigPayload`、`buildVerifyPayload`、`canVerifySource`、`verifyPrecheckError`、`verifyStatusLabel`、`verifyBadge`、`verifyResultText`、`verifyStateText`、`verifyStateTone` 等），由 `node --test src/lib/skill-sync.test.mjs` 覆盖（44 例）。
+- 纯函数集中在 `src/lib/skill-sync.ts`（`SKILL_SYNC_SOURCE_LIMIT`、`SKILL_SYNC_SOURCE_NAME_LIMIT`、`blankSource`、`sourceKey`、`sourceDisplayName`、`sourceReferenceLabel`、`sourcesFromView`（旧后端把顶层目标回退到源[0]）、`savedSourcesFromView`、`savedSourceFor`、`validateSource`、`validateSourceName`、`savedFormSourcesFromView`、`planSingleSourceSave`、`validateSingleSourceSave`、`sourcesNameUniqueError`、`sourcesUniqueError`、`targetOwnerSource`、`allSourceTargets`、`sourcesTargetsUniqueError`、`targetListGrew`、`validateSyncConfigForm`、`buildConfigPayload`、`buildVerifyPayload`、`canVerifySource`、`verifyPrecheckError`、`verifyStatusLabel`、`verifyBadge`、`verifyResultText`、`verifyStateText`、`verifyStateTone` 等），由 `node --test src/lib/skill-sync.test.mjs` 覆盖（49 例；`npm test` 全量 194 例）。
 - 兼容性：Chrome >= 90 约束（不使用 `at()`、`Object.hasOwn`、`structuredClone`、`??=`/`||=`、`findLast`），通过 `npm run check:compat`。
 
 ### 7.2 控制台技能 tab 的运行时展示
@@ -519,7 +519,7 @@ RunOnce(ctx)
 - 升级核对项：`nacos_skill_sync_source.target_services` 列由 AutoMigrate 新增；回填日志 `[migrate] skill-sync source target_services backfilled: first source id=...`；现有单源库 `GET /config` 中 `sources[0].targetServices` 等于原 `targetServices`；同步器首轮日志 `round_summary targets=1 sources=1`，`/runtime` 中 `sources[0].targets` 含 `oaf-verify-agent`；页面源卡片显示目标 chips 且另一源选项中该目标禁用。
 - 回滚：backend v8 → v7：父表 `target_services` 仍为并集，v7 的 `/config`、`/runtime`（schemaVersion 3 无 per-source targets）可用，旧同步器/旧前端继续按全局目标工作；`nacos_skill_sync_source.target_services` 列保留但不被 v7 读写，回滚窗口内不要编辑目标服务（v7 只写父表，重升后源表目标为旧值，需页面重存一次）。syncer 0.1.4 → 0.1.3：旧同步器按顶层并集对所有源同步，功能退化但不报错。frontend v12 → v11：旧前端只读写顶层 `targetServices`，后端兼容分支生效。全部回滚后重升：回填仅在 `target_services IS NULL` 时执行，已存在列值不会被覆盖。
 
-**第七期（同步源自定义名称，尚未构建部署）**：
+**第七期（同步源自定义名称，已部署 backend v9 / frontend v13，清单 `bc8f79fd`）**：
 
 - 推荐顺序：**backend v9 → frontend v13**；syncer 保持 0.1.4 无需重建（`/runtime` schemaVersion 4 契约不变，不输出 `name`）。
 - 兼容矩阵：
@@ -528,6 +528,13 @@ RunOnce(ctx)
   - 同步器 0.1.4（或 0.1.3）对 backend v9：`/runtime` 无变化（schemaVersion 4、每源 `targets`、`sources[]` 不含 `name`），同步/游标/冲突判定与指标完全一致。
 - 升级核对项：`nacos_skill_sync_source.name` 由 AutoMigrate 自动新增，存量行空串（页面显示 `同步源 #N`）；`GET /config` 的 `sources[]` 每项含 `name`；页面为两源分别命名保存后刷新回显，卡片标题、目标选项绑定文案与生效目标表同步源列显示新名称；重名或超 64 字符保存返回 400；`/runtime` 响应无 `name` 字段，同步器行为不变。
 - 回滚：backend v9 → v8：`name` 列保留但 v8 不读写，回滚窗口内改名不持久化（重升后仍为 v9 时的旧值）；frontend v13 → v12：v12 不发送也不展示名称，v9 因缺省 `name` 保留已存名称（无损）；syncer 无需回滚。
+
+**第八期（逐源保存、目标服务可空与移除确认，已部署 backend v10 / frontend v18，syncer 保持 0.1.4）**：
+
+- 改动：全局保存改为每张源卡片独立「保存」并按已保存基线单源提交；`PUT /config` 与页面校验均允许任意源 0 目标及全源均 0 目标（仅保留每源 0–20、跨源互斥与目标存在性校验）；移除已选目标（chip × 或选择器取消勾选）前弹出确认；页面空目标提示统一为「可不选目标服务，保存后该源暂不同步」。
+- 推荐顺序：**backend v10 → frontend v18**；syncer 0.1.4 无需重建（空目标源 `no_targets` 跳过，全空 `targets_empty` 结束本轮）。
+- 兼容：backend v10 对旧前端（v14–v17）兼容——旧前端仅按自身校验提交，不会传非法字段；frontend v18/v17 对 backend v9：保存全空目标会被 v9 以 400 拒绝（逐源保存本身兼容），需先升级 backend v10；旧同步器对全空配置安全（跳过该源或空轮结束）。
+- 回滚：backend v10 → v9 恢复「全源并集至少 1 目标」校验（已有全空配置仍可读取并被同步器安全跳过，但重新保存需至少选 1 个目标）；frontend v18 → v17 仅失去移除目标确认弹窗，其余逐源保存与空目标能力保留；syncer 无需回滚。
 
 ### 8.2 回滚
 
@@ -539,24 +546,27 @@ RunOnce(ctx)
 | 全部回滚后重升 | 迁移步骤均幂等（已存在 `source_id` 列直接早退；源表非空跳过导入），零写入 |
 | backend v9 → v8 | `nacos_skill_sync_source.name` 列保留但 v8 不读写；回滚窗口内改名不持久化，重升后仍为旧值；同步行为无影响 |
 | frontend v13 → v12 | v12 不发送也不展示名称；v9 因缺省 `name` 保留已存名称，无损 |
+| backend v10 → v9 | 恢复全源并集至少 1 目标校验；已有全空目标配置仍可读取且同步器 `targets_empty` 安全跳过，但 v9 下重新保存需至少选 1 个目标 |
+| frontend v18 → v17 | 仅失去移除目标服务前的确认弹窗；逐源保存与空目标能力保留 |
 
 ### 8.3 已知不一致窗口
 
 1. 回滚到 v6 且在 v6 上编辑配置 → 再升回 v7 时源表仍是旧值（导入步骤因源表非空而跳过），以源表为准，需页面重新保存。
 2. 回滚到 v6 且源表有多个源 → v6 只能看到源[0]，升回 v7 恢复。
 3. 回滚到 v8 后修改名称：v8 忽略 `name` 且不持久化；重升 v9 后名称仍为回滚前值，需页面重新改名。
+4. 回滚到 backend v9 后提交全源 0 目标会被 400 拒绝；重升 v10 后恢复，无需数据修复。
 
 ## 9. 测试与验收
 
 | 层 | 覆盖内容 | 状态 |
 |---|---|---|
 | backend store | 游标主键迁移（旧表 174 行、幂等、崩溃残留恢复、全新库、不同源可存同名技能）；`importLegacySkillSyncSource` 各分支；`target_services` 回填（含旧表不存在）；第六期：源 `target_services` 回填（NULL 行首源拿父表目标、其余 `"[]"`、幂等二次零写、显式 `""`/`"[]"` 不覆盖、缺表/无列 no-op、`importLegacySkillSyncSource` 写目标）；第七期：源表 `name` 列由 AutoMigrate 自动新增（无数据迁移/回填，存量空串） | 定向与全包单测已通过（见变更记录 §6.6、§7、§8） |
-| backend service | 多源整表替换保存、口令加密/复用、`(url, namespace)` 去重、源数边界、顺序优先级、源删除、version 409、旧单源兼容；第六期：每源 `targetServices` 保存/回环、跨源重复 400（含双下标）、源内重复、单源空目标/全空 400、不存在服务、旧请求兼容与 `sources[0]` 回退、`/runtime` schemaVersion 4 每源 targets 与顶层并集；第七期：源名称保存/回环、trim、64 字符（rune）边界、非空重名 400（含双下标）、缺失保留旧名、空串清空、旧单源请求保留名称、`/runtime` 不含 name；`/targets` 保持 2；游标 source 缺省/过滤/上限 500/`blocked_conflict`；verify 全部 status、请求形状、超时上限、脱敏截断、凭据复用规则 | 单测已通过 |
-| backend handler | 鉴权矩阵（无 token 401、admin 200、非 admin 403）、参数非法 400、响应不含密码、runtime schemaVersion 4 与 per-source targets、跨源重复 400、第七期源名称回显/重名 400/runtime 不含 name 等 | 单测已通过 |
+| backend service | 多源整表替换保存、口令加密/复用、`(url, namespace)` 去重、源数边界、顺序优先级、源删除、version 409、旧单源兼容；第六期：每源 `targetServices` 保存/回环、跨源重复 400（含双下标）、源内重复、不存在服务、旧请求兼容与 `sources[0]` 回退、`/runtime` schemaVersion 4 每源 targets 与顶层并集；第八期：单源空目标、全源空目标均允许保存（源行/父表 `[]`、`/runtime` targets 为空）；第七期：源名称保存/回环、trim、64 字符（rune）边界、非空重名 400（含双下标）、缺失保留旧名、空串清空、旧单源请求保留名称、`/runtime` 不含 name；`/targets` 保持 2；游标 source 缺省/过滤/上限 500/`blocked_conflict`；verify 全部 status、请求形状、超时上限、脱敏截断、凭据复用规则 | 单测已通过 |
+| backend handler | 鉴权矩阵（无 token 401、admin 200、非 admin 403）、参数非法 400、响应不含密码、runtime schemaVersion 4 与 per-source targets、跨源重复 400、空目标保存 200、第七期源名称回显/重名 400/runtime 不含 name 等 | 单测已通过 |
 | syncer | 单源/多源解析、全源非法 fail-closed、一源失败 `partial`、冲突抢占（按目标维度）与自愈、源重排/删除、跨源不误淘汰、游标 source 归一、预算耗尽、日志不含口令、指标 15 项；第六期：v4 每源 targets 隔离、v3 顶层回退、空目标源跳过（`no_targets`）、全空 targets_empty、目标互不重叠同名不冲突、共享目标先声明者胜、targets gauge 唯一服务计数 | `go test ./...` 已通过（`multi_source_test.go` 等） |
-| 同步器 e2e | 33 场景（S1–S29 + S11b + S30–S32）：dry-run/apply、命中快速路径、淘汰两档、非 s3 跳过、batch 部分失败、代理 502 重试、分片、无 targets、上游禁用/版本下线、凭据仅 multipart、20004、页面配置覆盖 env/无 env/非法/404/500、分页、列表 500/401/截断、latest 追新/回退最高 online/无 online、多 target 缓存、allowlist 服务通配、namespace 隔离；S30 schemaVersion 4 两源各自只推绑定目标、S31 空目标源零调用跳过且不计失败、S32 目标不重叠时同名技能两边均推送无冲突；第七期：mock `/config` 名称回显/缺失保留/空串清空/重名与超长 400、`/runtime` 不输出 `name`（临时契约自测） | mock 与脚本 33 场景回归通过；S33–S39 其余多源场景未补 |
-| frontend | `skill-sync.test.mjs` 44 例（第六期每源目标校验/跨源重复/旧后端回退/payload 并集/targetOwnerSource 等；第七期源名称映射/展示回退/64 字符边界/重名与空名/`validateSyncConfigForm` 名称校验/payload trim）、`agent-skills.test.mjs` 8 例、`npm test`、`tsc --noEmit`、隔离副本 `npm run build` 与 `check:compat` | 已通过 |
-| 集群验证 | 前四期：frontend v10 部署后 `/agent/verify-agent/skills` 返回 170 条（含 `local-dynamic` / `teach-impeccable`），页面 chunk 命中，`/login` 200。第五期：已部署 backend v7 / syncer 0.1.3 / frontend v11；MySQL 游标 174 行全部 `source_id=1`、源表 `id=1, sort_order=0, namespace=public, timeout=30s`、配置行 `version=5, target_services=["oaf-verify-agent"]`；syncer 首轮日志 `sources=1 discovered=174 pages=2 hits=168 failed=6 pushed=0`（6 个技能 `push_failed`，代理返回 `code=30000 server error`，待上游排查）；`/login` 200、无鉴权 `POST /verify` 401、前端 v11 chunk 命中 `sync-source-verify`；页面验证按钮与 `+ 添加同步源` 人工点验待补。第六期：已构建部署（backend v8 / syncer 0.1.4 / frontend v12，清单 `210ad05d`）。第七期：尚未构建部署 | 前四期已通过；第五期部署冒烟通过；第六期已部署；第七期本机单测/e2e 33 场景回归通过，待构建部署与页面点验 |
+| 同步器 e2e | 33 场景（S1–S29 + S11b + S30–S32）：dry-run/apply、命中快速路径、淘汰两档、非 s3 跳过、batch 部分失败、代理 502 重试、分片、无 targets、上游禁用/版本下线、凭据仅 multipart、20004、页面配置覆盖 env/无 env/非法/404/500、分页、列表 500/401/截断、latest 追新/回退最高 online/无 online、多 target 缓存、allowlist 服务通配、namespace 隔离；S30 schemaVersion 4 两源各自只推绑定目标、S31 空目标源零调用跳过且不计失败、S32 目标不重叠时同名技能两边均推送无冲突；第七期：mock `/config` 名称回显/缺失保留/空串清空/重名与超长 400、`/runtime` 不输出 `name`（临时契约自测）；第八期：mock `/config` 同步放宽为允许每源 0 目标及全源 0 目标（与 backend v10 一致） | mock 与脚本 33 场景回归通过（第八期改动后复跑 PASS 33 / FAIL 0）；S33–S39 其余多源场景未补 |
+| frontend | `skill-sync.test.mjs` 49 例（第六期每源目标校验/跨源重复/旧后端回退/payload 并集/targetOwnerSource 等；第七期源名称映射/展示回退/64 字符边界/重名与空名/payload trim；第八期逐源保存计划与单源校验、新建源/已绑定源/全空目标允许）、`agent-skills.test.mjs` 8 例、`npm test` 全量 194 例、`tsc --noEmit`、`npm run build` 与 `check:compat` | 已通过 |
+| 集群验证 | 前四期：frontend v10 部署后 `/agent/verify-agent/skills` 返回 170 条（含 `local-dynamic` / `teach-impeccable`），页面 chunk 命中，`/login` 200。第五期：已部署 backend v7 / syncer 0.1.3 / frontend v11；MySQL 游标 174 行全部 `source_id=1`、源表 `id=1, sort_order=0, namespace=public, timeout=30s`、配置行 `version=5, target_services=["oaf-verify-agent"]`；syncer 首轮日志 `sources=1 discovered=174 pages=2 hits=168 failed=6 pushed=0`（6 个技能 `push_failed`，代理返回 `code=30000 server error`，待上游排查）；`/login` 200、无鉴权 `POST /verify` 401、前端 v11 chunk 命中 `sync-source-verify`；页面验证按钮与 `+ 添加同步源` 人工点验待补。第六期：已构建部署（backend v8 / syncer 0.1.4 / frontend v12，清单 `210ad05d`）。第七期：已部署 backend v9 / frontend v13（清单 `bc8f79fd`）；第八期：已部署 backend v10 / frontend v18（清单 `dcec46ab` / `cd12efbe`），healthz 与 /login 均 200，页面人工点验待补 | 前四期已通过；第五至八期部署冒烟通过；页面交互人工点验待补 |
 
 - 独立 QA 验收因代理额度限制尚未完成；已知 Low 项见 §10。
 
@@ -579,7 +589,7 @@ RunOnce(ctx)
 | R13 | 代理无调用方鉴权，网络层是唯一防线 | 集群 CNI 支持时可加 NetworkPolicy（flannel 集群跳过） |
 | R14 | 已知 Low 项（未修）：verify 上游 HTTP 401/403 但响应体非 JSON 信封时归 `upstream_error`；verify 成功文案 `namespace` 带反引号；多源 e2e 仅补 S30–S32，S33–S39 其余场景未补 | 记录待后续修复/补齐 |
 | R15 | 第六期：目标服务改绑/解绑不回收已下发技能（源 A 的技能仍留在目标端；源 B 对该目标无历史游标，按自身技能覆盖推送） | 页面每源提示与删除确认文案明示；需回收可在新源 upstream 下线该技能走 `handleAbsent` |
-| R16 | 第六期：存量多源库升级时原全局目标只回填给第一个源，其余源 `target_services="[]"`，升级后这些源不会同步（不报错，`no_targets` 跳过） | 迁移日志打印首源与其余源数量；升级核对项要求在页面为其余源重新绑定目标；页面允许空目标源保存 |
+| R16 | 第六期：存量多源库升级时原全局目标只回填给第一个源，其余源 `target_services="[]"`，升级后这些源不会同步（不报错，`no_targets` 跳过） | 迁移日志打印首源与其余源数量；升级核对项要求在页面为其余源重新绑定目标；页面允许新建/已有源清空目标及全空保存 |
 | R17 | 第六期：backend v8 与页面均允许任意源保存 0 个目标服务（含所有源均为空），保存后该源暂不同步；全部源为空时同步器以 `targets_empty` 结束本轮不推送；无目标源被同步器跳过 | 契约文档写明（§4）；需停用某源可直接删除源或保持空目标，行为确定 |
 | R18 | 第七期：源名称仅作控制面标识；同步器日志、游标、冲突/指标仍按 source id，名称不进入 `/runtime` | 改名不影响同步行为也不触发重推；排障时按 source id 对照页面名称 |
 | R19 | 第七期：滚动升级窗口旧后端 v8 忽略 `name`，新前端在旧后端上改名不生效；旧前端 v12 向 v9 保存不发送 `name` | 推荐 backend 先于 frontend 升级；旧前端保存不丢名称由 `Name *string` 缺省保留语义保证 |
@@ -596,6 +606,7 @@ RunOnce(ctx)
 | 控制台技能展示 | `b7f2d496`（chore `ec5874cc`） | 已部署（frontend v10） | 技能 tab 改调运行时 `/skills` |
 | 多同步源 + 每源验证 | 分支 `nacos-skill-sync-multi-source`：`ac9c8443` `0b1d4719` `c1e700e9` `f1825f1b`；部署期修复与清单更新 `c5e1cc5e`；文档提交 `84c64202` `7ecbdb29` `acaf73b3` | **已构建部署（backend v7 / syncer 0.1.3 / frontend v11），分支尚未合并 master** | 新表与迁移、多源配置与 `/verify`、同步器多源与冲突、前端源卡片；目标镜像 backend v7 / syncer 0.1.3 / frontend v11 |
 | 同步源独立目标服务（第六期） | 分支 `nacos-skill-sync-multi-source`：`22a553e4`、部署清单 `210ad05d` | **已构建部署（backend v8 / syncer 0.1.4 / frontend v12），分支尚未合并 master** | 每源 `target_services` 与回填、`/config` 按源目标与跨源互斥、`/runtime` schemaVersion 4 每源 targets、同步器按源目标隔离与目标维度冲突、前端每源目标多选 |
-| 同步源自定义名称（第七期） | 分支 `nacos-skill-sync-multi-source`：本次提交（见变更记录 §8） | **已实现并通过本机测试与 e2e 33 场景回归；尚未构建部署** | 源表 `name`、`/config` 名称读写/缺失保留/空串清空与 64 字符/非空唯一校验、`/runtime` 不暴露名称、页面名称输入与标题/绑定/生效目标归属展示 |
+| 同步源自定义名称（第七期） | 分支 `nacos-skill-sync-multi-source`：`a689bf11`、部署清单 `bc8f79fd` | **已构建部署（backend v9 / frontend v13），分支尚未合并 master** | 源表 `name`、`/config` 名称读写/缺失保留/空串清空与 64 字符/非空唯一校验、`/runtime` 不暴露名称、页面名称输入与标题/绑定/生效目标归属展示 |
+| 逐源保存、目标服务可空与移除确认（第八期） | 分支 `nacos-skill-sync-multi-source`：`ed99c913` `a55911ac` `7cf72f7b` `dcec46ab` `cd12efbe` | **已构建部署（backend v10 / frontend v18，syncer 保持 0.1.4），分支尚未合并 master** | 每源独立保存按钮与单源校验、允许任意源/全源 0 目标（后端+前端）、移除目标确认、空目标提示、单测与文档同步 |
 
 逐提交的文件清单、API 示例与测试证据见 [nacos-skill-sync-changes-261222.md](nacos-skill-sync-changes-261222.md)；环境变量全表、告警建议与故障处置见 [../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)。
