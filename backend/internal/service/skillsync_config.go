@@ -34,6 +34,7 @@ type SkillSyncConfigView struct {
 
 type SkillSyncSourceView struct {
 	ID                 int64    `json:"id"`
+	Name               string   `json:"name"`
 	ProxyBaseURL       string   `json:"proxyBaseUrl"`
 	Namespace          string   `json:"namespace"`
 	Username           string   `json:"username"`
@@ -56,6 +57,7 @@ type SkillSyncConfigInput struct {
 
 type SkillSyncSourceInput struct {
 	ID             int64    `json:"id"`
+	Name           *string  `json:"name"`
 	ProxyBaseURL   string   `json:"proxyBaseUrl"`
 	Namespace      string   `json:"namespace"`
 	Username       string   `json:"username"`
@@ -93,6 +95,8 @@ type SkillSyncRuntimeView struct {
 
 type skillSyncNormalizedSource struct {
 	id             int64
+	name           string
+	nameProvided   bool
 	proxyBaseURL   string
 	namespace      string
 	username       string
@@ -175,6 +179,7 @@ func mergeSkillSyncTargetServices(sources []store.NacosSkillSyncSource) []string
 func skillSyncSourceView(row store.NacosSkillSyncSource) SkillSyncSourceView {
 	return SkillSyncSourceView{
 		ID:                 int64(row.ID),
+		Name:               row.Name,
 		ProxyBaseURL:       row.ProxyBaseURL,
 		Namespace:          row.Namespace,
 		Username:           row.Username,
@@ -284,6 +289,7 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 		normalized := make([]skillSyncNormalizedSource, 0, len(inputs))
 		ciphertexts := make([]string, 0, len(inputs))
 		seenID := map[int64]int{}
+		seenName := map[string]int{}
 		seenEndpoint := map[string]int{}
 		for index, raw := range inputs {
 			item, normErr := normalizeSkillSyncSourceInput(index, raw)
@@ -301,12 +307,21 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 					return fmt.Errorf("%w: sources[%d]: source id %d is duplicated with sources[%d]", ErrInvalidForm, index, item.id, prev)
 				}
 				seenID[item.id] = index
+				if !item.nameProvided {
+					item.name = stored.Name
+				}
 				ciphertext = stored.PasswordCipher
 				if item.password == "" && ciphertext == "" {
 					return fmt.Errorf("%w: sources[%d]: password is required", ErrInvalidForm, index)
 				}
 			} else if item.password == "" {
 				return fmt.Errorf("%w: sources[%d]: password is required for new source", ErrInvalidForm, index)
+			}
+			if item.name != "" {
+				if prev, duplicated := seenName[item.name]; duplicated {
+					return fmt.Errorf("%w: sources[%d]: name %q is duplicated with sources[%d]", ErrInvalidForm, index, item.name, prev)
+				}
+				seenName[item.name] = index
 			}
 			endpointKey := item.proxyBaseURL + "\x00" + item.namespace
 			if prev, duplicated := seenEndpoint[endpointKey]; duplicated {
@@ -327,6 +342,7 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 		rows := make([]store.NacosSkillSyncSource, 0, len(normalized))
 		for index, item := range normalized {
 			row := store.NacosSkillSyncSource{
+				Name:           item.name,
 				SortOrder:      index,
 				ProxyBaseURL:   item.proxyBaseURL,
 				Namespace:      item.namespace,
@@ -341,6 +357,7 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 				row.CreatedAt = existingByID[row.ID].CreatedAt
 				if updateErr := tx.Model(&store.NacosSkillSyncSource{}).Where("id = ?", row.ID).
 					Updates(map[string]interface{}{
+						"name":            row.Name,
 						"sort_order":      index,
 						"proxy_base_url":  row.ProxyBaseURL,
 						"namespace":       row.Namespace,
@@ -457,6 +474,14 @@ func normalizeSkillSyncSourceInput(index int, in SkillSyncSourceInput) (skillSyn
 	out := skillSyncNormalizedSource{id: in.ID}
 	if in.ID < 0 {
 		return out, fmt.Errorf("%w: sources[%d]: source id must not be negative", ErrInvalidForm, index)
+	}
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		if utf8.RuneCountInString(name) > skillSyncSourceNameLimit {
+			return out, fmt.Errorf("%w: sources[%d]: name must be at most %d chars", ErrInvalidForm, index, skillSyncSourceNameLimit)
+		}
+		out.name = name
+		out.nameProvided = true
 	}
 	baseURL, err := normalizeSkillSyncBaseURL(in.ProxyBaseURL)
 	if err != nil {

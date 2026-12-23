@@ -303,12 +303,12 @@ export interface ExportOrderListItem {
 export interface RuntimeDefaultEntry { value?: string; hasValue?: boolean; sensitive: boolean; category: string; }
 
 export interface SkillSyncSourceView {
-  id: number; proxyBaseUrl: string; namespace: string; username: string;
+  id: number; name: string; proxyBaseUrl: string; namespace: string; username: string;
   passwordConfigured: boolean; proxyTimeout: string; sortOrder: number;
   targetServices: string[];
 }
 export interface SkillSyncSourceInput {
-  id?: number; proxyBaseUrl: string; namespace: string; username: string;
+  id?: number; name: string; proxyBaseUrl: string; namespace: string; username: string;
   password: string; proxyTimeout: string; targetServices: string[];
 }
 export interface SkillSyncConfigView {

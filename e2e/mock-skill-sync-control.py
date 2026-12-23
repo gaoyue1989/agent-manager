@@ -4,15 +4,15 @@
 模拟 platform-backend 的 /api/v1/admin/skill-sync/* 与目标服务的写入口，供本地 e2e 使用：
 
   GET    /api/v1/admin/skill-sync/targets    目标列表（信封 data.targets，schemaVersion 2，不含 skills）
-  GET    /api/v1/admin/skill-sync/runtime    运行时配置 + 目标（信封 data.sources/data.config/data.targets；schemaVersion 默认 3，可预设 4：>=4 时每源携带 targets——优先源预设 targets，其次按源 targetServices 名称从 STATE targets 按名序过滤，全部源均未声明时沿用顶层 targets；顶层 targets 在预设显式给 targets 时取 STATE targets，否则取各源 targets 首现去重并集；schemaVersion<=3 保持现状）
-  GET    /api/v1/admin/skill-sync/config     同步源配置视图（脱敏，data.sources[] 每项含 targetServices：取自源记录，缺失时单源回落 STATE 顶层 targetServices、多源为空列表；顶层镜像字段 + targetServices 并集）
-  PUT    /api/v1/admin/skill-sync/config     同步源配置整表替换（数组顺序 = 优先级，缺失的源即删除；每源 targetServices 落 STATE runtimeSources，全部源均未带时回落请求顶层 targetServices 给首源；顶层 targetServices 在存在 sources 时取各源首现并集，无 sources 时取请求顶层值；校验与后端同文案（空/超限/重复/跨源重复/并集为空返回 400 且不落盘））
+  GET    /api/v1/admin/skill-sync/runtime    运行时配置 + 目标（信封 data.sources/data.config/data.targets；schemaVersion 默认 3，可预设 4：>=4 时每源携带 targets——优先源预设 targets，其次按源 targetServices 名称从 STATE targets 按名序过滤，全部源均未声明时沿用顶层 targets；顶层 targets 在预设显式给 targets 时取 STATE targets，否则取各源 targets 首现去重并集；schemaVersion<=3 保持现状；sources 不输出 name，与后端一致）
+  GET    /api/v1/admin/skill-sync/config     同步源配置视图（脱敏，data.sources[] 每项含 name 与 targetServices：name 取自源记录、缺失为空串；targetServices 取自源记录，缺失时单源回落 STATE 顶层 targetServices、多源为空列表；顶层镜像字段 + targetServices 并集）
+  PUT    /api/v1/admin/skill-sync/config     同步源配置整表替换（数组顺序 = 优先级，缺失的源即删除；每源 name 与 targetServices 落 STATE runtimeSources；name 缺失/null 时已有源保留旧名、新源为空串，显式空串清空；校验与后端同文案（name 超 64 字符/非空重名、targetServices 空/超限/重复/跨源重复/并集为空返回 400 且不落盘））
   GET    /api/v1/admin/skill-sync/cursor     游标（信封 data.rows，支持 source/namespace/skill/state 过滤，schemaVersion 2，行含 source）
   PUT    /api/v1/admin/skill-sync/cursor     游标 upsert（全字段覆盖，按 (source,namespace,skillName,target) 归并，source 缺省兜底为第一源）
   POST   /skills/batch                       目标服务批量写入（multipart 字段 files）
   DELETE /skills/{name}                      目标服务删除（淘汰路径）
   GET    /__stats                            计数、请求明细与当前游标行
-  POST   /__preset                           设置 targets/runtime/sources（sources 可带 targetServices 名称列表或 targets 目标对象列表）/cursors/runtimeSchemaVersion（默认 3）与故障队列
+  POST   /__preset                           设置 targets/runtime/sources（sources 可带 name、targetServices 名称列表或 targets 目标对象列表）/cursors/runtimeSchemaVersion（默认 3）与故障队列
   POST   /__reset                            清空全部状态
 
 用法：python3 mock-skill-sync-control.py [port]
@@ -151,6 +151,20 @@ def validate_target_services(sources):
     return None
 
 
+def validate_source_names(sources):
+    seen = {}
+    for index, source in enumerate(sources):
+        name = source.get("name") or ""
+        if len(name) > 64:
+            return "invalid form: sources[%d]: name must be at most 64 chars" % index
+        if not name:
+            continue
+        if name in seen:
+            return 'invalid form: sources[%d]: name "%s" is duplicated with sources[%d]' % (index, name, seen[name])
+        seen[name] = index
+    return None
+
+
 def runtime_payload():
     with LOCK:
         schema = STATE["runtimeSchemaVersion"]
@@ -210,6 +224,7 @@ def source_view(row, index, total):
             services = []
     return {
         "id": row.get("id", index + 1),
+        "name": row.get("name") or "",
         "proxyBaseUrl": row.get("proxyBaseUrl", ""),
         "namespace": row.get("namespace", ""),
         "username": row.get("username", ""),
@@ -268,6 +283,11 @@ def apply_config(payload):
                 next_id += 1
                 source_id = next_id
             password = raw.get("password") or stored.get("password", "")
+            raw_name = raw.get("name")
+            if raw_name is None:
+                name = str(stored.get("name") or "")
+            else:
+                name = str(raw_name).strip()
             if explicit[index] is not None:
                 services = [str(item).strip() for item in explicit[index]]
             elif stored.get("targetServices") is not None:
@@ -276,6 +296,7 @@ def apply_config(payload):
                 services = []
             replaced.append({
                 "id": source_id,
+                "name": name,
                 "sortOrder": index,
                 "proxyBaseUrl": raw.get("proxyBaseUrl", ""),
                 "namespace": raw.get("namespace", ""),
@@ -287,6 +308,9 @@ def apply_config(payload):
         conflict = validate_target_services(replaced)
         if conflict:
             return conflict
+        name_error = validate_source_names(replaced)
+        if name_error:
+            return name_error
         if replaced and not union_services(replaced):
             return "invalid form: targetServices must contain at least 1 service"
         STATE["runtimeSources"] = replaced
@@ -412,6 +436,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"code": status, "message": "injected"}, status=int(status))
                 return
             payload = runtime_payload()
+            for item in payload.get("sources") or []:
+                item.pop("name", None)
             self._envelope(payload)
             return
         if parsed.path == CONFIG_PATH:

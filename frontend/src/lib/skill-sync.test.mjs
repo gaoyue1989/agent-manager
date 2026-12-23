@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   SKILL_SYNC_NAMESPACE_RE,
   SKILL_SYNC_SOURCE_LIMIT,
+  SKILL_SYNC_SOURCE_NAME_LIMIT,
   allSourceTargets,
   blankSource,
   buildConfigPayload,
@@ -17,14 +18,18 @@ import {
   passwordPlaceholder,
   savedSourceFor,
   savedSourcesFromView,
+  sourceDisplayName,
   sourceKey,
+  sourceReferenceLabel,
   sourcesFromView,
+  sourcesNameUniqueError,
   sourcesTargetsUniqueError,
   sourcesUniqueError,
   targetListGrew,
   targetOwnerSource,
   toggleTargetService,
   validateSource,
+  validateSourceName,
   validateSyncConfigForm,
   verifyBadge,
   verifyPrecheckError,
@@ -36,6 +41,7 @@ import {
 
 const savedSource = {
   id: 1,
+  name: "",
   proxyBaseUrl: "http://nacos-skill-proxy.agent-platform.svc.cluster.local:18080",
   namespace: "public",
   username: "reader-ro",
@@ -46,6 +52,7 @@ const savedSource = {
 };
 
 const freshSource = {
+  name: "",
   proxyBaseUrl: "http://proxy-b.example:18080",
   namespace: "internal",
   username: "reader-b",
@@ -89,6 +96,7 @@ test("normalizeBaseUrl trims and drops trailing slashes", () => {
 test("blankSource returns empty defaults with a unique local key", () => {
   const first = blankSource();
   const second = blankSource();
+  assert.equal(first.name, "");
   assert.equal(first.proxyBaseUrl, "");
   assert.equal(first.namespace, "");
   assert.equal(first.username, "");
@@ -120,8 +128,8 @@ test("sourcesFromView prefers view.sources and keeps order", () => {
     configured: true,
     version: 7,
     sources: [
-      { id: 2, proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", passwordConfigured: true, proxyTimeout: "30s", sortOrder: 0, targetServices: ["svc-a", " svc-a ", "svc-b"] },
-      { id: 5, proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", passwordConfigured: false, proxyTimeout: "45s", sortOrder: 1, targetServices: ["svc-c"] },
+      { id: 2, name: " 生产 Nacos ", proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", passwordConfigured: true, proxyTimeout: "30s", sortOrder: 0, targetServices: ["svc-a", " svc-a ", "svc-b"] },
+      { id: 5, name: "备源", proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", passwordConfigured: false, proxyTimeout: "45s", sortOrder: 1, targetServices: ["svc-c"] },
     ],
     proxyBaseUrl: "http://proxy-a:18080",
     namespace: "public",
@@ -131,8 +139,8 @@ test("sourcesFromView prefers view.sources and keeps order", () => {
     targetServices: ["svc-a", "svc-b", "svc-c"],
   };
   assert.deepEqual(sourcesFromView(view), [
-    { id: 2, proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", password: "", passwordConfigured: true, proxyTimeout: "30s", targetServices: ["svc-a", "svc-b"] },
-    { id: 5, proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", password: "", passwordConfigured: false, proxyTimeout: "45s", targetServices: ["svc-c"] },
+    { id: 2, name: " 生产 Nacos ", proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", password: "", passwordConfigured: true, proxyTimeout: "30s", targetServices: ["svc-a", "svc-b"] },
+    { id: 5, name: "备源", proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", password: "", passwordConfigured: false, proxyTimeout: "45s", targetServices: ["svc-c"] },
   ]);
 });
 
@@ -147,8 +155,8 @@ test("sourcesFromView folds legacy top level targetServices into the first sourc
     targetServices: ["svc-b", "svc-a", "svc-b", " "],
   };
   assert.deepEqual(sourcesFromView(legacyBackend), [
-    { id: 2, proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", password: "", passwordConfigured: true, proxyTimeout: "30s", targetServices: ["svc-b", "svc-a"] },
-    { id: 5, proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", password: "", passwordConfigured: false, proxyTimeout: "45s", targetServices: [] },
+    { id: 2, name: "", proxyBaseUrl: "http://proxy-a:18080", namespace: "public", username: "u-a", password: "", passwordConfigured: true, proxyTimeout: "30s", targetServices: ["svc-b", "svc-a"] },
+    { id: 5, name: "", proxyBaseUrl: "http://proxy-b:18080", namespace: "internal", username: "u-b", password: "", passwordConfigured: false, proxyTimeout: "45s", targetServices: [] },
   ]);
   const mixed = sourcesFromView({
     configured: true,
@@ -175,10 +183,11 @@ test("sourcesFromView falls back to legacy top level fields and blanks when unco
     targetServices: ["svc-legacy", "svc-legacy"],
   };
   assert.deepEqual(sourcesFromView(legacy), [
-    { proxyBaseUrl: "http://proxy-legacy:18080", namespace: "public", username: "reader-ro", password: "", passwordConfigured: true, proxyTimeout: "30s", targetServices: ["svc-legacy"] },
+    { name: "", proxyBaseUrl: "http://proxy-legacy:18080", namespace: "public", username: "reader-ro", password: "", passwordConfigured: true, proxyTimeout: "30s", targetServices: ["svc-legacy"] },
   ]);
   const empty = sourcesFromView({ configured: false, version: 0, proxyBaseUrl: "", namespace: "", username: "", passwordConfigured: false, proxyTimeout: "", sources: [] });
   assert.equal(empty.length, 1);
+  assert.equal(empty[0].name, "");
   assert.equal(empty[0].proxyBaseUrl, "");
   assert.deepEqual(empty[0].targetServices, []);
   assert.equal(empty[0].id, undefined);
@@ -353,6 +362,7 @@ test("buildConfigPayload trims fields, keeps ids, keeps blank password empty and
       sources: [
         {
           id: 1,
+          name: " 生产 Nacos ",
           proxyBaseUrl: "  http://proxy.example:18080  ",
           namespace: "  public ",
           username: " reader ",
@@ -381,6 +391,7 @@ test("buildConfigPayload trims fields, keeps ids, keeps blank password empty and
     sources: [
       {
         id: 1,
+        name: "生产 Nacos",
         proxyBaseUrl: "http://proxy.example:18080",
         namespace: "public",
         username: "reader",
@@ -389,6 +400,7 @@ test("buildConfigPayload trims fields, keeps ids, keeps blank password empty and
         targetServices: ["oaf-verify-agent", "oaf-other"],
       },
       {
+        name: "",
         proxyBaseUrl: "http://proxy-b.example:18080",
         namespace: "internal",
         username: "reader-b",
@@ -614,4 +626,83 @@ test("passwordPlaceholder reflects configured state and new source hint", () => 
   assert.equal(passwordPlaceholder(true, true), "已配置，留空不修改");
   assert.equal(passwordPlaceholder(false), "未配置，首次保存必填");
   assert.equal(passwordPlaceholder(false, true), "未配置，必填");
+});
+
+test("sourceDisplayName and sourceReferenceLabel prefer custom names and fall back to ordinal", () => {
+  assert.equal(sourceDisplayName({ name: " 生产 Nacos " }, 0), "生产 Nacos");
+  assert.equal(sourceDisplayName({ name: "" }, 1), "同步源 #2");
+  assert.equal(sourceDisplayName({ name: "   " }, 2), "同步源 #3");
+  assert.equal(sourceDisplayName({}, 4), "同步源 #5");
+  assert.equal(sourceReferenceLabel({ name: " 生产 Nacos " }, 0), "同步源「生产 Nacos」");
+  assert.equal(sourceReferenceLabel({ name: "" }, 1), "同步源 #2");
+  assert.equal(sourceReferenceLabel({ name: "   " }, 2), "同步源 #3");
+  assert.equal(sourceReferenceLabel({}, 4), "同步源 #5");
+});
+
+test("validateSourceName enforces the 64 rune limit", () => {
+  assert.equal(SKILL_SYNC_SOURCE_NAME_LIMIT, 64);
+  assert.equal(validateSourceName({ ...savedSource, name: "" }, 0), null);
+  assert.equal(validateSourceName({ ...savedSource, name: "   " }, 0), null);
+  assert.equal(validateSourceName({ ...savedSource, name: "名".repeat(64) }, 0), null);
+  assert.equal(validateSourceName({ ...savedSource, name: "名".repeat(65) }, 0), "同步源 #1：名称不能超过 64 个字符");
+  assert.equal(validateSourceName({ ...savedSource, name: "a".repeat(64) }, 0), null);
+  assert.equal(validateSourceName({ ...savedSource, name: "a".repeat(65) }, 0), "同步源 #1：名称不能超过 64 个字符");
+  assert.equal(validateSourceName({ ...savedSource, name: "名".repeat(65) }, 2), "同步源 #3：名称不能超过 64 个字符");
+});
+
+test("sourcesNameUniqueError ignores blank names and reports trimmed duplicates", () => {
+  assert.equal(sourcesNameUniqueError([]), null);
+  assert.equal(sourcesNameUniqueError([{ ...savedSource, name: "" }, { ...freshSource, name: "   " }]), null);
+  assert.equal(
+    sourcesNameUniqueError([{ ...savedSource, name: "生产" }, { ...freshSource, name: " 生产 " }]),
+    '同步源 #2：名称 "生产" 与同步源 #1 重复',
+  );
+  assert.equal(
+    sourcesNameUniqueError([
+      { ...savedSource, name: "生产" },
+      { ...freshSource, name: "备源" },
+      { ...savedSource, id: 3, name: "生产" },
+    ]),
+    '同步源 #3：名称 "生产" 与同步源 #1 重复',
+  );
+  assert.equal(sourcesNameUniqueError([{ ...savedSource, name: "生产" }, { ...freshSource, name: "备源" }]), null);
+});
+
+test("validateSyncConfigForm validates per-source names and rejects duplicates", () => {
+  assert.equal(
+    validateSyncConfigForm(
+      {
+        sources: [
+          { ...savedSource, id: 1, name: "生产 Nacos" },
+          { ...freshSource, name: "备源", proxyBaseUrl: "http://proxy-c.example:18080", username: "reader-c", targetServices: ["oaf-other"] },
+        ],
+      },
+      true,
+    ),
+    null,
+  );
+  assert.equal(
+    validateSyncConfigForm(
+      {
+        sources: [
+          { ...savedSource, id: 1, name: "生产" },
+          { ...freshSource, name: " 生产 ", proxyBaseUrl: "http://proxy-c.example:18080", username: "reader-c", targetServices: ["oaf-other"] },
+        ],
+      },
+      true,
+    ),
+    '同步源 #2：名称 "生产" 与同步源 #1 重复',
+  );
+  assert.equal(
+    validateSyncConfigForm(
+      {
+        sources: [
+          { ...savedSource, id: 1, name: "生产" },
+          { ...freshSource, name: "名".repeat(65), proxyBaseUrl: "http://proxy-c.example:18080", username: "reader-c", targetServices: ["oaf-other"] },
+        ],
+      },
+      true,
+    ),
+    "同步源 #2：名称不能超过 64 个字符",
+  );
 });

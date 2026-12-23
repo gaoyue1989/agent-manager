@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -662,5 +663,73 @@ func TestSkillSyncPutConfigCrossSourceDuplicateTargetIs400(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "sources[1]") || !strings.Contains(w.Body.String(), "sources[0]") {
 		t.Fatalf("error body = %s, want both source indexes", w.Body.String())
+	}
+}
+
+func TestSkillSyncConfigSourceNameRoundTrip(t *testing.T) {
+	r, core, _, done := newTestServerToken(t, "admin-token")
+	defer done()
+	for _, name := range []string{"oaf-a", "oaf-b"} {
+		svc := store.ServiceEntity{
+			K8sName:    name,
+			Status:     store.StatusRunning,
+			ClusterURL: "http://" + name + "-svc.test.svc.cluster.local:8100",
+			EnvJSON:    `{"SKILL_STORAGE_TYPE":"s3"}`,
+			ShortName:  name,
+		}
+		if err := core.DB.Create(&svc).Error; err != nil {
+			t.Fatalf("seed service: %v", err)
+		}
+	}
+	body := `{"sources":[{"name":" 生产 Nacos ","proxyBaseUrl":"http://proxy-a.internal:18080","namespace":"public","username":"reader-a","password":"pw-alpha","proxyTimeout":"30s","targetServices":["oaf-a"]},{"name":"备源","proxyBaseUrl":"http://proxy-b.internal:18080","namespace":"internal","username":"reader-b","password":"pw-beta","proxyTimeout":"45s","targetServices":["oaf-b"]}],"version":0}`
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/admin/skill-sync/config", strings.NewReader(body))
+	putReq.Header.Set("Authorization", "Bearer admin-token")
+	putReq.Header.Set("Content-Type", "application/json")
+	if w := doReq(t, r, putReq); w.Code != http.StatusOK {
+		t.Fatalf("put status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/skill-sync/config", nil)
+	getReq.Header.Set("Authorization", "Bearer admin-token")
+	getW := doReq(t, r, getReq)
+	if getW.Code != http.StatusOK {
+		t.Fatalf("get status = %d, want 200 (body: %s)", getW.Code, getW.Body.String())
+	}
+	data := decodeBody(t, getW)["data"].(map[string]interface{})
+	sources := data["sources"].([]interface{})
+	if len(sources) != 2 {
+		t.Fatalf("sources = %v, want 2", sources)
+	}
+	first := sources[0].(map[string]interface{})
+	second := sources[1].(map[string]interface{})
+	if first["name"] != "生产 Nacos" || second["name"] != "备源" {
+		t.Fatalf("source names = %v/%v, want trimmed names", first["name"], second["name"])
+	}
+	if _, ok := first["password"]; ok {
+		t.Fatalf("config response leaked password field: %v", first)
+	}
+	runtimeReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/skill-sync/runtime", nil)
+	runtimeReq.Header.Set("Authorization", "Bearer admin-token")
+	runtimeW := doReq(t, r, runtimeReq)
+	if runtimeW.Code != http.StatusOK {
+		t.Fatalf("runtime status = %d, want 200 (body: %s)", runtimeW.Code, runtimeW.Body.String())
+	}
+	runtimeData := decodeBody(t, runtimeW)["data"].(map[string]interface{})
+	runtimeSources := runtimeData["sources"].([]interface{})
+	runtimeFirst := runtimeSources[0].(map[string]interface{})
+	if _, ok := runtimeFirst["name"]; ok {
+		t.Fatalf("runtime source must not include name: %v", runtimeFirst)
+	}
+	firstID := int(first["id"].(float64))
+	secondID := int(second["id"].(float64))
+	duplicateBody := fmt.Sprintf(`{"sources":[{"id":%d,"name":"生产","proxyBaseUrl":"http://proxy-a.internal:18080","namespace":"public","username":"reader-a","password":"","proxyTimeout":"30s","targetServices":["oaf-a"]},{"id":%d,"name":" 生产 ","proxyBaseUrl":"http://proxy-b.internal:18080","namespace":"internal","username":"reader-b","password":"","proxyTimeout":"45s","targetServices":["oaf-b"]}],"version":1}`, firstID, secondID)
+	dupReq := httptest.NewRequest(http.MethodPut, "/api/v1/admin/skill-sync/config", strings.NewReader(duplicateBody))
+	dupReq.Header.Set("Authorization", "Bearer admin-token")
+	dupReq.Header.Set("Content-Type", "application/json")
+	dupW := doReq(t, r, dupReq)
+	if dupW.Code != http.StatusBadRequest {
+		t.Fatalf("duplicate name status = %d, want 400 (body: %s)", dupW.Code, dupW.Body.String())
+	}
+	if !strings.Contains(dupW.Body.String(), "sources[1]: name") || !strings.Contains(dupW.Body.String(), "is duplicated with sources[0]") {
+		t.Fatalf("duplicate name body = %s, want both source indexes", dupW.Body.String())
 	}
 }

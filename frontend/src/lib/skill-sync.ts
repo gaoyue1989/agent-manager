@@ -4,9 +4,12 @@ export const SKILL_SYNC_TARGET_SERVICE_LIMIT = 20;
 
 export const SKILL_SYNC_SOURCE_LIMIT = 10;
 
+export const SKILL_SYNC_SOURCE_NAME_LIMIT = 64;
+
 export interface SyncSourceForm {
   id?: number;
   localKey?: string;
+  name: string;
   proxyBaseUrl: string;
   namespace: string;
   username: string;
@@ -22,6 +25,7 @@ export interface SyncConfigForm {
 
 export interface SkillSyncSourceViewLike {
   id: number;
+  name?: string;
   proxyBaseUrl: string;
   namespace: string;
   username: string;
@@ -52,6 +56,7 @@ export interface SavedSourceSnapshot {
 
 export interface SkillSyncSourcePayloadLike {
   id?: number;
+  name: string;
   proxyBaseUrl: string;
   namespace: string;
   username: string;
@@ -152,6 +157,7 @@ export function nextSourceLocalKey(): string {
 export function blankSource(localKey?: string): SyncSourceForm {
   return {
     localKey: localKey ?? nextSourceLocalKey(),
+    name: "",
     proxyBaseUrl: "",
     namespace: "",
     username: "",
@@ -172,12 +178,23 @@ export function isNewSource(source: SyncSourceForm): boolean {
   return !(source.id && source.id > 0) && !source.passwordConfigured;
 }
 
+export function sourceDisplayName(source: { name?: string | null }, index: number): string {
+  const name = (source.name ?? "").trim();
+  return name || `同步源 #${index + 1}`;
+}
+
+export function sourceReferenceLabel(source: { name?: string | null }, index: number): string {
+  const name = (source.name ?? "").trim();
+  return name ? `同步源「${name}」` : `同步源 #${index + 1}`;
+}
+
 export function sourcesFromView(view: SyncConfigViewLike | null | undefined): SyncSourceForm[] {
   if (!view) return [blankSource()];
   const rows = view.sources ?? [];
   const legacyTargets = dedupeTargets(view.targetServices ?? []);
   const mapped: SyncSourceForm[] = rows.map((src) => ({
     id: src.id,
+    name: src.name ?? "",
     proxyBaseUrl: src.proxyBaseUrl ?? "",
     namespace: src.namespace ?? "",
     username: src.username ?? "",
@@ -198,6 +215,7 @@ export function sourcesFromView(view: SyncConfigViewLike | null | undefined): Sy
   if (!view.configured && !legacyUrl && !legacyNamespace && !legacyUsername) return [blankSource()];
   return [
     {
+      name: "",
       proxyBaseUrl: legacyUrl,
       namespace: legacyNamespace,
       username: legacyUsername,
@@ -360,16 +378,42 @@ export function sourcesUniqueError(sources: SyncSourceForm[]): string | null {
   return null;
 }
 
+export function validateSourceName(source: SyncSourceForm, index: number): string | null {
+  const name = (source.name ?? "").trim();
+  if (Array.from(name).length > SKILL_SYNC_SOURCE_NAME_LIMIT) {
+    return `同步源 #${index + 1}：名称不能超过 ${SKILL_SYNC_SOURCE_NAME_LIMIT} 个字符`;
+  }
+  return null;
+}
+
+export function sourcesNameUniqueError(sources: SyncSourceForm[]): string | null {
+  const seen: { name: string; index: number }[] = [];
+  for (let index = 0; index < sources.length; index += 1) {
+    const name = (sources[index].name ?? "").trim();
+    if (!name) continue;
+    const hit = seen.filter((item) => item.name === name);
+    if (hit.length > 0) {
+      return `同步源 #${index + 1}：名称 "${name}" 与同步源 #${hit[0].index + 1} 重复`;
+    }
+    seen.push({ name, index });
+  }
+  return null;
+}
+
 export function validateSyncConfigForm(form: SyncConfigForm, configured = false): string | null {
   const sources = form.sources ?? [];
   if (sources.length === 0) return "至少配置一个同步源";
   if (sources.length > SKILL_SYNC_SOURCE_LIMIT) return `最多配置 ${SKILL_SYNC_SOURCE_LIMIT} 个同步源`;
   for (let index = 0; index < sources.length; index += 1) {
     const source = sources[index];
+    const nameErr = validateSourceName(source, index);
+    if (nameErr) return nameErr;
     const requiresPassword = isNewSource(source) || (!configured && !(source.id && source.id > 0));
     const err = validateSource(source, requiresPassword);
     if (err) return `同步源 #${index + 1}：${err}`;
   }
+  const duplicateName = sourcesNameUniqueError(sources);
+  if (duplicateName) return duplicateName;
   const duplicate = sourcesUniqueError(sources);
   if (duplicate) return duplicate;
 
@@ -388,6 +432,7 @@ export function validateSyncConfigForm(form: SyncConfigForm, configured = false)
 export function buildConfigPayload(form: SyncConfigForm, view: SyncConfigViewLike): SkillSyncConfigPayloadLike {
   const sources: SkillSyncSourcePayloadLike[] = (form.sources ?? []).map((source) => {
     const item: SkillSyncSourcePayloadLike = {
+      name: (source.name ?? "").trim(),
       proxyBaseUrl: source.proxyBaseUrl.trim(),
       namespace: source.namespace.trim(),
       username: source.username.trim(),

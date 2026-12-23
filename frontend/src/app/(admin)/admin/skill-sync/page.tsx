@@ -19,7 +19,9 @@ import {
   passwordPlaceholder,
   savedSourceFor,
   savedSourcesFromView,
+  sourceDisplayName,
   sourceKey,
+  sourceReferenceLabel,
   sourcesFromView,
   targetListGrew,
   targetOwnerSource,
@@ -131,6 +133,13 @@ export default function SkillSyncPage() {
     });
   };
 
+  const updateSourceName = (index: number, value: string) => {
+    setForm((prev) => ({
+      ...prev,
+      sources: prev.sources.map((item, i) => (i === index ? { ...item, name: value } : item)),
+    }));
+  };
+
   const toggleSourceTarget = (index: number, serviceName: string) => {
     const current = form.sources[index];
     if (!current) return;
@@ -153,7 +162,7 @@ export default function SkillSyncPage() {
     if (form.sources.length <= 1) return;
     const current = form.sources[index];
     if (!current) return;
-    if (!confirm("删除后该源绑定的目标服务将被释放，已同步的技能不会被回收；重新添加同一地址与 namespace 将视为新源并重新推送。确认删除？")) return;
+    if (!confirm(`删除${sourceReferenceLabel(current, index)}后，该源绑定的目标服务将被释放，已同步的技能不会被回收；重新添加同一地址与 namespace 将视为新源并重新推送。确认删除？`)) return;
     const key = sourceKey(current, index);
     bumpEpoch(key);
     setForm((prev) => ({ ...prev, sources: prev.sources.filter((_, i) => i !== index) }));
@@ -243,7 +252,7 @@ export default function SkillSyncPage() {
   const targetOwnerLabels: Record<string, string> = {};
   (config?.sources ?? []).forEach((item, index) => {
     dedupeTargets(item.targetServices ?? []).forEach((name) => {
-      if (!(name in targetOwnerLabels)) targetOwnerLabels[name] = `同步源 #${index + 1}`;
+      if (!(name in targetOwnerLabels)) targetOwnerLabels[name] = sourceReferenceLabel(item, index);
     });
   });
 
@@ -294,7 +303,7 @@ export default function SkillSyncPage() {
               >
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span data-testid="sync-source-title" className="text-[13px] font-semibold">{`同步源 #${index + 1}`}</span>
+                    <span data-testid="sync-source-title" className="text-[13px] font-semibold">{sourceDisplayName(source, index)}</span>
                     <span data-testid="sync-source-id" className="text-xs text-gray-400">
                       {source.id ? `id=${source.id}` : "未保存"}
                     </span>
@@ -314,6 +323,16 @@ export default function SkillSyncPage() {
                   </div>
                 </div>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <label className="text-xs text-gray-600 md:col-span-2">名称
+                    <input
+                      data-testid="sync-source-name"
+                      data-source-index={index}
+                      value={source.name}
+                      onChange={(e) => updateSourceName(index, e.target.value)}
+                      placeholder={`可选，默认 同步源 #${index + 1}`}
+                      className="mt-1 w-full rounded border p-1.5 text-[13px]"
+                    />
+                  </label>
                   <label className="text-xs text-gray-600 md:col-span-2">proxy baseUrl
                     <input
                       data-testid="sync-source-url"
@@ -447,7 +466,7 @@ export default function SkillSyncPage() {
                             onChange={() => toggleSourceTarget(index, service.k8sName)}
                           />
                           <span>
-                            {`${service.displayName || service.k8sName}（${service.status}）${bound ? ` · 已绑定同步源 #${owner + 1}` : ""}`}
+                            {`${service.displayName || service.k8sName}（${service.status}）${bound ? ` · 已绑定${sourceReferenceLabel(form.sources[owner], owner)}` : ""}`}
                           </span>
                         </label>
                       );

@@ -37,6 +37,7 @@ const (
 	skillSyncStateConflict        = "blocked_conflict"
 	skillSyncConfigRowID          = uint(1)
 	skillSyncSourceLimit          = 10
+	skillSyncSourceNameLimit      = 64
 	skillSyncProxyBaseURLLimit    = 512
 	skillSyncUsernameLimit        = 128
 	skillSyncPasswordLimit        = 256

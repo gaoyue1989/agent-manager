@@ -533,6 +533,7 @@ func (NacosSkillSyncConfig) TableName() string { return "nacos_skill_sync_config
 
 type NacosSkillSyncSource struct {
 	ID             uint      `gorm:"primaryKey" json:"id"`
+	Name           string    `gorm:"size:128" json:"name"`
 	SortOrder      int       `gorm:"index:idx_source_sort" json:"sortOrder"`
 	ProxyBaseURL   string    `gorm:"size:512" json:"proxyBaseUrl"`
 	Namespace      string    `gorm:"size:128" json:"namespace"`

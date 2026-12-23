@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -1237,5 +1238,134 @@ func TestSkillSyncRuntimePerSourceTargetsSchemaFour(t *testing.T) {
 	}
 	if len(targets.Targets) != 3 {
 		t.Fatalf("targets = %+v, want 3 enabled union targets", targets.Targets)
+	}
+}
+
+func syncSourceInputNamed(id int64, name, baseURL, namespace, username, password string, targets []string) SkillSyncSourceInput {
+	in := syncSourceInputWithTargets(id, baseURL, namespace, username, password, targets)
+	in.Name = &name
+	return in
+}
+
+func TestSkillSyncPutConfigPersistsSourceNames(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-a", "oaf-b")
+	longName := strings.Repeat("名", skillSyncSourceNameLimit)
+	in := multiSourceConfigInput(0,
+		syncSourceInputNamed(0, "  生产 Nacos  ", "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret, []string{"oaf-a"}),
+		syncSourceInputNamed(0, longName, "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret+"-b", []string{"oaf-b"}),
+	)
+	view, err := core.SkillSyncPutConfig(in, "admin")
+	if err != nil {
+		t.Fatalf("put config: %v", err)
+	}
+	if view.Sources[0].Name != "生产 Nacos" || view.Sources[1].Name != longName {
+		t.Fatalf("source names = %q/%q, want trimmed and 64-rune name", view.Sources[0].Name, view.Sources[1].Name)
+	}
+	rows := []store.NacosSkillSyncSource{}
+	if err := core.DB.Order("sort_order asc, id asc").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rows[0].Name != "生产 Nacos" || rows[1].Name != longName {
+		t.Fatalf("stored source names = %q/%q", rows[0].Name, rows[1].Name)
+	}
+	got, err := core.SkillSyncConfig()
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	if !reflect.DeepEqual(got.Sources, view.Sources) {
+		t.Fatalf("round trip sources = %+v, want %+v", got.Sources, view.Sources)
+	}
+	runtime, err := core.SkillSyncRuntime()
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	encoded, err := json.Marshal(runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"name"`) || strings.Contains(string(encoded), "生产 Nacos") {
+		t.Fatalf("runtime payload must not expose source names: %s", encoded)
+	}
+}
+
+func TestSkillSyncPutConfigUpdatesSourceNames(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-a", "oaf-b")
+	first, err := core.SkillSyncPutConfig(multiSourceConfigInput(0,
+		syncSourceInputNamed(0, "生产", "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret, []string{"oaf-a"}),
+		syncSourceInputNamed(0, "备源", "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret+"-b", []string{"oaf-b"}),
+	), "admin")
+	if err != nil {
+		t.Fatalf("first put: %v", err)
+	}
+	renamed := syncSourceInputNamed(first.Sources[0].ID, " 预发 ", first.Sources[0].ProxyBaseURL, first.Sources[0].Namespace, first.Sources[0].Username, "", []string{"oaf-a"})
+	omitted := syncSourceInputWithTargets(first.Sources[1].ID, first.Sources[1].ProxyBaseURL, first.Sources[1].Namespace, first.Sources[1].Username, "", []string{"oaf-b"})
+	second, err := core.SkillSyncPutConfig(multiSourceConfigInput(first.Version, renamed, omitted), "admin")
+	if err != nil {
+		t.Fatalf("second put: %v", err)
+	}
+	if second.Sources[0].Name != "预发" || second.Sources[1].Name != "备源" {
+		t.Fatalf("names after update = %q/%q, want 预发 and preserved 备源", second.Sources[0].Name, second.Sources[1].Name)
+	}
+	cleared := syncSourceInputNamed(second.Sources[1].ID, "", second.Sources[1].ProxyBaseURL, second.Sources[1].Namespace, second.Sources[1].Username, "", []string{"oaf-b"})
+	third, err := core.SkillSyncPutConfig(multiSourceConfigInput(second.Version, renamed, cleared), "admin")
+	if err != nil {
+		t.Fatalf("third put: %v", err)
+	}
+	if third.Sources[1].Name != "" {
+		t.Fatalf("cleared name = %q, want empty", third.Sources[1].Name)
+	}
+	single, err := core.SkillSyncPutConfig(multiSourceConfigInput(third.Version,
+		syncSourceInputNamed(third.Sources[0].ID, "预发", third.Sources[0].ProxyBaseURL, third.Sources[0].Namespace, third.Sources[0].Username, "", []string{"oaf-a"}),
+	), "admin")
+	if err != nil {
+		t.Fatalf("single source put: %v", err)
+	}
+	legacy := SkillSyncConfigInput{
+		ProxyBaseURL:   single.Sources[0].ProxyBaseURL,
+		Namespace:      single.Sources[0].Namespace,
+		Username:       single.Sources[0].Username,
+		ProxyTimeout:   "30s",
+		TargetServices: []string{"oaf-a"},
+		Version:        syncConfigVersion(single.Version),
+	}
+	legacyView, err := core.SkillSyncPutConfig(legacy, "admin")
+	if err != nil {
+		t.Fatalf("legacy put: %v", err)
+	}
+	if legacyView.Sources[0].Name != "预发" {
+		t.Fatalf("legacy put name = %q, want preserved 预发", legacyView.Sources[0].Name)
+	}
+}
+
+func TestSkillSyncPutConfigRejectsInvalidSourceNames(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	seedConfigTargetServices(t, core, "oaf-a", "oaf-b")
+	tooLong := multiSourceConfigInput(0,
+		syncSourceInputNamed(0, strings.Repeat("名", skillSyncSourceNameLimit+1), "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret, []string{"oaf-a"}),
+	)
+	if _, err := core.SkillSyncPutConfig(tooLong, "admin"); !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "sources[0]: name must be at most 64 chars") {
+		t.Fatalf("too long name err = %v, want 400 sources[0] name limit", err)
+	}
+	duplicated := multiSourceConfigInput(0,
+		syncSourceInputNamed(0, "生产", "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret, []string{"oaf-a"}),
+		syncSourceInputNamed(0, " 生产 ", "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret+"-b", []string{"oaf-b"}),
+	)
+	_, err := core.SkillSyncPutConfig(duplicated, "admin")
+	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "sources[1]: name \"生产\" is duplicated with sources[0]") {
+		t.Fatalf("duplicated name err = %v, want both source indexes", err)
+	}
+	emptyNames := multiSourceConfigInput(0,
+		syncSourceInputNamed(0, "", "http://proxy-a.internal:18080", "public", "reader-a", testSyncPageSecret, []string{"oaf-a"}),
+		syncSourceInputNamed(0, "   ", "http://proxy-b.internal:18080", "internal", "reader-b", testSyncPageSecret+"-b", []string{"oaf-b"}),
+	)
+	if view, err := core.SkillSyncPutConfig(emptyNames, "admin"); err != nil {
+		t.Fatalf("empty names should be allowed: %v", err)
+	} else if view.Sources[0].Name != "" || view.Sources[1].Name != "" {
+		t.Fatalf("empty names stored as %q/%q", view.Sources[0].Name, view.Sources[1].Name)
 	}
 }
