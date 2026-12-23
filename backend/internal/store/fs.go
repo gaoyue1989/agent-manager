@@ -114,7 +114,7 @@ func (f *FS) InspectZip(r io.Reader) (*ZipInfo, error) {
 }
 
 // InspectSkillZip 技能 zip 校验（Skill 中心 2026-10-19）：同 InspectZip 的安全护栏
-//（大小/条目数/zip-slip/符号链接），但不要求根级 AGENTS.md——技能包只需 skills/<name>/。
+// （大小/条目数/zip-slip/符号链接），但不要求根级 AGENTS.md——技能包只需 skills/<name>/。
 func (f *FS) InspectSkillZip(r io.Reader) (*ZipInfo, error) {
 	data, err := io.ReadAll(io.LimitReader(r, MaxZipSize+1))
 	if err != nil {
@@ -221,6 +221,13 @@ func (f *FS) ExtractZipTo(rel string, zi *ZipInfo) (int, int64, string, error) {
 			return 0, 0, "", ErrExtractTooLarge
 		}
 		count++
+	}
+	// 包目录恒预建 skills/：S3 技能模式下业务 Pod 的 /config 按 subPath 只读挂载包目录，
+	// 同时把 emptyDir 挂到 /config/skills 作为可写挂载点；挂载点目录若在只读 /config
+	// 中不存在，runc 在 rootfs 上 mkdir 会失败（read-only file system，容器起不来）。
+	// 新建包（上传/生成/编辑派生）统一在此补齐空目录，避免每个新 Agent 配 S3 后启动失败。
+	if err := os.MkdirAll(filepath.Join(dest, "skills"), 0o755); err != nil {
+		return 0, 0, "", err
 	}
 	return count, total, zi.Checksum, nil
 }

@@ -1,6 +1,6 @@
 # Nacos 作为技能源（nacos-skill-sync）全部变更记录（2026-12-21 ~ 2026-12-23）
 
-- 文档状态：前四期已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期（多同步源 + 每源验证）已构建并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11）；第六期（同步源独立目标服务）已构建并部署（backend v8 / nacos-skill-sync 0.1.4 / frontend v12，部署清单 `210ad05d`）；第七期（同步源自定义名称）已构建并部署（backend v9 / frontend v13，清单 `bc8f79fd`）；第八期（逐源保存、目标服务可空与移除确认）已构建并部署（backend v10 / frontend v18，清单 `dcec46ab` / `cd12efbe`，syncer 保持 0.1.4）；第九/十期（技能分页与检索）已部署 frontend v20；运行修复见 §12（同步器 allowlist 统一为 `*`，`oaf-agent` 首轮推送 168 个技能）；同步器写闸默认值改为 `APPLY=true` / `ALLOWLIST=*` 见 §13；阶段十一（勾选未配置 S3 的目标服务提示）已部署 frontend v21（见 §14）；分支 `nacos-skill-sync-multi-source` **尚未合并 master**
+- 文档状态：前四期已合并并部署（backend v6 / nacos-skill-sync 0.1.1 / frontend v10）；第五期（多同步源 + 每源验证）已构建并部署到集群（backend v7 / nacos-skill-sync 0.1.3 / frontend v11）；第六期（同步源独立目标服务）已构建并部署（backend v8 / nacos-skill-sync 0.1.4 / frontend v12，部署清单 `210ad05d`）；第七期（同步源自定义名称）已构建并部署（backend v9 / frontend v13，清单 `bc8f79fd`）；第八期（逐源保存、目标服务可空与移除确认）已构建并部署（backend v10 / frontend v18，清单 `dcec46ab` / `cd12efbe`，syncer 保持 0.1.4）；第九/十期（技能分页与检索）已部署 frontend v20；运行修复见 §12（同步器 allowlist 统一为 `*`，`oaf-agent` 首轮推送 168 个技能）；同步器写闸默认值改为 `APPLY=true` / `ALLOWLIST=*` 见 §13；阶段十一（勾选未配置 S3 的目标服务提示）已部署 frontend v21（见 §14）；平台修复「新建包预建 `skills/` 目录」已部署 backend v11（见 §16）；分支 `nacos-skill-sync-multi-source` **尚未合并 master**
 - 关联模块：`backend`、`nacos-skill-sync`、`frontend`、`charts/nacos-skill-sync`、`manifests`、`e2e`
 - 运维与排障手册：[../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)（环境变量、指标、告警、回滚与故障处置以该文档为事实源）
 
@@ -428,3 +428,17 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 | 部署物 | `manifests/nacos-skill-sync-deployment.yaml`、`charts/nacos-skill-sync/**`、`Makefile`、`manifests/platform.yaml`、`manifests/frontend.yaml` | Deployment/chart/构建目标/镜像标签（当前已部署 backend v10 / syncer 0.1.5 / frontend v21，清单提交 `bc8f79fd`、`dcec46ab`、`cd12efbe`、`618d2d32`、`4a5ed991` 及本期） |
 | e2e | `e2e/mock-skill-proxy.py`、`e2e/mock-skill-sync-control.py`、`e2e/nacos-skill-sync-e2e.sh`、`e2e/AGENTS.md` | 双 mock 与场景脚本（33 场景，含 S30–S32；mock `/config` 支持源 `name`）；其余多源场景 S33–S39 待补 |
 | 文档 | `README.md`、`nacos-skill-sync/README.md`、`docs/design/README.md`、本文件 | 根 README 注意事项、同步器运维手册、设计归档索引 |
+
+## 16. 平台修复：新建包预建 `skills/` 目录（2026-12-23，backend v11）
+
+背景：新建 Agent 保存 `SKILL_STORAGE_TYPE=s3` 后滚动重启失败，连续影响 `oaf-skill-agent`（`packages/7`）与 `oaf-skill-a-test`（`packages/8`）：包目录缺少 `skills/`，S3 模式把 `/config` 只读 subPath 挂到包目录、同时把 emptyDir 挂到 `/config/skills`，runc 无法在只读 rootfs 创建挂载点，报 `error mounting .../skills-cache to rootfs at /config/skills: mkdirat .../rootfs/config/skills: read-only file system`（`RunContainerError`/`StartError` Exit 128，容器日志为空），Deployment 等 2 分钟就绪超时后服务转 `deploy_failed`。
+
+改动：
+- `backend/internal/store/fs.go`：`ExtractZipTo` 解包成功末尾预建 `<dest>/skills`（`os.MkdirAll(..., 0o755)`）；后端进程 UID 10001，目录属主与包目录一致。上传、生成（`registerZipCore`）、在线编辑派生（`package_version.go` `CreateVersion`）统一走该函数，覆盖全部建包路径；zip 本身含 `skills/` 内容时保持原样。
+- 测试：`backend/internal/store/fs_test.go` 新增 `TestExtractZipToPrecreatesSkillsDir`（无 `skills` 条目的包落盘后生成 0755 空目录，带内容包不丢内容）；`backend/internal/service/package_test.go` 新增 `TestUploadPrecreatesSkillsDir`（上传链路 + 包树暴露 `skills` 目录）；`package_version_test.go` 新增 `TestCreateVersionPrecreatesSkillsDir`（编辑派生包同样预建）。
+- 文档：`docs/design/s3-skill-storage-design-261202.md` §5 补记、`backend/AGENTS.md` 关键约定。
+
+验证与部署：
+- 后端单测（容器 `golang:1.26`，挂载整仓）：`go test ./internal/store ./internal/service ./internal/handler` 全通过。
+- 部署：构建 `platform-backend:v11` 导入 kind；节点内存 requests 已 99%，先将 `deploy/platform-backend` 滚动策略设为 `maxSurge=0 / maxUnavailable=1`（写入 `manifests/platform.yaml` 并加注释）再更新镜像，rollout 完成 `/healthz` 200。
+- 说明：本修复只对**新建/派生**的包生效，存量 `packages/7`、`packages/8` 仍缺 `skills/`，需手工补目录或重建包。
