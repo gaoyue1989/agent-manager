@@ -22,7 +22,7 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 | 六、同步源独立目标服务 | 2026-12-22 | `nacos-skill-sync-multi-source`（未合并 master） | `22a553e4`，部署清单 `210ad05d` | 源表 `target_services` 与幂等回填、`/config` 每源 `targetServices`（0–20、跨源互斥、旧请求兼容）、`/runtime` schemaVersion 4 每源 `targets` 与顶层并集、同步器按源目标隔离/空目标源跳过/目标维度同名冲突、前端源卡片内嵌目标多选与归属列、e2e 33 场景（S30–S32） | 已部署（backend v8 / syncer 0.1.4 / frontend v12） |
 | 七、同步源自定义名称 | 2026-12-23 | `nacos-skill-sync-multi-source`（未合并 master） | `a689bf11`，部署清单 `bc8f79fd` | 源表 `name`（≤64 字符、非空唯一、空则默认显示 `同步源 #N`）、`/config` 读写 `sources[].name`（缺失保留旧名、空串清空）、`/runtime` 不暴露名称、页面源卡片名称输入与标题/绑定/生效目标归属展示、e2e mock 名称契约、单测与文档 | 已部署（backend v9 / frontend v13） |
 | 八、逐源保存与目标服务可空 | 2026-12-23 | `nacos-skill-sync-multi-source`（未合并 master） | `ed99c913` `a55911ac` `7cf72f7b` `dcec46ab` `cd12efbe`，部署清单见各提交 | 全局保存改每源卡片独立保存（单源校验/基线替换/草稿保留/删除即时持久化）；允许新建源、任意源及全源 0 目标（后端移除并集非空校验，前端同步放宽）；移除已选目标前确认；空目标提示与前后端/e2e mock 契约、单测和文档同步 | 已部署（backend v10 / frontend v18，syncer 保持 0.1.4） |
-| 九、控制台技能列表分页 | 2026-12-23 | `nacos-skill-sync-multi-source`（未合并 master） | 本次提交（见 §10） | 控制台 Agent 详情「技能」tab 的包级技能与用户级技能列表增加前端分页（默认 20 条/页，可选 10/20/50；页脚「共 N 条，第 X / Y 页」+ 上一页/下一页）；`paginateSkills` 纯函数、`SkillPager` 组件、测试与文档 | 已部署（frontend v19；backend v10 / syncer 0.1.4 不变） |
+| 九、控制台技能列表分页 | 2026-12-23 | `nacos-skill-sync-multi-source`（未合并 master） | `618d2d32`（见 §10） | 控制台 Agent 详情「技能」tab 的包级技能与用户级技能列表增加前端分页（默认 20 条/页，可选 10/20/50；页脚「共 N 条，第 X / Y 页」+ 上一页/下一页）；`paginateSkills` 纯函数、`SkillPager` 组件、测试与文档 | 已部署（frontend v19；backend v10 / syncer 0.1.4 不变） |
 
 ## 2. 阶段一：初始落地（2026-12-21）
 
@@ -355,6 +355,6 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 | backend cmd/config | `cmd/server/main.go`、`config/config.go` | 密钥回退链展开与配置项 |
 | 同步器 | `nacos-skill-sync/*.go`（`main/loop/control/cursor/proxy_client/gate/plan/push/zipcheck/discover/runtime_config/metrics` 及测试，新增 `multi_source_test.go`）、`README.md`、`Dockerfile` | 全量发现、运行时配置热重建、多源循环、按源目标隔离、目标维度同名冲突、15 项指标（第七期无改动） |
 | 前端 | `src/app/(admin)/admin/skill-sync/page.tsx`、`src/app/(console)/console/agents/[id]/page.tsx`、`src/app/(admin)/layout.tsx`、`src/components/ui.tsx`、`src/lib/api.ts`、`src/lib/skill-sync.ts`、`src/lib/skill-sync.test.mjs`、`src/lib/agent-skills.ts`、`src/lib/agent-skills.test.mjs`、`src/proxy.ts` | 管理页多源卡片 + 验证按钮 + 每源目标服务多选 + 同步源名称输入与展示 + 逐源保存/移除目标确认；控制台技能 tab 改调运行时 `/skills` 并支持分页（包级/用户级独立分页，10/20/50 可选） |
-| 部署物 | `manifests/nacos-skill-sync-deployment.yaml`、`charts/nacos-skill-sync/**`、`Makefile`、`manifests/platform.yaml`、`manifests/frontend.yaml` | Deployment/chart/构建目标/镜像标签（当前已部署 backend v10 / syncer 0.1.4 / frontend v19，清单提交 `bc8f79fd`、`dcec46ab`、`cd12efbe` 及第九期提交） |
+| 部署物 | `manifests/nacos-skill-sync-deployment.yaml`、`charts/nacos-skill-sync/**`、`Makefile`、`manifests/platform.yaml`、`manifests/frontend.yaml` | Deployment/chart/构建目标/镜像标签（当前已部署 backend v10 / syncer 0.1.4 / frontend v19，清单提交 `bc8f79fd`、`dcec46ab`、`cd12efbe` 及 `618d2d32`） |
 | e2e | `e2e/mock-skill-proxy.py`、`e2e/mock-skill-sync-control.py`、`e2e/nacos-skill-sync-e2e.sh`、`e2e/AGENTS.md` | 双 mock 与场景脚本（33 场景，含 S30–S32；mock `/config` 支持源 `name`）；其余多源场景 S33–S39 待补 |
 | 文档 | `README.md`、`nacos-skill-sync/README.md`、`docs/design/README.md`、本文件 | 根 README 注意事项、同步器运维手册、设计归档索引 |
