@@ -74,6 +74,8 @@ nacos-skill-proxy → Nacos AI skills
 
 平台访问 Nacos AI skills 的唯一通道是 `nacos-skill-proxy`（集群内默认地址 `http://nacos-skill-proxy.agent-platform.svc.cluster.local:18080`，由页面同步源 `proxyBaseUrl` 配置；env `NACOS_SYNC_PROXY_BASE_URL` 仅作无页面配置时的兜底，本环境部署清单已不配置）。代理只暴露只读 GET 接口，平台使用其中 3 个：列表、详情、下载。同步器 `nacos-skill-sync/proxy_client.go` 是唯一完整调用方（`List` / `Detail` / `Download`），backend 的 `POST /verify` 只调用列表（`skillsync_verify.go`）。代理本身不做调用方鉴权，网络层隔离是唯一防线。
 
+> 本地模拟环境搭建与验证（Nacos 3.2.2 启动/鉴权、`nacos-skill-proxy` 构建运行与实现说明、四个接口的完整契约与冒烟脚本、接入 agent-manager 同步源的端到端步骤）见 [nacos-skill-proxy-local-deploy-verify.md](../nacos-skill-proxy-local-deploy-verify.md)；接口摘要见 [nacos-skill-proxy-api.md](../nacos-skill-proxy-api.md)，工程说明见 [nacos-skill-proxy.md](../nacos-skill-proxy.md)。
+
 #### 2.2.1 通用约定
 
 | 项 | 约定 |
@@ -637,3 +639,9 @@ RunOnce(ctx)
 | 技能同步页游标分页与检索（第十二期） | 分支 `nacos-skill-sync-multi-source`：（见变更记录 §17） | **已构建部署（frontend v22；backend v11 / syncer 0.1.5 不变），分支尚未合并 master** | `filterSyncCursorsBySkillName` 纯函数、游标表技能名检索框、匹配条数与无匹配提示、前端分页（10/20/50 条/页）、单测与文档同步 |
 
 逐提交的文件清单、API 示例与测试证据见 [nacos-skill-sync-changes-261222.md](nacos-skill-sync-changes-261222.md)；环境变量全表、告警建议与故障处置见 [../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)。
+
+## 12. 附录：nacos-skill-proxy 本地部署与验证
+
+本地模拟/联调环境的完整部署与验证说明：**[nacos-skill-proxy-local-deploy-verify.md](../nacos-skill-proxy-local-deploy-verify.md)**。
+
+该文档包含：Nacos 3.2.2 本地 Docker 启动与鉴权初始化、`nacos-skill-proxy` 实现说明与配置项、四个只读接口的完整契约与 errcode、本地冒烟脚本与 curl 验证命令、以及接入 agent-manager（同步源配置、目标服务 S3 前提、同步器配置、预期日志与排查表）。配套接口文档见 [nacos-skill-proxy-api.md](../nacos-skill-proxy-api.md)，工程说明见 [nacos-skill-proxy.md](../nacos-skill-proxy.md)。
