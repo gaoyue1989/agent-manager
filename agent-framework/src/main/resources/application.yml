@@ -36,6 +36,9 @@ spring:
     baseline-version: 5
 
 agent:
+  buddy:
+    internal-token: ${BUDDY_INTERNAL_TOKEN:}
+    archive-enabled: ${BUDDY_ARCHIVE_ENABLED:false}
   config-dir: ${AGENT_CONFIG_DIR:}
   workspace-dir: ${AGENT_WORKSPACE_DIR:}
   llm:
@@ -393,6 +396,15 @@ agentscope:
     task-store-path: ${AGENT_PROTOCOL_TASK_STORE:}
     hitl-enabled: ${AGENT_PROTOCOL_HITL_ENABLED:true}
     streaming-enabled: ${AGENT_PROTOCOL_STREAMING_ENABLED:true}
+
+# buddy 连接器注册（默认关闭，非 buddy 运行时行为不变）
+buddy:
+  connector:
+    enabled: ${BUDDY_CONNECTOR_REGISTRY_ENABLED:false}
+    chat-internal-url: ${BUDDY_CHAT_INTERNAL_URL:}
+    internal-token: ${BUDDY_INTERNAL_TOKEN:}
+    request-timeout-ms: ${BUDDY_CONNECTOR_FETCH_TIMEOUT_MS:5000}
+    cache-ttl-seconds: ${BUDDY_CONNECTOR_CACHE_TTL_SECONDS:300}
 
 # Actuator 暴露面（skills-syncd D-5 判定打点依赖 /actuator/metrics）
 # prometheus：工具调用观测指标（oaf_tool_calls_total）拉取端点

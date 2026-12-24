@@ -264,4 +264,30 @@ class SessionMessageArchiveStateStoreTest {
         archiveStore = mock(SessionMessageStore.class);
         return new SessionMessageArchiveStateStore(delegate, archiveStore);
     }
+
+    @Test
+    void syntheticMessagesShouldBeSkippedInArchiveAndUserInput() {
+        var decorator = newDecorator();
+        var realUser = Msg.builder().id("m1").role(MsgRole.USER).textContent("hello").build();
+        var syntheticCont = Msg.builder().id("m2").role(MsgRole.USER)
+            .metadata(Map.of(StateDataParser.METADATA_SYNTHETIC, Boolean.TRUE, "kind", "continuation"))
+            .textContent(EmptyCompletionRecoveryHook.CONTINUATION_PROMPT).build();
+        var assistant = Msg.builder().id("m3").role(MsgRole.ASSISTANT).textContent("answer").build();
+        var state = AgentState.builder().sessionId("sess-1").userId("user-a")
+            .addMessage(realUser)
+            .addMessage(syntheticCont)
+            .addMessage(assistant)
+            .build();
+
+        decorator.save("user-a", "sess-1", "agent_state", state);
+
+        var records = capturedRecords();
+        assertEquals(2, records.size());
+        assertEquals("m1", records.get(0).msgId());
+        assertEquals("m3", records.get(1).msgId());
+
+        var storeForInput = mock(SessionMessageStore.class);
+        SessionMessageArchiveStateStore.archiveUserInput(storeForInput, "user-a:sess-1", List.of(syntheticCont));
+        verify(storeForInput, never()).archiveBatch(anyString(), anyList());
+    }
 }

@@ -677,6 +677,11 @@ class S3SkillSyncServiceTest {
             return row != null ? row.deletedSkillsJson : null;
         }
 
+        long skillRevision(String key) {
+            Row row = syncRows.get(key);
+            return row != null ? row.skillRevision : 0L;
+        }
+
         private static final class Row {
             String packageVersion = "";
             long skillRevision = 0L;
@@ -758,5 +763,96 @@ class S3SkillSyncServiceTest {
 
         assertTrue(fakeS3.objects.keySet().stream().anyMatch(k -> k.endsWith("dir-a/SKILL.md")));
         assertTrue(fakeS3.objects.keySet().stream().anyMatch(k -> k.endsWith("skill-b/SKILL.md")));
+    }
+
+    // ========== dirtyGeneration 代数机制（共享 PVC 技能清单丢失更新修复）==========
+
+    /** putManifest 计数（manifest 丢失更新回归的观测点） */
+    private static class CountingManifestStore extends ManifestCapableStore {
+        final java.util.concurrent.atomic.AtomicInteger manifestPuts =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+        @Override
+        public void putManifest(byte[] jsonBytes) throws IOException {
+            manifestPuts.incrementAndGet();
+            super.putManifest(jsonBytes);
+        }
+    }
+
+    private static java.util.concurrent.atomic.AtomicBoolean dirtyFlagOf(S3SkillSyncService sync)
+            throws NoSuchFieldException, IllegalAccessException {
+        var dirtyField = S3SkillSyncService.class.getDeclaredField("manifestDirty");
+        dirtyField.setAccessible(true);
+        return (java.util.concurrent.atomic.AtomicBoolean) dirtyField.get(sync);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> parseManifest(byte[] bytes) throws IOException {
+        return new com.fasterxml.jackson.databind.ObjectMapper().readValue(bytes, Map.class);
+    }
+
+    /**
+     * 并发脏写命中 prepare 窗口 → 代数失配 → 本次发布必须整体丢弃：
+     * 不写 manifest、不推进 appliedRevision、不递增 DB skillRevision，且保持 dirty
+     *（否则另一副本的并发变更被本次旧快照覆盖 = 丢失更新）。
+     */
+    @Test
+    void pollAndSyncShouldDiscardReconcileWhenDirtyGenerationChangesDuringPrepare() throws Exception {
+        var fakeS3 = new CountingManifestStore();
+        var fakeDb = new InMemorySyncDb();
+        Path skillsDir = tempDir.resolve("dirty-race/skills");
+        var props = new SkillStorageProperties("s3", "", "v1", "", "", "", "bucket", "dirty-race-svc", 0L, "merge");
+        var sync = new S3SkillSyncService(fakeS3, fakeDb.dataSource(), DbTableNames.unprefixed(), props,
+            skillsDir, null, providerOf(null));
+        sync.syncOnStartup();
+        assertEquals(1, fakeS3.manifestPuts.get(), "启动期无并发应完成一次发布");
+        writeSkill(skillsDir, "alpha", "---\nname: alpha\n---\nalpha body", false);
+
+        // 上一拍发布失败置脏（reconcile 触发前提），随后 supplier 在 prepare 窗口内被调
+        //（dirtyGeneration 捕获之后）再次 markManifestDirty——确定性复现并发脏写 → 代数失配
+        sync.markManifestDirty();
+        sync.setDisabledSkillsSupplier(() -> {
+            sync.markManifestDirty();
+            return Set.of();
+        });
+
+        sync.pollAndSync();
+
+        assertEquals(1, fakeS3.manifestPuts.get(),
+            "代数失配必须丢弃本次发布，不得再写 manifest");
+        assertEquals(0, ((Number) parseManifest(fakeS3.lastManifestBytes).get("version")).intValue(),
+            "manifest 仍应为启动期的 version 0");
+        assertTrue(dirtyFlagOf(sync).get(),
+            "代数失配后必须保持 dirty（下一拍对账重发布，不得静默丢脏）");
+        assertEquals(0L, sync.appliedRevision(), "丢弃路径不得推进 appliedRevision");
+        assertEquals(0L, fakeDb.skillRevision("bucket/dirty-race-svc"),
+            "丢弃路径不得递增 DB skillRevision");
+    }
+
+    /**
+     * 无并发脏写 → 干净重发布：revision 推进（skillRevision+1）、manifest 落新版本、脏位清除。
+     */
+    @Test
+    void pollAndSyncShouldRepublishAndClearDirtyWhenNoConcurrentChange() throws Exception {
+        var fakeS3 = new CountingManifestStore();
+        var fakeDb = new InMemorySyncDb();
+        Path skillsDir = tempDir.resolve("dirty-clean/skills");
+        var props = new SkillStorageProperties("s3", "", "v1", "", "", "", "bucket", "dirty-clean-svc", 0L, "merge");
+        var sync = new S3SkillSyncService(fakeS3, fakeDb.dataSource(), DbTableNames.unprefixed(), props,
+            skillsDir, null, providerOf(null));
+        sync.syncOnStartup();
+        assertEquals(1, fakeS3.manifestPuts.get());
+        writeSkill(skillsDir, "alpha", "---\nname: alpha\n---\nalpha body", false);
+
+        sync.markManifestDirty();
+        sync.pollAndSync();
+
+        assertEquals(2, fakeS3.manifestPuts.get(), "无并发脏写时必须完成重发布");
+        assertEquals(1, ((Number) parseManifest(fakeS3.lastManifestBytes).get("version")).intValue(),
+            "重发布版本应为 DB skillRevision+1");
+        assertEquals(1L, sync.appliedRevision(), "重发布推进 appliedRevision 到新版本");
+        assertEquals(1L, fakeDb.skillRevision("bucket/dirty-clean-svc"),
+            "DB skillRevision 同步递增");
+        assertFalse(dirtyFlagOf(sync).get(), "发布完成后必须清脏");
     }
 }

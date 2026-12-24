@@ -104,7 +104,7 @@ curl -s -N -X POST http://localhost:8100/threads/chat \
 
 - **校验与错误码**：非对象或空对象返回 SSE error 帧 `invalid_output_schema`；超过 32KB 返回 `output_schema_too_large`；与 `presetTurn` 同传返回 `preset_turn_conflict`。
 - **SSE 结构化输出帧**：模型产出结构化结果后，服务端在 `AGENT_RESULT` 之后、`AGENT_END` 之前追加合成帧 `{"type":"structured_output","session_id":"...","data":{...}}`，该帧经 EventBus 落库并支持 `/subscribe` 回放；`TEXT_BLOCK_DELTA` 等常规流式事件照常下发。
-- **参数兼容与 HITL 行为**：`model`、`skills`、`tools`、`systemPrompt`、`fileIds` 在 `outputSchema` 轮次均照常生效；若本轮命中需人工确认（ASK）的工具，服务端会正常写入确认上下文并下发 `permission_ask` 帧，用户通过 `/confirm` 或 `/confirm-stream` 批准/拒绝后继续会话（确认恢复轮按常规对话执行，不再重新施加 `outputSchema` 约束）。
+- **参数兼容与 HITL 行为**：`model`、`skills`、`tools`、`systemPrompt`、`fileIds` 在 `outputSchema` 轮次均照常生效；若本轮命中需人工确认（ASK）的工具，服务端会正常写入确认上下文并下发 `permission_ask` 帧，用户通过 `/confirm` 或 `/confirm-stream` 批准/拒绝后继续会话（确认恢复轮会沿用快照的 `outputSchema`——确认上下文已随 `confirm_context.output_schema`（Flyway `V30__confirm_context_output_schema.sql`）持久化，`/confirm` 与 `/confirm-stream` 恢复轮均重新按该 Schema 施加结构化输出约束）。
 - **Debug Console 快捷调试**：在 `{Endpoint}/debug/` 的 **Chat** 面板可在「Output Schema (JSON, 可选)」输入框填入 JSON Schema，流式结果中会单独高亮展示 `Structured Output` 卡片。
 
 ---

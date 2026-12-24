@@ -946,4 +946,114 @@ class AgentRuntimeServiceHitlTest {
 
         verify(confirmContextStore).put(eq("acme-test-agent__t1"), anyList(), any(), any(), any(), any());
     }
+    @Test
+    void storeConfirmContextShouldPersistConnectorsSnapshot() {
+        when(confirmContextStore.findUnconsumedRemote(anyString())).thenReturn(List.of());
+        var connectors = List.of(
+            new io.agentmanager.framework.connector.ConnectorSpec("jira", "1.2.0"));
+        service.storeConfirmContext(SID, askEvent("reply-1", toolUseBlock("call-1")),
+            List.of("ops"), "prompt", "{}", connectors);
+        verify(confirmContextStore).put(eq("acme-test-agent__t1"), anyList(), eq("reply-1"),
+            any(), any(), eq(List.of("ops")), eq("prompt"), eq("{}"), eq(connectors));
+    }
+
+    @Test
+    void pendingTurnConnectorsShouldPreferUnconsumedThenFallbackConsumed() {
+        var connectors = List.of(new io.agentmanager.framework.connector.ConnectorSpec("jira", "1.2.0"));
+        var row = new ConfirmContextStore.PendingConfirm(
+            "acme-test-agent__t1", ConfirmContextStore.LOCAL_KEY, "reply-1",
+            List.of(toolUseBlock("call-1")), Instant.now(), null, null, null,
+            List.of("ops"), null, null, connectors);
+        when(confirmContextStore.findPending("acme-test-agent__t1", ConfirmContextStore.LOCAL_KEY))
+            .thenReturn(java.util.Optional.of(row));
+        assertEquals(connectors, service.pendingTurnConnectors(SID));
+
+        when(confirmContextStore.findPending("acme-test-agent__t1", ConfirmContextStore.LOCAL_KEY))
+            .thenReturn(java.util.Optional.empty());
+        when(confirmContextStore.findLastConsumedLocal("acme-test-agent__t1"))
+            .thenReturn(java.util.Optional.of(row));
+        assertEquals(connectors, service.pendingTurnConnectors(SID));
+    }
+
+    @Test
+    void resumeConfirmShouldRestoreConnectorsSnapshotIntoResumeMessage() {
+        var connectors = List.of(new io.agentmanager.framework.connector.ConnectorSpec("jira", "1.2.0"));
+        var tableBlock = new ToolUseBlock("call-1", "mcp__jira__v1-2-0__search",
+            Map.of("q", "x"), null, null, io.agentscope.core.message.ToolCallState.ASKING);
+        when(confirmContextStore.findPending(anyString())).thenReturn(
+            java.util.Optional.of(new ConfirmContextStore.PendingConfirm(
+                "acme-test-agent__t1", ConfirmContextStore.LOCAL_KEY, "reply-1",
+                List.of(tableBlock), Instant.now(), null, null, null,
+                List.of("ops"), "prompt", null, connectors)));
+        when(agent.streamEvents(anyList(), any(RuntimeContext.class))).thenReturn(Flux.empty());
+        var svc = new AgentRuntimeService(OAF, agent, List.of(), confirmContextStore);
+
+        svc.resumeWithConfirmEvents(SID, null, List.of(
+            Map.<String, Object>of("tool_call_id", "call-1", "confirmed", true)), null)
+            .collectList().block();
+
+        @SuppressWarnings("unchecked")
+        var captor = org.mockito.ArgumentCaptor.forClass((Class<List<Msg>>) (Class<?>) List.class);
+        verify(agent).streamEvents(captor.capture(), any(RuntimeContext.class));
+        var metadata = captor.getValue().get(0).getMetadata();
+        assertEquals(connectors, metadata.get(ConnectorToolFilterMiddleware.METADATA_CONNECTORS_KEY));
+        assertEquals(List.of("ops"), metadata.get(SkillFilterMiddleware.METADATA_SKILLS_KEY));
+        assertEquals("prompt", metadata.get(TurnSystemPromptMiddleware.METADATA_SYSTEM_PROMPT_KEY));
+    }
+
+
+    // ---------- V30 structured_output 恢复消费（confirm_context.output_schema） ----------
+
+    /**
+     * 挂起轮带 output_schema：同步恢复必须走 streamStructured（本测试未装配 sessionModelResolver
+     * → activeModel==null → StructuredEventBridge 直接委托 HarnessAgent 四参 stream 重载），
+     * 并把 AGENT_RESULT 消息上的 _structured_output metadata 透出为 structured_output 字段；
+     * 不得再走普通 call。
+     */
+    @Test
+    void resumeWithConfirmShouldReturnStructuredOutputWhenSchemaPersisted() {
+        var row = new ConfirmContextStore.StoredRow(
+            List.of(toolUseBlock("call-1")), "reply-1", Instant.now(), null, null, null, null,
+            "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}");
+        when(confirmContextStore.consume(anyString())).thenReturn(row);
+        var resultMsg = Msg.builder()
+            .role(io.agentscope.core.message.MsgRole.ASSISTANT)
+            .metadata(Map.of("_structured_output", Map.of("city", "上海")))
+            .build();
+        when(agent.stream(anyList(), any(io.agentscope.core.agent.StreamOptions.class),
+            any(com.fasterxml.jackson.databind.JsonNode.class), any(RuntimeContext.class)))
+            .thenReturn(Flux.just(new io.agentscope.core.agent.Event(
+                io.agentscope.core.agent.EventType.AGENT_RESULT, resultMsg, true)));
+
+        var result = service.resumeWithConfirm(SID, null,
+            List.of(Map.of("tool_call_id", "call-1", "confirmed", true)));
+
+        assertEquals(Map.of("city", "上海"), result.get("structured_output"),
+            "恢复结果必须透出挂起轮 schema 约束下的结构化数据");
+        verify(agent).stream(anyList(), any(io.agentscope.core.agent.StreamOptions.class),
+            any(com.fasterxml.jackson.databind.JsonNode.class), any(RuntimeContext.class));
+        verify(agent, never()).call(anyList(), any(RuntimeContext.class));
+    }
+
+    /**
+     * 持久化的 output_schema 是坏 JSON：恢复段必须吞掉解析失败（仅 warn）回落普通事件流，
+     * 既不报错中断、也不触发结构化 stream——恢复链路不能因 schema 损坏而不可用。
+     */
+    @Test
+    void resumeWithConfirmEventsShouldFallBackToPlainStreamWhenPersistedSchemaInvalid() {
+        var row = new ConfirmContextStore.StoredRow(
+            List.of(toolUseBlock("call-1")), "reply-1", Instant.now(), null, null, null, null, "{bad");
+        when(confirmContextStore.consume(anyString())).thenReturn(row);
+        when(agent.streamEvents(anyList(), any(RuntimeContext.class))).thenReturn(Flux.empty());
+
+        var events = service.resumeWithConfirmEvents(SID, null,
+            List.of(Map.of("tool_call_id", "call-1", "confirmed", true)))
+            .collectList().block();
+
+        assertNotNull(events);
+        assertTrue(events.isEmpty());
+        verify(agent).streamEvents(anyList(), any(RuntimeContext.class));
+        verify(agent, never()).stream(anyList(), any(io.agentscope.core.agent.StreamOptions.class),
+            any(com.fasterxml.jackson.databind.JsonNode.class), any(RuntimeContext.class));
+    }
 }

@@ -121,6 +121,10 @@
   "structured": {
    "marker": "[E2E:structured]",
    "calls": 2
+  },
+  "hitl-structured": {
+   "marker": "[E2E:hitl:structured-submit]",
+   "calls": 3
   }
  },
  "sandbox": [

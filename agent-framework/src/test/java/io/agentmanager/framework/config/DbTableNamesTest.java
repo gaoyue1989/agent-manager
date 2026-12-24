@@ -59,6 +59,7 @@ class DbTableNamesTest {
         assertEquals("remote_task_registry", names.remoteTaskRegistry());
         assertEquals("session_context", names.sessionContext());
         assertEquals("skill_state", names.skillState());
+        assertEquals("session_archive_ack", names.sessionArchiveAck());
         assertEquals("flyway_schema_history", names.flywaySchemaHistory());
         assertSame(DbTableNames.unprefixed(), DbTableNames.of(null));
     }
@@ -71,6 +72,7 @@ class DbTableNamesTest {
         assertEquals("oaf_demo_agent_state", names.agentState());
         assertEquals("oaf_demo_agent_fs", names.agentFs());
         assertEquals("oaf_demo_session_user", names.resolve("session_user"));
+        assertEquals("oaf_demo_session_archive_ack", names.sessionArchiveAck());
         assertEquals("oaf_demo_flyway_schema_history", names.flywaySchemaHistory());
         assertThrows(IllegalArgumentException.class, () -> names.resolve("unknown_table"));
     }
@@ -133,6 +135,7 @@ class DbTableNamesTest {
         new UiContextStore(ds, names).findBySession("u1:s1");
         new RemoteTaskRegistryStore(ds, names).findEndpoint("s1", "t1");
         new SessionMessageStore(ds, names).deleteBySession("s1");
+        new io.agentmanager.framework.service.SessionArchiveAckStore(ds, names).getAckId("s1");
         new SessionContextStore(ds, 1000, names).deleteBySession("s1");
         var sbs = new SandboxBindingStore(ds, names);
         sbs.findBySessionId("s1");
@@ -176,6 +179,7 @@ class DbTableNamesTest {
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_tool_audit_log")));
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_guard_judge_log")));
         assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_global_skill_sync")));
+        assertTrue(sqls.stream().anyMatch(s -> s.contains("ag_one_session_archive_ack")));
     }
 
     @Test

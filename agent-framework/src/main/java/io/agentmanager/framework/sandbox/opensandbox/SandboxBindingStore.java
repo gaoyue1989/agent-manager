@@ -130,7 +130,7 @@ public class SandboxBindingStore {
      * affected=0 → 绑定已被他副本改绑或懒剔除，调用方放弃复用视同 miss。
      */
     public boolean touchOnReuse(long id, String sessionId) {
-        String sql = "UPDATE " + tableNames.sandboxBinding() + " SET updated_at = NOW(3) "
+        String sql = "UPDATE " + tableNames.sandboxBinding() + " SET idle_marked_at = NULL, updated_at = NOW(3) "
             + "WHERE id = ? AND session_id = ? AND sandbox_id NOT LIKE 'pending:%'";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -344,7 +344,7 @@ public class SandboxBindingStore {
      */
     public List<BindingRow> listLive(String userKey, int graceSeconds) {
         String sql = "SELECT id, user_key, session_id, sandbox_id, expires_at, updated_at, "
-            + "(updated_at >= DATE_SUB(NOW(3), INTERVAL ? SECOND)) AS fresh "
+            + "(updated_at >= DATE_SUB(NOW(3), INTERVAL ? SECOND) AND idle_marked_at IS NULL) AS fresh "
             + "FROM " + tableNames.sandboxBinding() + " WHERE user_key = ? AND expires_at >= NOW(3) "
             + "AND sandbox_id NOT LIKE 'pending:%' ORDER BY expires_at ASC";
         try (Connection conn = dataSource.getConnection();
@@ -368,7 +368,7 @@ public class SandboxBindingStore {
      * P3 占位写一旦先提交，updated_at 已变 → affected=0（终审 d2 互斥证明）。
      */
     public boolean rebind(long id, String fromSessionId, String toSessionId, String expectedUpdatedAt) {
-        String sql = "UPDATE " + tableNames.sandboxBinding() + " SET session_id = ?, updated_at = NOW(3) "
+        String sql = "UPDATE " + tableNames.sandboxBinding() + " SET session_id = ?, idle_marked_at = NULL, updated_at = NOW(3) "
             + "WHERE id = ? AND session_id = ? AND updated_at = ?";
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -445,10 +445,34 @@ public class SandboxBindingStore {
         }
     }
 
+    public void markIdle(String sessionId) {
+        String sql = "UPDATE " + tableNames.sandboxBinding() + " SET idle_marked_at = NOW(3) "
+            + "WHERE session_id = ? AND sandbox_id NOT LIKE 'pending:%'";
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, sessionId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new DataAccessException("markIdle failed: " + e.getMessage(), e);
+        }
+    }
+
+    public void markInUse(String sessionId) {
+        String sql = "UPDATE " + tableNames.sandboxBinding() + " SET idle_marked_at = NULL, updated_at = NOW(3) "
+            + "WHERE session_id = ? AND sandbox_id NOT LIKE 'pending:%'";
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, sessionId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new DataAccessException("markInUse failed: " + e.getMessage(), e);
+        }
+    }
+
     /** debug 绑定表（§4.8）：跨副本聚合 + turn_running 派生（turn_lease JOIN + updated_at 新鲜度） */
     public List<BindingRow> listAll(int graceSeconds, int limit) {
         String sql = "SELECT b.id, b.user_key, b.session_id, b.sandbox_id, b.expires_at, b.updated_at, "
-            + "(b.updated_at >= DATE_SUB(NOW(3), INTERVAL ? SECOND) OR t.session_id IS NOT NULL) AS fresh "
+            + "((b.updated_at >= DATE_SUB(NOW(3), INTERVAL ? SECOND) AND b.idle_marked_at IS NULL) OR t.session_id IS NOT NULL) AS fresh "
             + "FROM " + tableNames.sandboxBinding() + " b "
             + "LEFT JOIN " + tableNames.turnLease() + " t ON t.session_id COLLATE utf8mb4_unicode_ci = b.session_id COLLATE utf8mb4_unicode_ci AND t.expires_at > NOW(3) "
             + "ORDER BY b.updated_at DESC LIMIT " + Math.max(1, limit);

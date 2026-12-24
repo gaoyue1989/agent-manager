@@ -121,6 +121,26 @@ class SessionContextStoreTest {
     }
 
     @Test
+    void upsertBindsNativeProtocolByDefault() throws Exception {
+        ownedBy("u-1");
+        when(entryRows.next()).thenReturn(false);
+
+        store.upsert("s-1", "u-1", "headline", null, "abc");
+
+        verify(claim).setString(3, SessionUserStore.PROTOCOL_NATIVE);
+    }
+
+    @Test
+    void upsertBindsRequestedProtocolWhenClaimingNewSession() throws Exception {
+        ownedBy("u-1");
+        when(entryRows.next()).thenReturn(false);
+
+        store.upsert("s-new", "u-1", "headline", null, "abc", SessionUserStore.PROTOCOL_AGUI);
+
+        verify(claim).setString(3, SessionUserStore.PROTOCOL_AGUI);
+    }
+
+    @Test
     void upsertReplacesSameKeyAndKeepsOtherEntries() throws Exception {
         ownedBy("u-1");
         when(entryRows.next()).thenReturn(true, true, false);

@@ -25,6 +25,12 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import io.agentmanager.framework.config.AgentManagerProperties;
+import io.agentmanager.framework.connector.ConnectorException;
+import io.agentmanager.framework.connector.ConnectorMaterial;
+import io.agentmanager.framework.connector.ConnectorSpec;
+import io.agentmanager.framework.connector.ConnectorSpecs;
+import io.agentmanager.framework.connector.DynamicConnectorService;
+import io.agentmanager.framework.service.ConnectorToolFilterMiddleware;
 import io.agentmanager.framework.service.AgentRuntimeService;
 import io.agentmanager.framework.service.FileAssetStore;
 import io.agentmanager.framework.service.McpToolRegistrar;
@@ -138,6 +144,9 @@ public class AguiRunController {
     @Autowired(required = false)
     private io.agentmanager.framework.service.RemoteConfirmBridge remoteConfirmBridge;
 
+    @Autowired(required = false)
+    private DynamicConnectorService dynamicConnectorService;
+
     private final java.util.concurrent.ConcurrentHashMap<String, String> toolCallNames =
         new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -184,17 +193,25 @@ public class AguiRunController {
     public record AguiRunRequest(String threadId, String runId, List<AguiMessageDTO> messages,
                                  List<AguiResumeDTO> resume, Map<String, Object> forwardedProps,
                                  List<String> fileIds, String model, List<String> skills,
-                                 List<Object> tools, String systemPrompt) {
+                                 List<Object> tools, String systemPrompt,
+                                 List<ConnectorSpec> connectors) {
         public AguiRunRequest(String threadId, String runId, List<AguiMessageDTO> messages,
                               List<AguiResumeDTO> resume) {
-            this(threadId, runId, messages, resume, null, null, null, null, null, null);
+            this(threadId, runId, messages, resume, null, null, null, null, null, null, null);
         }
 
         public AguiRunRequest(String threadId, String runId, List<AguiMessageDTO> messages,
                               List<AguiResumeDTO> resume, Map<String, Object> forwardedProps,
                               List<String> fileIds, String model, List<String> skills,
                               List<Object> tools) {
-            this(threadId, runId, messages, resume, forwardedProps, fileIds, model, skills, tools, null);
+            this(threadId, runId, messages, resume, forwardedProps, fileIds, model, skills, tools, null, null);
+        }
+
+        public AguiRunRequest(String threadId, String runId, List<AguiMessageDTO> messages,
+                              List<AguiResumeDTO> resume, Map<String, Object> forwardedProps,
+                              List<String> fileIds, String model, List<String> skills,
+                              List<Object> tools, String systemPrompt) {
+            this(threadId, runId, messages, resume, forwardedProps, fileIds, model, skills, tools, systemPrompt, null);
         }
     }
 
@@ -243,7 +260,7 @@ public class AguiRunController {
             requestHeaders, mcpToolRegistrar != null ? mcpToolRegistrar.getForwardHeaderNames() : null);
 
         if (body.resume() != null && !body.resume().isEmpty()) {
-            return resumeRun(threadId, runId, userId, body.resume(), forwardedPrefix, forwardHeaders);
+            return resumeRun(threadId, runId, userId, body.resume(), forwardedPrefix, forwardHeaders, requestHeaders);
         }
 
         List<String> fileIds = resolveStringList(body.forwardedProps(), "fileIds", body.fileIds());
@@ -251,6 +268,12 @@ public class AguiRunController {
         List<String> skills = resolveStringList(body.forwardedProps(), "skills", body.skills());
         List<String> tools = resolveTools(body.forwardedProps(), body.tools());
         String rawSystemPrompt = resolveString(body.forwardedProps(), "systemPrompt", body.systemPrompt());
+        final List<ConnectorSpec> connectors;
+        try {
+            connectors = resolveConnectors(body.forwardedProps(), body.connectors());
+        } catch (ConnectorException e) {
+            return Flux.just(runErrorSSE(threadId, runId, e.errorMessage()));
+        }
 
         String text = extractLatestUserText(body.messages());
         if ((text == null || text.isBlank()) && (fileIds == null || fileIds.isEmpty())) {
@@ -284,7 +307,14 @@ public class AguiRunController {
             }
         }
 
-        sessionUserStore.upsert(threadId, userId, SessionUserStore.PROTOCOL_AGUI);
+        if (connectors != null && !connectors.isEmpty()) {
+            try {
+                var materials = resolveConnectorMaterials(connectors);
+                registerConnectors(threadId, materials);
+            } catch (ConnectorException e) {
+                return Flux.just(runErrorSSE(threadId, runId, e.errorMessage()));
+            }
+        }
 
         if (sandboxLifecycle != null) {
             var quotaReject = sandboxLifecycle.precheck(userId, threadId);
@@ -294,6 +324,8 @@ public class AguiRunController {
                 return Flux.just(runErrorSSE(threadId, runId, quotaReject.sseFrameJson()));
             }
         }
+
+        sessionUserStore.upsert(threadId, userId, SessionUserStore.PROTOCOL_AGUI);
 
         if (modelProvided) {
             sessionUserStore.upsertModel(threadId,
@@ -305,7 +337,7 @@ public class AguiRunController {
         }
 
         return newRun(threadId, runId, userId, text == null ? "" : text,
-            fileIds, skills, tools, effectiveSystemPrompt, forwardedPrefix, forwardHeaders);
+            fileIds, skills, tools, connectors, effectiveSystemPrompt, forwardedPrefix, forwardHeaders);
     }
 
     static String extractLatestUserText(List<AguiMessageDTO> messages) {
@@ -380,9 +412,52 @@ public class AguiRunController {
         return list;
     }
 
+    static List<ConnectorSpec> resolveConnectors(Map<String, Object> forwardedProps,
+                                                List<ConnectorSpec> fallback) {
+        if (forwardedProps != null && forwardedProps.containsKey("connectors")) {
+            return ConnectorSpecs.fromRaw(forwardedProps.get("connectors"));
+        }
+        return ConnectorSpecs.validate(fallback);
+    }
+
+    private List<ConnectorMaterial> resolveConnectorMaterials(List<ConnectorSpec> specs) {
+        if (dynamicConnectorService == null) {
+            throw new ConnectorException("connector_registry_disabled", "连接器注册中心未启用");
+        }
+        return dynamicConnectorService.resolve(specs);
+    }
+
+    private void registerConnectors(String sessionId, List<ConnectorMaterial> materials) {
+        if (materials == null || materials.isEmpty()) {
+            return;
+        }
+        if (dynamicConnectorService == null) {
+            throw new ConnectorException("connector_registry_disabled", "连接器注册中心未启用");
+        }
+        dynamicConnectorService.ensureRegistered(runtimeService.getAgent(sessionId), materials);
+    }
+
+    private io.agentmanager.framework.mcp.ChatRequestHeaders mergeForwardHeaders(
+            io.agentmanager.framework.mcp.ChatRequestHeaders base,
+            HttpHeaders requestHeaders,
+            List<ConnectorMaterial> materials) {
+        if (materials == null || materials.isEmpty() || dynamicConnectorService == null) {
+            return base;
+        }
+        var extra = io.agentmanager.framework.mcp.ChatRequestHeaders.capture(
+            requestHeaders, dynamicConnectorService.forwardHeaderNames(materials));
+        if (extra.headers().isEmpty()) {
+            return base;
+        }
+        var merged = new java.util.LinkedHashMap<String, String>(base.headers());
+        merged.putAll(extra.headers());
+        return new io.agentmanager.framework.mcp.ChatRequestHeaders(Map.copyOf(merged));
+    }
+
     private Flux<ServerSentEvent<String>> newRun(String threadId, String runId, String userId,
                                                  String text, List<String> fileIds,
                                                  List<String> skills, List<String> tools,
+                                                 List<ConnectorSpec> connectors,
                                                  String effectiveSystemPrompt,
                                                  String forwardedPrefix,
                                                  io.agentmanager.framework.mcp.ChatRequestHeaders forwardHeaders) {
@@ -554,6 +629,9 @@ public class AguiRunController {
                 if (tools != null) {
                     msgMeta.put(ToolFilterMiddleware.METADATA_TOOLS_KEY, tools);
                 }
+                if (connectors != null) {
+                    msgMeta.put(ConnectorToolFilterMiddleware.METADATA_CONNECTORS_KEY, connectors);
+                }
                 if (effectiveSystemPrompt != null) {
                     msgMeta.put(io.agentmanager.framework.service.TurnSystemPromptMiddleware.METADATA_SYSTEM_PROMPT_KEY,
                         effectiveSystemPrompt);
@@ -604,7 +682,7 @@ public class AguiRunController {
                     .subscribe(
                         event -> handleEventAndEmit(event, threadId, runId, userId, lease, sink,
                             turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, codecCtx,
-                            turnBucketKeys, emittedFileIds, skills, effectiveSystemPrompt, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
+                            turnBucketKeys, emittedFileIds, skills, effectiveSystemPrompt, connectors, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
                         e -> {
                             log.warn("[agui] run stream error (sid={}): {}", threadId, e.getMessage());
                             emitStreamError(threadId, runId, lease, e);
@@ -640,7 +718,8 @@ public class AguiRunController {
     private Flux<ServerSentEvent<String>> resumeRun(String threadId, String runId, String userId,
                                                     List<AguiResumeDTO> resumes,
                                                     String forwardedPrefix,
-                                                    io.agentmanager.framework.mcp.ChatRequestHeaders forwardHeaders) {
+                                                    io.agentmanager.framework.mcp.ChatRequestHeaders forwardHeaders,
+                                                    HttpHeaders requestHeaders) {
         return Flux.<ServerSentEvent<String>>create(sink -> {
             List<Map<String, Object>> results;
             try {
@@ -677,6 +756,22 @@ public class AguiRunController {
             } catch (Exception e) {
                 sink.next(runErrorSSE(threadId, runId, e.getMessage() != null
                     ? e.getMessage() : e.getClass().getSimpleName()));
+                sink.complete();
+                return;
+            }
+
+            final java.util.List<ConnectorSpec> turnConnectors;
+            final io.agentmanager.framework.mcp.ChatRequestHeaders effectiveForwardHeaders;
+            try {
+                turnConnectors = runtimeService.pendingTurnConnectors(threadId);
+                List<ConnectorMaterial> turnMaterials = List.of();
+                if (turnConnectors != null && !turnConnectors.isEmpty()) {
+                    turnMaterials = resolveConnectorMaterials(turnConnectors);
+                    registerConnectors(threadId, turnMaterials);
+                }
+                effectiveForwardHeaders = mergeForwardHeaders(forwardHeaders, requestHeaders, turnMaterials);
+            } catch (ConnectorException e) {
+                sink.next(runErrorSSE(threadId, runId, e.errorMessage()));
                 sink.complete();
                 return;
             }
@@ -768,7 +863,7 @@ public class AguiRunController {
                 turnSkills = runtimeService.pendingTurnSkills(threadId);
                 turnSystemPrompt = runtimeService.pendingTurnSystemPrompt(threadId);
                 eventBus.beginTurn(threadId);
-                resumeFlux = runtimeService.resumeWithConfirmEvents(threadId, null, results, forwardHeaders);
+                resumeFlux = runtimeService.resumeWithConfirmEvents(threadId, null, results, effectiveForwardHeaders);
             } catch (Exception e) {
                 log.warn("[agui] resume setup failed, rolling back (sid={}): {}", threadId, e.getMessage());
                 if (turnStopWatcher != null) {
@@ -799,7 +894,7 @@ public class AguiRunController {
             resumeFlux.subscribe(
                 event -> handleEventAndEmit(event, threadId, runId, userId, lease, sink,
                     turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, codecCtx,
-                    turnBucketKeys, emittedFileIds, turnSkills, turnSystemPrompt, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
+                    turnBucketKeys, emittedFileIds, turnSkills, turnSystemPrompt, turnConnectors, forwardedPrefix, directReturnSignal, directReturnJoiner, stageProgress),
                 e -> {
                     log.warn("[agui] resume stream error (sid={}): {}", threadId, e.getMessage());
                     emitStreamError(threadId, runId, lease, e);
@@ -875,6 +970,7 @@ public class AguiRunController {
                                     java.util.Set<String> emittedFileIds,
                                     java.util.List<String> turnSkills,
                                     String turnSystemPrompt,
+                                    java.util.List<ConnectorSpec> turnConnectors,
                                     String forwardedPrefix,
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
                                     io.agentmanager.framework.service.DirectReturnDeltaJoiner directReturnJoiner,
@@ -960,7 +1056,12 @@ public class AguiRunController {
         if (event instanceof RequireUserConfirmEvent) {
             log.info("[agui] HITL permission_ask: sessionId={}, tools={}", sessionId,
                 ((RequireUserConfirmEvent) event).getToolCalls().stream().map(tc -> tc.getName()).toList());
-            runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt);
+            if (turnConnectors != null && !turnConnectors.isEmpty()) {
+                runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt,
+                    null, turnConnectors);
+            } else {
+                runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt);
+            }
             if (sandboxLifecycle != null) {
                 sandboxLifecycle.onConfirmHold(sessionId);
             }
@@ -1161,14 +1262,14 @@ public class AguiRunController {
     private void emitAutoPresentedSandboxOutputs(String sessionId, String replyId, String userId,
                                                  String forwardedPrefix, java.util.Set<String> emittedFileIds) {
         var delivery = fileDelivery();
-        for (var asset : sandboxOutputAutoPresenter.collectUnpresentedOutputs(sessionId, userId)) {
-            if (emittedFileIds != null && !emittedFileIds.add(asset.id())) {
+        for (var rawAsset : sandboxOutputAutoPresenter.collectUnpresentedOutputs(sessionId, userId)) {
+            var asset = delivery.resolveDelivery(rawAsset, sessionId, replyId, true);
+            if (asset == null || (emittedFileIds != null && !emittedFileIds.add(asset.id()))) {
                 continue;
             }
             var payload = delivery.buildFileReadyPayload(asset, forwardedPrefix);
             emitSyntheticAgui(sessionId, replyId, "file_ready",
                 AgentEventSseSerializer.payload(payload));
-            delivery.bindToSessionIfUnowned(asset, sessionId, replyId);
             log.info("[agui] auto-present file_ready emitted for {} (sid={})", asset.fileName(), sessionId);
         }
     }
@@ -1210,7 +1311,7 @@ public class AguiRunController {
             return;
         }
         var fileId = node.get("file_id").asText();
-        if (emittedFileIds != null && !emittedFileIds.add(fileId)) {
+        if (emittedFileIds != null && emittedFileIds.contains(fileId)) {
             return;
         }
         var fileName = node.has("file_name") && !node.get("file_name").isNull()
@@ -1218,17 +1319,28 @@ public class AguiRunController {
         var mimeType = node.has("mime_type") && !node.get("mime_type").isNull()
             ? node.get("mime_type").asText() : null;
         long size = node.has("size") ? node.get("size").asLong() : 0;
+        var existing = fileAssetStore != null ? fileAssetStore.get(fileId) : java.util.Optional.<FileAssetStore.FileAsset>empty();
+        if (existing != null && existing.isPresent()) {
+            var resolved = fileDelivery().resolveDelivery(existing.get(), sessionId, replyId, false);
+            if (resolved != null) {
+                fileId = resolved.id();
+                fileName = resolved.fileName();
+                mimeType = resolved.mimeType();
+                size = resolved.size();
+            }
+            if (sandboxOutputAutoPresenter != null && resolved != null) {
+                sandboxOutputAutoPresenter.markPresented(sessionId, resolved.workspacePath());
+            }
+        } else if (fileAssetStore != null) {
+            fileAssetStore.updateReplyId(fileId, replyId);
+            fileAssetStore.updateSessionId(fileId, sessionId);
+        }
+        if (emittedFileIds != null && !emittedFileIds.add(fileId)) {
+            return;
+        }
         var payload = fileDelivery().buildFileReadyPayload(fileId, fileName, mimeType, size, forwardedPrefix);
         emitSyntheticAgui(sessionId, replyId, "file_ready",
             AgentEventSseSerializer.payload(payload));
-        if (fileAssetStore != null) {
-            fileAssetStore.updateReplyId(fileId, replyId);
-            fileAssetStore.updateSessionId(fileId, sessionId);
-            if (sandboxOutputAutoPresenter != null) {
-                fileAssetStore.get(fileId).ifPresent(a ->
-                    sandboxOutputAutoPresenter.markPresented(sessionId, a.workspacePath()));
-            }
-        }
     }
 
     private void accumulatePresentFile(String toolCallId, String delta) {

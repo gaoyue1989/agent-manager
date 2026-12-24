@@ -625,4 +625,46 @@ class ConfirmControllerTest {
         assertEquals(404, ex.getStatusCode().value());
         verify(turnLeaseStore, never()).acquire(anyString(), any());
     }
+
+    @Test
+    void confirmStreamShouldEmitSyntheticStructuredOutputOnResume() {
+        // V30 恢复段合成帧：挂起轮带 output_schema 时，恢复流 AGENT_RESULT 携带的
+        // 结构化数据必须由 Controller 侧合成 structured_output 帧经 EventBus 广播
+        //（两个独立拦截点都要打桩：一参 findPending 喂 resume 消费的上下文，
+        //  二参 findPending 喂 pendingTurnOutputSchema/skills/systemPrompt）
+        var schemaJson = "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}";
+        var toolCall = ToolUseBlock.builder().id("call-1").name("get_weather")
+            .input(Map.of("city", "beijing")).build();
+        when(confirmContextStore.findPending(anyString())).thenReturn(
+            java.util.Optional.of(new ConfirmContextStore.PendingConfirm(
+                null, ConfirmContextStore.LOCAL_KEY, "reply-1", List.of(toolCall),
+                Instant.now(), null, null, null, null, null, schemaJson)));
+        when(confirmContextStore.findPending(anyString(), anyString())).thenReturn(
+            java.util.Optional.of(new ConfirmContextStore.PendingConfirm(
+                null, ConfirmContextStore.LOCAL_KEY, "reply-1", List.of(toolCall),
+                Instant.now(), null, null, null, null, null, schemaJson)));
+        var resultMsg = Msg.builder()
+            .role(io.agentscope.core.message.MsgRole.ASSISTANT)
+            .metadata(Map.of("_structured_output", Map.of("city", "上海")))
+            .build();
+        when(agent.stream(anyList(), any(io.agentscope.core.agent.StreamOptions.class),
+            any(com.fasterxml.jackson.databind.JsonNode.class),
+            any(io.agentscope.core.agent.RuntimeContext.class)))
+            .thenReturn(reactor.core.publisher.Flux.just(new io.agentscope.core.agent.Event(
+                io.agentscope.core.agent.EventType.AGENT_RESULT, resultMsg, true)));
+        when(turnLeaseStore.acquire(eq("t1"), any())).thenReturn("tok-so");
+        // append 返回合法 seq 才广播（见 confirmStreamShouldAcquireLeaseAndEmitEvents 既有约定）
+        when(eventStore.append(anyString(), anyString(), anyString(), anyString())).thenReturn(1);
+
+        var controller = new ConfirmController(runtimeService, turnLeaseStore, eventBus,
+            sessionUserStore, mcpToolRegistrar, remoteConfirmBridge);
+        var payloads = controller.confirmStream("t1", null, null, new ConfirmController.ConfirmRequest(List.of(
+                Map.of("tool_call_id", "call-1", "confirmed", true))))
+            .map(ServerSentEvent::data).collectList().block(Duration.ofSeconds(10));
+
+        assertNotNull(payloads);
+        assertTrue(payloads.stream().anyMatch(p -> p != null
+                && p.contains("\"type\":\"structured_output\"") && p.contains("上海")),
+            "恢复段必须合成 structured_output 帧: " + payloads);
+    }
 }

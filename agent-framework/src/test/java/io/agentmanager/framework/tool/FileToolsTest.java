@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -172,7 +173,7 @@ class FileToolsTest {
         verify(fileStorage).write(anyString(), any(), any(Long.class), anyString());
         // 验证 insert 时 sessionId 传 null（工具层不写 sessionId，由控制器层回写）
         var captor = org.mockito.ArgumentCaptor.forClass(FileAssetStore.FileAsset.class);
-        verify(fileAssetStore).insert(captor.capture());
+        verify(fileAssetStore).insert(captor.capture(), anyString(), eq(1));
         assertTrue(captor.getValue().sessionId() == null,
             "工具层 sessionId 应为 null，实际: " + captor.getValue().sessionId());
     }
@@ -270,7 +271,7 @@ class FileToolsTest {
     @Test
     void presentFileShouldRollbackStorageOnMetadataFailure() throws Exception {
         org.mockito.Mockito.doThrow(new IllegalStateException("db down"))
-            .when(fileAssetStore).insert(any(FileAssetStore.FileAsset.class));
+            .when(fileAssetStore).insert(any(FileAssetStore.FileAsset.class), any(), anyInt());
         var result = tools.presentFile(ctx(), "outputs/x.txt",
             Base64.getEncoder().encodeToString("x".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         assertTrue(result.contains("metadata write failed"), "落库失败应报错: " + result);
@@ -301,7 +302,7 @@ class FileToolsTest {
         assertFalse(storedName.contains("\uFFFD"), "字符边界截断不产生替换字符: " + storedName);
 
         var captor = org.mockito.ArgumentCaptor.forClass(FileAssetStore.FileAsset.class);
-        verify(fileAssetStore).insert(captor.capture());
+        verify(fileAssetStore).insert(captor.capture(), anyString(), eq(1));
         assertEquals(storedName, captor.getValue().fileName(),
             "登记 file_name 与 storageKey 段同源同截断");
         assertTrue(result.contains("\"file_name\":\"" + storedName + "\""),
@@ -452,7 +453,7 @@ class FileToolsTest {
         assertTrue(result.contains("\"file_id\""), "应登记成功: " + result);
 
         var captor = org.mockito.ArgumentCaptor.forClass(FileAssetStore.FileAsset.class);
-        verify(fileAssetStore).insert(captor.capture());
+        verify(fileAssetStore).insert(captor.capture(), anyString(), eq(1));
         assertEquals("alice", captor.getValue().userKey(),
             "落库 userKey 必须是反查到的规范用户键，而非网关 peer");
     }
@@ -468,7 +469,7 @@ class FileToolsTest {
             Base64.getEncoder().encodeToString("hi".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
 
         var captor = org.mockito.ArgumentCaptor.forClass(FileAssetStore.FileAsset.class);
-        verify(fileAssetStore).insert(captor.capture());
+        verify(fileAssetStore).insert(captor.capture(), anyString(), eq(1));
         assertEquals("alice", captor.getValue().userKey(),
             "反查未命中时回落 ctx.userId 原值（A2A/invoke 行为不变）");
     }
@@ -736,5 +737,47 @@ class FileToolsTest {
         var tooMany = java.util.stream.IntStream.range(0, 21).mapToObj(i -> "outputs/f" + i + ".txt").toList();
         var capRes = batchTools.presentFiles(ctx, tooMany);
         assertTrue(capRes.contains("exceeds 20 files limit"));
+    }
+
+    @Test
+    void presentFileShouldDeduplicateWhenSamePathAndContentHash() throws Exception {
+        var store = mock(io.agentmanager.framework.service.SessionUserStore.class);
+        when(store.findUserIdBySession("s1")).thenReturn("alice");
+        var t = toolsWithResolver(store);
+        var content = "same-content".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var sha = java.security.MessageDigest.getInstance("SHA-256").digest(content);
+        var hash = java.util.HexFormat.of().formatHex(sha);
+        var existingAsset = new FileAssetStore.FileAsset("existing-fid", "alice", "s1", "r1",
+            "report.txt", "outputs/report.txt", "text/plain", content.length, "local",
+            "generated/202612/existing-fid-report.txt", "generated", "injected", java.time.LocalDateTime.now());
+        when(fileAssetStore.findLatestGeneratedByPath("s1", "outputs/report.txt"))
+            .thenReturn(Optional.of(new FileAssetStore.VersionedAsset(existingAsset, hash, 1, null)));
+
+        var result = t.presentFile(ctx(), "outputs/report.txt", Base64.getEncoder().encodeToString(content));
+
+        assertTrue(result.contains("\"file_id\":\"existing-fid\""));
+        verify(fileAssetStore, never()).insert(any(), any(), anyInt());
+        verify(fileAssetStore, never()).supersede(anyString(), anyString());
+        verify(fileStorage).delete(anyString());
+    }
+
+    @Test
+    void presentFileShouldSupersedeAndBumpVersionWhenContentChanges() throws Exception {
+        var store = mock(io.agentmanager.framework.service.SessionUserStore.class);
+        when(store.findUserIdBySession("s1")).thenReturn("alice");
+        var t = toolsWithResolver(store);
+        var existingAsset = new FileAssetStore.FileAsset("v1-fid", "alice", "s1", "r1",
+            "report.txt", "outputs/report.txt", "text/plain", 4, "local",
+            "generated/202612/v1-fid-report.txt", "generated", "injected", java.time.LocalDateTime.now());
+        when(fileAssetStore.findLatestGeneratedByPath("s1", "outputs/report.txt"))
+            .thenReturn(Optional.of(new FileAssetStore.VersionedAsset(existingAsset, "oldhash", 1, null)));
+
+        var newContent = "updated-content".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var result = t.presentFile(ctx(), "outputs/report.txt", Base64.getEncoder().encodeToString(newContent));
+
+        var captor = org.mockito.ArgumentCaptor.forClass(FileAssetStore.FileAsset.class);
+        verify(fileAssetStore).insert(captor.capture(), anyString(), eq(2));
+        verify(fileAssetStore).supersede("v1-fid", captor.getValue().id());
+        assertTrue(result.contains(captor.getValue().id()));
     }
 }

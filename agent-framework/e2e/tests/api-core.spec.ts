@@ -109,6 +109,35 @@ test('ST1 outputSchema fallback 路径：structured_output 帧外泄、隐藏工
   expect(call.response_format, '系统模型 without_tools：隐藏工具走 fallback，wire 不得下发 response_format').toBeNull();
 });
 
+test('ST2 HITL 恢复段 structured_output：挂起轮 outputSchema 经 confirm_context 恢复，批准后恰一帧 structured_output、恢复轮 wire 不下发 response_format', async () => {
+  const app = await createConfirmedApp();
+  const sid = sessionIdFor(`st2-${uniq()}`);
+  const schema = { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] };
+  const ask = chat({ message: `[E2E:hitl:structured-submit](${app})`, userId: U, sessionId: sid, outputSchema: schema, timeoutMs: 90_000 });
+  await waitTerminal(ask);
+  expect(ask.terminal?.type).toBe('permission_ask');
+  const tcid = ((ask.terminal as Record<string, unknown>).tool_calls as Array<Record<string, unknown>>)[0].tool_call_id as string;
+
+  await new Promise(r => setTimeout(r, 800)); // 等 ASK 段租约释放（confirm 抢锁竞态，H2 同款）
+  const rec = confirmStream(sid, [{ tool_call_id: tcid, confirmed: true }], BASE, 120_000, U);
+  await waitTerminal(rec);
+  expect(rec.terminal?.type).toBe('done');
+
+  // V30 恢复段消费端：挂起轮 schema 随 confirm_context 持久化并恢复，恢复流 AGENT_RESULT
+  // 携带的结构化数据必须由 Controller 合成 structured_output 帧（恰一帧、data 与 fixture 一致）
+  const structuredFrames = rec.frames.filter(f => f.type === 'structured_output');
+  expect(structuredFrames.length, JSON.stringify(rec.frames.map(f => f.type))).toBe(1);
+  expect((structuredFrames[0] as Record<string, unknown>).data).toEqual({ city: '上海' });
+
+  // 恢复轮 wire 形态（ST1 同款排除法）：e2e 系统模型 without_tools → 恢复段同样走 fallback，
+  // wire 不得下发 response_format（隐藏 generate_response 工具经 tools 注入）
+  const resumeCall = await pollUntil(
+    async () => (await llmStats()).calls.find(c => c.scenario === 'hitl-structured' && (c.roles as string[]).at(-1) === 'tool'),
+    c => c !== undefined,
+  );
+  expect(resumeCall.response_format, '恢复轮 wire 不得下发 response_format（fallback 路径）').toBeNull();
+});
+
 test('S3 续会话上下文累积', async () => {
   const sid = sessionIdFor(`s3-${uniq()}`);
   const s1 = chat({ message: `[E2E:remember](琥珀-${uniq()})`, userId: U, sessionId: sid });
@@ -1119,13 +1148,13 @@ test.describe('FW3 Flyway V6 存量回填（baseline 升级路径，MEM 组同�
       const rows = await (await fetch(`${FW_BASE}/threads?userId=${encodeURIComponent(uid)}`)).json() as Array<Record<string, unknown>>;
       expect(rows.find(x => x.session_id === sidShared), `共享桶 ${uid} 不得回填（V6:51）`).toBeUndefined();
     }
-    // 升级路径契约钉：历史表恰为 baseline(5)+V6..V29——baseline-version 被抬高会在此红（V6 静默跳过形态）；
-    // 新增迁移（V30+）时同步扩展本期望列表，且新迁移必须像 V6..V29 一样幂等（本场景会在已应用库上重放）
+    // 升级路径契约钉：历史表恰为 baseline(5)+V6..V32——baseline-version 被抬高会在此红（V6 静默跳过形态）；
+    // 新增迁移（V33+）时同步扩展本期望列表，且新迁移必须像 V6..V32 一样幂等（本场景会在已应用库上重放）
     const conn = await openDb();
     try {
       const [hist] = await conn.query('SELECT version, success FROM flyway_schema_history ORDER BY installed_rank');
       const rows = hist as { version: string; success: number }[];
-      expect(rows.map(x => x.version)).toEqual(['5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30']);
+      expect(rows.map(x => x.version)).toEqual(['5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34']);
       expect(rows.every(x => x.success === 1), '迁移历史必须全 success').toBe(true);
     } finally { await conn.end(); }
   });

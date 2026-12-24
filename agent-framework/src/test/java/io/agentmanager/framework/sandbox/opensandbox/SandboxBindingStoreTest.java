@@ -174,7 +174,7 @@ class SandboxBindingStoreTest {
         // 终审 R2：touch 只写 updated_at=NOW(3)（expires_at 由 renew 响应回填）
         assertTrue(new SandboxBindingStore(dataSource).touchOnReuse(7L, "s1"));
         var sql = lastSql();
-        assertTrue(sql.contains("SET updated_at = NOW(3)"), sql);
+        assertTrue(sql.contains("SET idle_marked_at = NULL, updated_at = NOW(3)"), sql);
         assertFalse(sql.toUpperCase().contains("EXPIRES_AT"), "touch 不动 expires_at: " + sql);
         assertTrue(sql.contains("AND session_id = ?"));
     }
@@ -355,7 +355,7 @@ class SandboxBindingStoreTest {
         assertTrue(rows.get(0).fresh());
         var sql = sqls.get(0);
         assertTrue(sql.startsWith("SELECT id, user_key, session_id, sandbox_id, expires_at, updated_at, ")
-            && sql.contains("(updated_at >= DATE_SUB(NOW(3), INTERVAL ? SECOND)) AS fresh")
+            && sql.contains("(updated_at >= DATE_SUB(NOW(3), INTERVAL ? SECOND) AND idle_marked_at IS NULL) AS fresh")
             && sql.contains("AND expires_at >= NOW(3)")
             && sql.contains("AND sandbox_id NOT LIKE 'pending:%'")
             && sql.contains("ORDER BY expires_at ASC"), "listLive SQL（行龄过滤+DB 时钟 fresh）: " + sql);
@@ -523,4 +523,27 @@ class SandboxBindingStoreTest {
         }
     }
 
+
+    @Test
+    void markIdleAndMarkInUseGenerateExpectedSqlAndListLiveChecksIdleMarkedAt() throws Exception {
+        var store = new SandboxBindingStore(dataSource);
+        store.markIdle("sid-1");
+        assertEquals(
+            "UPDATE sandbox_binding SET idle_marked_at = NOW(3) WHERE session_id = ? AND sandbox_id NOT LIKE 'pending:%'",
+            lastSql());
+        store.markInUse("sid-1");
+        assertEquals(
+            "UPDATE sandbox_binding SET idle_marked_at = NULL, updated_at = NOW(3) WHERE session_id = ? AND sandbox_id NOT LIKE 'pending:%'",
+            lastSql());
+        mockEmptySelect();
+        store.listLive("user-1", 180);
+        assertTrue(lastSql().contains("AND idle_marked_at IS NULL) AS fresh"));
+        mockEmptySelect();
+        store.listAll(180, 50);
+        assertTrue(lastSql().contains("AND b.idle_marked_at IS NULL) OR t.session_id IS NOT NULL) AS fresh"));
+        store.touchOnReuse(1L, "sid-1");
+        assertTrue(lastSql().contains("SET idle_marked_at = NULL, updated_at = NOW(3)"));
+        store.rebind(1L, "sid-1", "sid-2", "2026-12-20 00:00:00.000");
+        assertTrue(lastSql().contains("SET session_id = ?, idle_marked_at = NULL, updated_at = NOW(3)"));
+    }
 }

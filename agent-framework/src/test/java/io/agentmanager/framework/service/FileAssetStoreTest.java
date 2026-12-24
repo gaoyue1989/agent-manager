@@ -57,12 +57,14 @@ class FileAssetStoreTest {
         verify(ps).setString(2, "alice");
         verify(ps).setString(3, "s1");
         verify(ps).setString(5, "a.csv");
-        verify(ps).setString(7, "text/csv");
-        verify(ps).setLong(8, 10);
-        verify(ps).setString(9, "local");
-        verify(ps).setString(10, "upload/k/id-1.csv");
-        verify(ps).setString(11, "upload");
-        verify(ps).setString(12, "pending");
+        verify(ps).setString(7, null);
+        verify(ps).setInt(8, 1);
+        verify(ps).setString(9, "text/csv");
+        verify(ps).setLong(10, 10);
+        verify(ps).setString(11, "local");
+        verify(ps).setString(12, "upload/k/id-1.csv");
+        verify(ps).setString(13, "upload");
+        verify(ps).setString(14, "pending");
         verify(ps).executeUpdate();
     }
 
@@ -195,5 +197,28 @@ class FileAssetStoreTest {
         when(rs.next()).thenReturn(false);
 
         assertTrue(store.get("missing").isEmpty());
+    }
+
+    @Test
+    void supersedeAndVersionUpdateShouldExecuteExpectedSql() throws Exception {
+        var conn = dataSource.getConnection();
+        var ps = mock(PreparedStatement.class);
+        var sqlCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        when(conn.prepareStatement(sqlCaptor.capture())).thenReturn(ps);
+
+        store.supersede("old-id", "new-id");
+        verify(ps).setString(1, "new-id");
+        verify(ps).setString(2, "old-id");
+
+        store.updateVersion("new-id", 2);
+        verify(ps).setInt(1, 2);
+        verify(ps).setString(2, "new-id");
+
+        store.delete("dup-id");
+        verify(ps).setString(1, "dup-id");
+
+        assertTrue(sqlCaptor.getAllValues().get(0).contains("superseded_by = ?"));
+        assertTrue(sqlCaptor.getAllValues().get(1).contains("version = ?"));
+        assertTrue(sqlCaptor.getAllValues().get(2).contains("DELETE FROM"));
     }
 }

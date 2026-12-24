@@ -206,33 +206,32 @@ public class ToolController {
         for (var config : currentMcpConfigs()) {
             String serverName = (String) config.getOrDefault("server", "unknown");
             mcpToolRegistrar.getToolsByServer(serverName).stream()
-                .map(tool -> {
-                    var item = new java.util.LinkedHashMap<String, Object>();
-                    item.put("name", tool.name());
-                    // 全名别名（session-tool-list-design §5）：可传入 chat/A2A tools 字段的
-                    // mcp__{server}__{tool} 形态
-                    item.put("fullName", tool.displayName());
-                    item.put("server", serverName);
-                    item.put("category", "mcp");
-                    // 会话级 tools 白名单可控（内置恒可见，sdkInternal 段恒 false）；
-                    // app_only 工具不注册 Toolkit、不可传入 tools 字段 → false（口径与
-                    // sessionTools 清单一致：查询即所得，传了也会被静默忽略）
-                    item.put("sessionControllable", !tool.appOnly());
-                    item.put("description", tool.description() != null ? tool.description() : "");
-                    // MCP Apps：UI 元数据 + app_only 标记（前端据此区分展示）
-                    if (tool.uiResourceUri() != null) {
-                        item.put("uiResourceUri", tool.uiResourceUri());
-                    }
-                    if (tool.appOnly()) {
-                        item.put("appOnly", true);
-                    }
-                    if (tool.directReturn()) {
-                        item.put("directReturn", true);
-                    }
-                    return item;
-                })
+                .map(tool -> toMcpToolEntry(serverName, tool))
                 .forEach(result::add);
         }
+        for (var tool : mcpToolRegistrar.getDynamicTools()) {
+            result.add(toMcpToolEntry(tool.serverName(), tool));
+        }
         return result;
+    }
+
+    private Map<String, Object> toMcpToolEntry(String serverName, McpToolRegistrar.ToolInfo tool) {
+        var item = new java.util.LinkedHashMap<String, Object>();
+        item.put("name", tool.name());
+        item.put("fullName", tool.displayName());
+        item.put("server", serverName);
+        item.put("category", "mcp");
+        item.put("sessionControllable", !tool.appOnly());
+        item.put("description", tool.description() != null ? tool.description() : "");
+        if (tool.uiResourceUri() != null) {
+            item.put("uiResourceUri", tool.uiResourceUri());
+        }
+        if (tool.appOnly()) {
+            item.put("appOnly", true);
+        }
+        if (tool.directReturn()) {
+            item.put("directReturn", true);
+        }
+        return item;
     }
 }

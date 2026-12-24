@@ -206,7 +206,13 @@ public class SandboxOutputAutoPresenter {
         var displayName = FileNameBudget.truncatePreservingExtension(basename(relPath));
         var storageKey = "generated/" + LocalDate.now().format(KEY_MONTH) + "/" + id + "-" + displayName;
         long size;
-        try (var in = sandbox.openWorkspaceStream(relPath)) {
+        java.security.MessageDigest digest;
+        try {
+            digest = java.security.MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+        try (var in = new java.security.DigestInputStream(sandbox.openWorkspaceStream(relPath), digest)) {
             size = fileStorage.writeBounded(storageKey, in, maxBytes, mime);
         } catch (StorageOverflowException e) {
             log.info("auto-present: bounded write aborted ({}): {}", relPath, e.getMessage());
@@ -226,8 +232,9 @@ public class SandboxOutputAutoPresenter {
             id, userKey, null, null, displayName, relPath, mime, size,
             props.file().storageType(), storageKey, "generated", "injected", LocalDateTime.now()
         );
+        String contentHash = java.util.HexFormat.of().formatHex(digest.digest());
         try {
-            fileAssetStore.insert(asset);
+            fileAssetStore.insert(asset, contentHash, 1);
             log.info("auto-present: registered {} ({} bytes, mime={})", relPath, size, mime);
             return asset;
         } catch (Exception e) {

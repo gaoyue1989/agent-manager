@@ -30,19 +30,18 @@
   - `idx_verdict_id (verdict, id)`：按裁决结果筛选的 keyset 分页。
   - `idx_session_id (session_id, id)`：按会话查询明细。
 - **异步批量写入（`GuardJudgeLogStore`）**：有界 `ArrayDeque`（上限 10,000，超限丢弃并计数）、100ms 定时刷盘、每批 50 行、`@PreDestroy` 优雅刷盘、DB 异常 fail-soft。
-- **分批清理**：`deleteBefore` 采用 `DELETE ... WHERE created_at < ? ORDER BY id ASC LIMIT 2000`（单次最多 50 批），接入 `SessionCleanupService` 定时清理（默认保留 14 天，`AGENT_CLEANUP_GUARD_JUDGE_LOG_RETENTION_DAYS`）。
+- **分批清理**：`deleteBefore` 采用 `DELETE ... WHERE created_at < ? ORDER BY id ASC LIMIT 2000`（单次最多 50 批），接入 `SessionCleanupService` 定时清理（默认保留 14 天，`AGENT_GUARD_MISSING_TOOL_LOG_RETENTION_DAYS`）。
 
 ### 2.3 中间件可观测性（`MissingToolCallGuardMiddleware`）
 
-- 无论 `SHADOW` 还是 `ENFORCE` 模式，每次裁判结果同步写入：
-  1. `LLMLogger`（`caller="missing_tool_guard"`，通过 `SessionKeyResolver.canonicalSessionId(ctx)` 归一会话键，供 `GET /threads/{sid}/llm-calls` 调试查看）。
-  2. `GuardJudgeLogStore`（持久化至 `guard_judge_log`）。
-  3. Micrometer `Timer("agent.guard.missing_tool.judge.latency", "model", ..., "outcome", ...)`。
+- 无论 `SHADOW` 还是 `ENFORCE` 模式，每次裁判结果同步经两路记录（`LLMLogger`/`GET /threads/{sid}/llm-calls` 已于 2026-12-14 PR #1126 移除）：
+  1. `GuardJudgeLogStore`（持久化至 `guard_judge_log`）。
+  2. Micrometer `Timer("agent.guard.missing_tool.judge.latency", "model", ..., "outcome", ...)`。
 
 ### 2.4 高性能只读监控接口（`DebugApiController`）
 
 - 路由：`GET /debug/api/monitor/guard`（同时兼容 `GET /debug/monitor/guard`）。
-- 查询参数：`from`、`to`（缺省近 7 天，最大跨度自动钳制 30 天并回传 `window_clamped`）、`model`、`mode`、`verdict`、`sessionId`、`userId`、`beforeId`、`limit`（`[1, 100]`，默认 50）、`includeSummary`（默认 `true`）、`includeRequest`（默认 `false`，明细列表默认不回读大字段 `request_json`）。
+- 查询参数：`from`、`to`（缺省近 **1 天**——2026-12-17 起，原近 7 天；最大跨度仍自动钳制 30 天并回传 `window_clamped`）、`model`、`mode`、`verdict`、`sessionId`、`userId`、`beforeId`、`limit`（`[1, 100]`，默认 50）、`includeSummary`（默认 `true`）、`includeRequest`（默认 `false`，明细列表默认不回读大字段 `request_json`）。
 - **查询性能策略**：
   - `summary` 与 `by_model` 走覆盖索引单次扫描聚合（含 4 档延迟分桶 `lt_500` / `b_500_1000` / `b_1000_2000` / `ge_2000`，避免 `PERCENTILE` 全量排序）。
   - `items` 采用 keyset 游标分页（`g.id < ? ORDER BY g.id DESC LIMIT limit + 1`），返回 `has_more` 与 `next_before_id`，杜绝深分页 `OFFSET` 性能退化。
@@ -64,7 +63,7 @@
 | `AGENT_GUARD_MISSING_TOOL_JUDGE_ALL` | `false` | 是否对所有无工具回复均执行裁判（否则仅短回复/承诺型启发式命中） |
 | `AGENT_GUARD_MISSING_TOOL_SHORT_REPLY_MAX_CHARS` | `400` | 启发式短回复字数上限 |
 | `AGENT_GUARD_MISSING_TOOL_MAX_CONCURRENT_JUDGES` | `16` | 进程内最大并发裁判数 |
-| `AGENT_CLEANUP_GUARD_JUDGE_LOG_RETENTION_DAYS` | `14` | `guard_judge_log` 保留天数 |
+| `AGENT_GUARD_MISSING_TOOL_LOG_RETENTION_DAYS` | `14` | `guard_judge_log` 保留天数 |
 
 ## 4. 验证证据
 
@@ -72,5 +71,5 @@
 - **真实 MySQL 8.0 + 完整运行态 E2E 验证**（Kind `oaf-mysql` + `oaf-redis` + `agent-framework-2.1.0.jar`）：
   - 无前缀模式 Flyway V1..V27 迁移成功；真实 `/threads/chat` 触发 `SHADOW` 模式 Jev `Kev-4b` 裁判，`guard_judge_log` 落库 `verdict=MISSING_TOOL_CALL, confidence=0.91, suggested_tool=read_file, reason=promised_without_execution`。
   - MySQL 8.0 `EXPLAIN` 实测汇总查询命中 `idx_created_cover`（`Extra: Using where; Using index`）。
-  - `GET /debug/api/monitor/guard`、`GET /debug/monitor/guard?includeRequest=true`、`GET /threads/{sid}/llm-calls`（含 `caller=missing_tool_guard`）全部返回正确数据。
+  - `GET /debug/api/monitor/guard`、`GET /debug/monitor/guard?includeRequest=true`、`GET /threads/{sid}/llm-calls`（含 `caller=missing_tool_guard`）全部返回正确数据（`GET /threads/{sid}/llm-calls` 端点已于 2026-12-14 PR #1126 移除，该验证项仅具历史意义）。
   - 表前缀模式（`AGENT_DB_TABLE_PREFIX=jev_pref_`）启动迁移成功并生成 `jev_pref_guard_judge_log`。

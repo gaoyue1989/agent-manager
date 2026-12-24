@@ -16,6 +16,10 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import io.agentmanager.framework.connector.ConnectorException;
+import io.agentmanager.framework.connector.ConnectorMaterial;
+import io.agentmanager.framework.connector.ConnectorSpec;
+import io.agentmanager.framework.connector.DynamicConnectorService;
 import io.agentmanager.framework.service.AgentRuntimeService;
 import io.agentmanager.framework.service.McpToolRegistrar;
 import io.agentmanager.framework.service.RemoteConfirmBridge;
@@ -63,6 +67,9 @@ public class ConfirmController {
     private final SessionEventBus eventBus;
     private final SessionUserStore sessionUserStore;
     private final McpToolRegistrar mcpToolRegistrar;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DynamicConnectorService dynamicConnectorService;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private io.agentmanager.framework.config.StageProgressConfig stageProgressConfig;
@@ -229,8 +236,19 @@ public class ConfirmController {
         var lease = new TurnLeaseGuard(turnLeaseStore, sessionId, token);
 
         try {
-            var result = runtimeService.resumeWithConfirm(sessionId, null, body.results(), forwardHeaders);
+            var turnConnectors = runtimeService.pendingTurnConnectors(sessionId);
+            List<ConnectorMaterial> turnMaterials = List.of();
+            if (turnConnectors != null && !turnConnectors.isEmpty()) {
+                turnMaterials = resolveConnectorMaterials(turnConnectors);
+                registerConnectors(sessionId, turnMaterials);
+            }
+            var effectiveForwardHeaders = mergeForwardHeaders(forwardHeaders, requestHeaders, turnMaterials);
+            var result = runtimeService.resumeWithConfirm(sessionId, null, body.results(), effectiveForwardHeaders);
             return ResponseEntity.ok(result);
+        } catch (ConnectorException e) {
+            return ResponseEntity.status(500).body(Map.of(
+                "error", e.code(),
+                "message", e.errorMessage()));
         } catch (AgentRuntimeService.ConfirmContextNotFoundException e) {
             return ResponseEntity.status(404).body(Map.of(
                 "error", "confirm_context_not_found",
@@ -403,16 +421,23 @@ public class ConfirmController {
             var turnSkills = runtimeService.pendingTurnSkills(finalSessionId);
             var turnSystemPrompt = runtimeService.pendingTurnSystemPrompt(finalSessionId);
             var turnOutputSchema = runtimeService.pendingTurnOutputSchema(finalSessionId);
+            var turnConnectors = runtimeService.pendingTurnConnectors(finalSessionId);
 
             // 恢复流的**构建**是同步的，且会因用户输入抛异常（未知 tool_call_id →
             // IllegalArgumentException；上下文已被并发消费 → ConfirmContextNotFound）。
             // 回滚为何必须做（续租线程会令 session 永久锁死）：见 TurnFinalizer#abortSetup
             Flux<io.agentscope.core.event.AgentEvent> resumeFlux;
             try {
+                List<ConnectorMaterial> turnMaterials = List.of();
+                if (turnConnectors != null && !turnConnectors.isEmpty()) {
+                    turnMaterials = resolveConnectorMaterials(turnConnectors);
+                    registerConnectors(finalSessionId, turnMaterials);
+                }
+                var effectiveForwardHeaders = mergeForwardHeaders(forwardHeaders, requestHeaders, turnMaterials);
                 eventBus.beginTurn(finalSessionId);
                 // 冷流：此处只做上下文消费与消息构建，尚未开始执行；透传头随恢复上下文进 RuntimeContext
                 resumeFlux = runtimeService.resumeWithConfirmEvents(
-                    finalSessionId, null, body.results(), forwardHeaders, replyId);
+                    finalSessionId, null, body.results(), effectiveForwardHeaders, replyId);
             } catch (Exception e) {
                 log.warn("confirm-stream setup failed, rolling back (sid={}): {}",
                     finalSessionId, e.getMessage());
@@ -451,7 +476,7 @@ public class ConfirmController {
                 .subscribe(
                     event -> handleEventAndEmit(event, finalSessionId, replyId, confirmUserId, lease, sink,
                         turnEnded, turnStartedAt, sandboxRebuildNotified, toolSummary, turnSkills,
-                        turnSystemPrompt, turnOutputSchema, usage, directReturnSignal, directReturnJoiner, stageProgress,
+                        turnSystemPrompt, turnConnectors, turnOutputSchema, usage, directReturnSignal, directReturnJoiner, stageProgress,
                         forwardedPrefix, toolNames, toolResultBuffers, emittedFileIds),
                     e -> {
                         log.warn("confirm-stream agent error (sid={}): {}",
@@ -492,6 +517,40 @@ public class ConfirmController {
 
     // ===== 事件处理（写入 EventBus） =====
 
+    private List<ConnectorMaterial> resolveConnectorMaterials(List<ConnectorSpec> specs) {
+        if (dynamicConnectorService == null) {
+            throw new ConnectorException("connector_registry_disabled", "连接器注册中心未启用");
+        }
+        return dynamicConnectorService.resolve(specs);
+    }
+
+    private void registerConnectors(String sessionId, List<ConnectorMaterial> materials) {
+        if (materials == null || materials.isEmpty()) {
+            return;
+        }
+        if (dynamicConnectorService == null) {
+            throw new ConnectorException("connector_registry_disabled", "连接器注册中心未启用");
+        }
+        dynamicConnectorService.ensureRegistered(runtimeService.getAgent(sessionId), materials);
+    }
+
+    private io.agentmanager.framework.mcp.ChatRequestHeaders mergeForwardHeaders(
+            io.agentmanager.framework.mcp.ChatRequestHeaders base,
+            org.springframework.http.HttpHeaders requestHeaders,
+            List<ConnectorMaterial> materials) {
+        if (materials == null || materials.isEmpty() || dynamicConnectorService == null) {
+            return base;
+        }
+        var extra = io.agentmanager.framework.mcp.ChatRequestHeaders.capture(
+            requestHeaders, dynamicConnectorService.forwardHeaderNames(materials));
+        if (extra.headers().isEmpty()) {
+            return base;
+        }
+        var merged = new java.util.LinkedHashMap<String, String>(base.headers());
+        merged.putAll(extra.headers());
+        return new io.agentmanager.framework.mcp.ChatRequestHeaders(Map.copyOf(merged));
+    }
+
     /** 单帧处理：HITL 落库 + 事件写入 EventBus + 终态关闭 */
     private void handleEventAndEmit(io.agentscope.core.event.AgentEvent event,
                                     String sessionId, String replyId, String userId, TurnLeaseGuard lease,
@@ -502,6 +561,7 @@ public class ConfirmController {
                                     TurnToolSummaryTracker toolSummary,
                                     java.util.List<String> turnSkills,
                                     String turnSystemPrompt,
+                                    java.util.List<ConnectorSpec> turnConnectors,
                                     String turnOutputSchema,
                                     io.agentmanager.framework.service.TurnUsageTracker usage,
                                     io.agentmanager.framework.service.DirectReturnSignalTracker directReturnSignal,
@@ -587,7 +647,10 @@ public class ConfirmController {
         }
 
         if (event instanceof io.agentscope.core.event.RequireUserConfirmEvent) {
-            if (turnOutputSchema != null && !turnOutputSchema.isBlank()) {
+            if (turnConnectors != null && !turnConnectors.isEmpty()) {
+                runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt,
+                    turnOutputSchema, turnConnectors);
+            } else if (turnOutputSchema != null && !turnOutputSchema.isBlank()) {
                 runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt, turnOutputSchema);
             } else {
                 runtimeService.storeConfirmContext(sessionId, event, turnSkills, turnSystemPrompt);
@@ -728,28 +791,36 @@ public class ConfirmController {
             return;
         }
         var fileId = node.get("file_id").asText();
-        if (!emittedFileIds.add(fileId)) {
-            return;
-        }
         var fileName = node.has("file_name") && !node.get("file_name").isNull()
             ? node.get("file_name").asText() : "file";
         var mimeType = node.has("mime_type") && !node.get("mime_type").isNull()
             ? node.get("mime_type").asText() : null;
         long size = node.has("size") ? node.get("size").asLong() : 0;
+        var existing = fileAssetStore != null ? fileAssetStore.get(fileId) : java.util.Optional.<io.agentmanager.framework.service.FileAssetStore.FileAsset>empty();
+        if (existing != null && existing.isPresent() && fileDeliveryService != null) {
+            var resolved = fileDeliveryService.resolveDelivery(existing.get(), sessionId, replyId, false);
+            if (resolved != null) {
+                fileId = resolved.id();
+                fileName = resolved.fileName();
+                mimeType = resolved.mimeType();
+                size = resolved.size();
+            }
+            if (sandboxOutputAutoPresenter != null && resolved != null) {
+                sandboxOutputAutoPresenter.markPresented(sessionId, resolved.workspacePath());
+            }
+        } else if (fileAssetStore != null) {
+            fileAssetStore.updateReplyId(fileId, replyId);
+            fileAssetStore.updateSessionId(fileId, sessionId);
+        }
+        if (!emittedFileIds.add(fileId)) {
+            return;
+        }
         var payload = fileDeliveryService != null
             ? fileDeliveryService.buildFileReadyPayload(fileId, fileName, mimeType, size, forwardedPrefix)
             : new LinkedHashMap<String, Object>(java.util.Map.of(
                 "type", "file_ready", "file_id", fileId, "file_name", fileName,
                 "size", size, "download_url", (forwardedPrefix == null ? "" : forwardedPrefix) + "/files/" + fileId));
         eventBus.emitSynthetic(sessionId, replyId, "file_ready", AgentEventSseSerializer.payload(payload));
-        if (fileAssetStore != null) {
-            fileAssetStore.updateReplyId(fileId, replyId);
-            fileAssetStore.updateSessionId(fileId, sessionId);
-            if (sandboxOutputAutoPresenter != null) {
-                fileAssetStore.get(fileId).ifPresent(a ->
-                    sandboxOutputAutoPresenter.markPresented(sessionId, a.workspacePath()));
-            }
-        }
     }
 
 

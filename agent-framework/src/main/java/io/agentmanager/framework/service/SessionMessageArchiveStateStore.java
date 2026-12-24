@@ -151,6 +151,9 @@ public class SessionMessageArchiveStateStore implements AgentStateStore {
             }
             var records = new ArrayList<SessionMessageStore.MessageRecord>(context.size());
             for (var msg : context) {
+                if (isSynthetic(msg)) {
+                    continue;
+                }
                 var record = toRecord(msg);
                 if (record != null) {
                     records.add(record);
@@ -198,11 +201,22 @@ public class SessionMessageArchiveStateStore implements AgentStateStore {
         }
     }
 
+    private static boolean isSynthetic(Msg msg) {
+        if (msg == null) {
+            return false;
+        }
+        var metadata = msg.getMetadata();
+        return metadata != null && Boolean.TRUE.equals(metadata.get(StateDataParser.METADATA_SYNTHETIC));
+    }
+
     private static boolean isRealUserInput(Msg msg) {
         if (msg == null || msg.getRole() != MsgRole.USER) {
             return false;
         }
         if (msg.getId() == null || msg.getId().isBlank()) {
+            return false;
+        }
+        if (isSynthetic(msg)) {
             return false;
         }
         var metadata = msg.getMetadata();
