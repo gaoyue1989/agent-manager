@@ -378,7 +378,6 @@ func TestCreateVersionAutoBumpVersion(t *testing.T) {
 	}
 }
 
-// 编辑派生出的新包同样预建 skills/ 目录（version=="" 走自动 bump，不改 frontmatter 也可派生）。
 func TestCreateVersionPrecreatesSkillsDir(t *testing.T) {
 	c, _, done := newTestCore(t)
 	defer done()

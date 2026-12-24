@@ -30,14 +30,8 @@ spec:
             - name: metrics
               containerPort: 9090
           env:
-            # 同步源统一由控制面页面「技能同步 → 同步源」管理（proxyBaseUrl / namespace /
-            # username / password / proxyTimeout 随 /runtime 逐源下发）；本部署不再设置
-            # NACOS_SYNC_PROXY_* / NACOS_SYNC_NAMESPACE env 兜底，避免与页面配置双份不一致。
             - name: NACOS_SYNC_CONTROL_URL
               value: "http://platform-backend.agent-platform.svc.cluster.local:8080"
-            # 全量发现首轮会同步该 namespace 的全部技能（当前 174 个）：
-            # 轮次预算放大到 600s，首次全量期间把轮次间隔临时降到 300s，
-            # 首轮推平后再把 NACOS_SYNC_INTERVAL 调回 60s。
             - name: NACOS_SYNC_INTERVAL
               value: "300s"
             - name: NACOS_SYNC_JITTER
@@ -46,8 +40,6 @@ spec:
               value: "600s"
             - name: NACOS_SYNC_APPLY
               value: "true"
-            # 目标服务由控制面页面「同步源 → 目标服务」决定；这里用 * 放行全部控制面目标，
-            # 若写死为某个服务通配（如 oaf-verify-agent/*），页面新绑定的目标会被 not_allowlisted 静默拦截。
             - name: NACOS_SYNC_ALLOWLIST
               value: "*"
             - name: NACOS_SYNC_EVICT
@@ -65,6 +57,8 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
             capabilities:
               drop:
                 - ALL

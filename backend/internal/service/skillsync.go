@@ -106,15 +106,15 @@ func emptySkillSyncTargets() SkillSyncTargets {
 	}
 }
 
-func (c *Core) skillSyncSelectedTargetServices() ([]string, error) {
-	sources, err := c.skillSyncSourceRows(c.DB)
+func (c *Core) skillSyncSelectedTargetServices(db *gorm.DB) ([]string, error) {
+	sources, err := c.skillSyncSourceRows(db)
 	if err != nil {
 		return nil, err
 	}
 	if len(sources) > 0 {
 		return mergeSkillSyncTargetServices(sources), nil
 	}
-	row, found, err := c.skillSyncConfigRow(c.DB, false)
+	row, found, err := c.skillSyncConfigRow(db, false)
 	if err != nil {
 		return nil, err
 	}
@@ -124,9 +124,9 @@ func (c *Core) skillSyncSelectedTargetServices() ([]string, error) {
 	return parseSkillSyncTargetServices(row.TargetServices), nil
 }
 
-func (c *Core) skillSyncServiceTargetRows() ([]store.ServiceEntity, map[string]SkillSyncTarget, error) {
+func (c *Core) skillSyncServiceTargetRows(db *gorm.DB) ([]store.ServiceEntity, map[string]SkillSyncTarget, error) {
 	services := []store.ServiceEntity{}
-	if err := c.DB.Order("k8s_name asc").Find(&services).Error; err != nil {
+	if err := db.Order("k8s_name asc").Find(&services).Error; err != nil {
 		return nil, nil, err
 	}
 	targets := make(map[string]SkillSyncTarget, len(services))
@@ -161,8 +161,12 @@ func (c *Core) skillSyncServiceTargetRows() ([]store.ServiceEntity, map[string]S
 }
 
 func (c *Core) SkillSyncTargets(includeDisabled bool) (SkillSyncTargets, error) {
+	return c.skillSyncTargets(c.DB, includeDisabled)
+}
+
+func (c *Core) skillSyncTargets(db *gorm.DB, includeDisabled bool) (SkillSyncTargets, error) {
 	out := emptySkillSyncTargets()
-	names, err := c.skillSyncSelectedTargetServices()
+	names, err := c.skillSyncSelectedTargetServices(db)
 	if err != nil {
 		return out, err
 	}
@@ -173,7 +177,7 @@ func (c *Core) SkillSyncTargets(includeDisabled bool) (SkillSyncTargets, error) 
 	for _, name := range names {
 		selected[name] = true
 	}
-	services, targetMap, err := c.skillSyncServiceTargetRows()
+	services, targetMap, err := c.skillSyncServiceTargetRows(db)
 	if err != nil {
 		return out, err
 	}
@@ -263,6 +267,28 @@ func (c *Core) SkillSyncUpsertCursors(rows []SkillSyncCursorInput) (int, error) 
 		})
 	}
 	err := c.DB.Transaction(func(tx *gorm.DB) error {
+		ids := make([]uint, 0, len(models))
+		seen := make(map[uint]bool, len(models))
+		for _, model := range models {
+			if seen[model.SourceID] {
+				continue
+			}
+			seen[model.SourceID] = true
+			ids = append(ids, model.SourceID)
+		}
+		found := []uint{}
+		if err := tx.Model(&store.NacosSkillSyncSource{}).Where("id IN ?", ids).Pluck("id", &found).Error; err != nil {
+			return err
+		}
+		known := make(map[uint]bool, len(found))
+		for _, id := range found {
+			known[id] = true
+		}
+		for index, model := range models {
+			if !known[model.SourceID] {
+				return fmt.Errorf("%w: rows[%d]: source %d not found", ErrInvalidForm, index, model.SourceID)
+			}
+		}
 		return tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "source_id"}, {Name: "namespace"}, {Name: "skill_name"}, {Name: "target_service"}},
 			DoUpdates: clause.AssignmentColumns([]string{

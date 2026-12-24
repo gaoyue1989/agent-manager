@@ -95,8 +95,10 @@ func main() {
 		core.SkillSyncSecretKey = cfg.SkillSyncSecretKey
 	} else if cfg.AuthToken != "" {
 		core.SkillSyncSecretKey = cfg.AuthToken
+		log.Printf("[skill-sync] WARN SKILL_SYNC_SECRET_KEY is unset, falling back to AUTH_TOKEN to encrypt source passwords: rotating AUTH_TOKEN makes every stored source password undecryptable")
 	} else {
 		core.SkillSyncSecretKey = cfg.JWTSecret
+		log.Printf("[skill-sync] WARN SKILL_SYNC_SECRET_KEY is unset, falling back to JWT_SECRET to encrypt source passwords: rotating JWT_SECRET makes every stored source password undecryptable")
 	}
 	core.OnServiceRunning = core.DeliverPendingForService
 	// OpenViking 记忆供给（openviking-memory-integration-design §5/§11.1）：root key 仅

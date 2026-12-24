@@ -46,14 +46,11 @@ export interface PagedSkills<T> {
   totalPages: number;
 }
 
-// 通用前端分页：页码与页大小做防御性收敛（非法/越界值回落到第 1 页或末页），
-// 空列表下 totalPages 恒为 1，保证页脚「第 1 / 1 页」与禁用上一页/下一页。
 export function paginateSkills<T>(items: readonly T[], page: number, pageSize: number): PagedSkills<T> {
   const safeSize = Number.isFinite(pageSize) && pageSize > 0 ? Math.floor(pageSize) : DEFAULT_SKILLS_PAGE_SIZE;
   const total = items.length;
   const totalPages = Math.max(1, Math.ceil(total / safeSize));
-  const rawPage = Number.isFinite(page) ? Math.floor(page) : 1;
-  const safePage = Math.min(Math.max(1, rawPage), totalPages);
+  const safePage = clampSkillsPage(page, total, safeSize);
   const start = (safePage - 1) * safeSize;
   return {
     items: items.slice(start, start + safeSize),
@@ -64,8 +61,13 @@ export function paginateSkills<T>(items: readonly T[], page: number, pageSize: n
   };
 }
 
-// 按技能名检索：关键词 trim + 小写后做包含匹配，同时兼容 name 与可选 displayName；
-// 空关键词原样返回全部条目（不复制排序）。
+export function clampSkillsPage(page: number, total: number, pageSize: number): number {
+  const safeSize = Number.isFinite(pageSize) && pageSize > 0 ? Math.floor(pageSize) : DEFAULT_SKILLS_PAGE_SIZE;
+  const totalPages = Math.max(1, Math.ceil(total / safeSize));
+  const rawPage = Number.isFinite(page) ? Math.floor(page) : 1;
+  return Math.min(Math.max(1, rawPage), totalPages);
+}
+
 export function filterSkillsByName<T extends { name: string; displayName?: string }>(
   items: readonly T[],
   keyword: string,

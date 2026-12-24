@@ -404,3 +404,49 @@ func TestSkillSyncVerifyNeverEchoesPasswordOrQuery(t *testing.T) {
 		t.Fatalf("result = %+v, want auth_failed with upstream code 403", result)
 	}
 }
+
+func TestSkillSyncVerifyDoesNotFollowRedirects(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	targetHit := false
+	target := newVerifyProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		targetHit = true
+		writeVerifyJSON(w, `{"code":"0","message":"ok","data":{"total":1}}`)
+	})
+	redirector := newVerifyProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	})
+	result, err := core.SkillSyncVerify(verifyInput(redirector.URL))
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if result.OK || result.HTTPStatus != http.StatusTemporaryRedirect {
+		t.Fatalf("result = %+v, want a non-ok 307 result without following", result)
+	}
+	if targetHit {
+		t.Fatal("verify must not follow redirects with credentials")
+	}
+}
+
+func TestSkillSyncVerifyRejectsBlockedTargets(t *testing.T) {
+	core, _, cleanup := newTestCore(t)
+	defer cleanup()
+	blocked := []string{
+		"http://169.254.169.254:18080",
+		"http://[fe80::1]:18080",
+		"http://0.0.0.0:18080",
+		"http://[::]:18080",
+		"http://224.0.0.1:18080",
+		"http://metadata.google.internal",
+	}
+	for _, base := range blocked {
+		if _, err := core.SkillSyncVerify(verifyInput(base)); !errors.Is(err, ErrInvalidForm) {
+			t.Fatalf("SkillSyncVerify(%q) err = %v, want ErrInvalidForm", base, err)
+		}
+	}
+	for _, base := range []string{"http://127.0.0.1:18080", "http://proxy-a.internal:18080", "http://10.244.0.10:18080"} {
+		if _, err := normalizeSkillSyncBaseURL(base); err != nil {
+			t.Fatalf("normalizeSkillSyncBaseURL(%q) = %v, want allowed", base, err)
+		}
+	}
+}

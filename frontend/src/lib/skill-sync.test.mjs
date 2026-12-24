@@ -14,6 +14,7 @@ import {
   filterTargetServices,
   isNewSource,
   isS3SkillStorageEnv,
+  migrateTargetSearchKey,
   missingTargetServices,
   nonS3SelectedTargets,
   normalizeBaseUrl,
@@ -851,4 +852,22 @@ test("filterSyncCursorsBySkillName matches skill name case-insensitively and ret
   const all = filterSyncCursorsBySkillName(rows, "   ");
   assert.notEqual(all, rows);
   assert.deepEqual(all.map((r) => r.skillName), rows.map((r) => r.skillName));
+});
+
+test("migrateTargetSearchKey moves the search text after a new source gets its id", () => {
+  const searches = { "local-1": "oaf-a", "local-2": "oaf-b" };
+  const next = migrateTargetSearchKey(searches, "local-1", "id-7");
+  assert.equal(next["id-7"], "oaf-a");
+  assert.equal("local-1" in next, false);
+  assert.equal(next["local-2"], "oaf-b");
+  assert.equal(searches["local-1"], "oaf-a");
+});
+
+test("migrateTargetSearchKey keeps empty keywords and no-ops on same or unknown key", () => {
+  const searches = { "local-1": "" };
+  const moved = migrateTargetSearchKey(searches, "local-1", "id-1");
+  assert.equal(moved["id-1"], "");
+  assert.equal("local-1" in moved, false);
+  assert.equal(migrateTargetSearchKey(searches, "local-1", "local-1"), searches);
+  assert.equal(migrateTargetSearchKey(searches, "missing", "id-2"), searches);
 });

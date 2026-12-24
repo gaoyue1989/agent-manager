@@ -66,6 +66,9 @@ func (p proxySettings) validate() error {
 	if parsed.Host == "" {
 		return errors.New("proxy base url host is required")
 	}
+	if err := checkProxyTargetHost(parsed.Hostname()); err != nil {
+		return err
+	}
 	if p.Username == "" {
 		return errors.New("proxy username is required")
 	}

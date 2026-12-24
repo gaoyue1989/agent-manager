@@ -56,8 +56,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if and .Values.proxy.baseUrl (or (contains "ingress" .Values.proxy.baseUrl) (not (contains ".svc.cluster.local" .Values.proxy.baseUrl))) -}}
 {{- $warnings = append $warnings "proxy.baseUrl is not an in-cluster service address: GET body forwarding must be verified" -}}
 {{- end -}}
-{{- $proxySeconds := regexReplaceAll "[^0-9].*$" (.Values.proxy.timeout | toString) "" | atoi -}}
-{{- if and $proxySeconds (le $proxySeconds 20) -}}
+{{- $proxySeconds := include "nacos-skill-sync.durationSeconds" (.Values.proxy.timeout | default "30s") | float64 -}}
+{{- if le $proxySeconds 20.0 -}}
 {{- $warnings = append $warnings "proxy.timeout must be greater than 20s: it only applies when the env fallback is used, the page config takes precedence" -}}
 {{- end -}}
 {{- if not .Values.proxy.baseUrl -}}
@@ -65,6 +65,26 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- $warnings = append $warnings "proxy.* is fallback only: it is ignored as soon as the page config (/admin/skill-sync) exists" -}}
 {{- join "; " $warnings -}}
+{{- end -}}
+
+{{- define "nacos-skill-sync.durationSeconds" -}}
+{{- $raw := . | toString | trim -}}
+{{- $token := `[0-9]+(\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h)` -}}
+{{- if not (regexMatch (printf "^(%s)+$" $token) $raw) -}}
+{{- fail (printf "proxy.timeout must be a duration such as 30s or 1m, got %q" $raw) -}}
+{{- end -}}
+{{- $units := dict "ns" 0.000000001 "us" 0.000001 "µs" 0.000001 "μs" 0.000001 "ms" 0.001 "s" 1.0 "m" 60.0 "h" 3600.0 -}}
+{{- $total := 0.0 -}}
+{{- range (regexFindAll $token $raw -1) -}}
+{{- $number := regexReplaceAll "[^0-9.]" . "" | float64 -}}
+{{- $unit := regexReplaceAll "[0-9.]" . "" -}}
+{{- $total = addf $total (mulf $number (index $units $unit)) -}}
+{{- end -}}
+{{- printf "%.9f" $total -}}
+{{- end -}}
+
+{{- define "nacos-skill-sync.proxyEnvEnabled" -}}
+{{- if or .Values.proxy.baseUrl .Values.proxy.existingSecret -}}true{{- end -}}
 {{- end -}}
 
 {{- define "nacos-skill-sync.metricsPort" -}}

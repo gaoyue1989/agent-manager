@@ -509,3 +509,58 @@ func TestProxyBackoffSequenceCaps(t *testing.T) {
 		t.Fatalf("proxyBackoff(9) = %s, want %s", got, maxProxyBackoff)
 	}
 }
+
+func TestProxyClientDoesNotFollowRedirects(t *testing.T) {
+	targetHit := false
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+	client := newProxyHTTPClient(proxySettings{BaseURL: redirector.URL, Username: "reader", Password: "reader-secret", Timeout: 5 * time.Second})
+	client.retries = 0
+	client.sleep = func(context.Context, time.Duration) {}
+	if _, err := client.List(context.Background(), "public", 1, 10); err == nil {
+		t.Fatal("redirect response must fail the request")
+	}
+	if targetHit {
+		t.Fatal("proxy client must not follow redirects")
+	}
+}
+
+func TestProxyTargetValidationRejectsSensitiveHosts(t *testing.T) {
+	blocked := []string{
+		"http://169.254.169.254:18080",
+		"http://[fe80::1]:18080",
+		"http://0.0.0.0:18080",
+		"http://[::]:18080",
+		"http://224.0.0.1:18080",
+		"http://metadata.google.internal",
+	}
+	for _, raw := range blocked {
+		if _, err := normalizeBaseURL(raw); err == nil {
+			t.Fatalf("normalizeBaseURL(%q) must be rejected", raw)
+		}
+		if _, err := settingsFromControl(&RuntimeConfig{ProxyBaseURL: raw, Username: "reader", Password: "reader-secret", ProxyTimeout: "30s"}); err == nil {
+			t.Fatalf("settingsFromControl(%q) must be rejected", raw)
+		}
+	}
+	allowed := []string{"http://127.0.0.1:18080", "http://10.244.0.10:18080", "https://nacos-skill-proxy.agent-platform.svc.cluster.local:18080"}
+	for _, raw := range allowed {
+		if _, err := normalizeBaseURL(raw); err != nil {
+			t.Fatalf("normalizeBaseURL(%q) must pass, got %v", raw, err)
+		}
+	}
+}
+
+func TestSyncerRedactsControlToken(t *testing.T) {
+	syncer := &Syncer{cfg: Config{ControlToken: "control-token-value", ProxyPassword: "proxy-secret-value"}}
+	got := syncer.redactAll("token=control-token-value proxy=proxy-secret-value")
+	if strings.Contains(got, "control-token-value") || strings.Contains(got, "proxy-secret-value") {
+		t.Fatalf("redacted text still leaks a secret: %q", got)
+	}
+}

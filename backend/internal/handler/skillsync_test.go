@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"agent-manager/backend/internal/service"
 	"agent-manager/backend/internal/store"
 )
@@ -736,5 +738,40 @@ func TestSkillSyncConfigSourceNameRoundTrip(t *testing.T) {
 	}
 	if !strings.Contains(dupW.Body.String(), "sources[1]: name") || !strings.Contains(dupW.Body.String(), "is duplicated with sources[0]") {
 		t.Fatalf("duplicate name body = %s, want both source indexes", dupW.Body.String())
+	}
+}
+
+func TestMapErrorMapsSkillSyncCryptoErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"config_unreadable", fmt.Errorf("wrapped: %w", service.ErrSkillSyncConfigUnreadable), http.StatusConflict},
+		{"key_unavailable", service.ErrSkillSyncKeyUnavailable, http.StatusServiceUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+			mapError(c, tc.err)
+			if w.Code != tc.want {
+				t.Fatalf("status = %d, want %d", w.Code, tc.want)
+			}
+		})
+	}
+}
+
+func TestSkillSyncRuntimeReturns503WhenKeyUnavailable(t *testing.T) {
+	r, core, _, done := newTestServerToken(t, "admin-token")
+	defer done()
+	seedHandlerSkillSyncSource(t, core)
+	core.SkillSyncSecretKey = ""
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/skill-sync/runtime", nil)
+	req.Header.Set("Authorization", "Bearer admin-token")
+	w := doReq(t, r, req)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("runtime status = %d, want 503 (body: %s)", w.Code, w.Body.String())
 	}
 }

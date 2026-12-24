@@ -2,8 +2,8 @@
 
 Nacos **3.2.2** Skill Registry 的 HTTP 代理演示工程（Spring Boot 3.5.8 / Java 17，可直接 `mvn package` 运行）。
 
-> 对外接口的完整说明（参数、响应字段、错误码、调用示例）见独立接口文档：[nacos-skill-proxy-api.md](./nacos-skill-proxy-api.md)。
-> 本地一站式部署与验证（含 Nacos 启动、构建运行、实现说明、接口文档与 agent-manager 接入）见：[nacos-skill-proxy-local-deploy-verify.md](./nacos-skill-proxy-local-deploy-verify.md)。
+> 对外接口的完整说明（参数、响应字段、错误码、调用示例）见独立接口文档：[nacos-skill-proxy-api-261223.md](./nacos-skill-proxy-api-261223.md)。
+> 本地一站式部署与验证（含 Nacos 启动、构建运行、实现说明、接口文档与 agent-manager 接入）见：[nacos-skill-proxy-local-deploy-verify-261223.md](./nacos-skill-proxy-local-deploy-verify-261223.md)。
 
 它把 Nacos 控制台的 Skill 查询、详情、版本详情、版本下载接口封装成 4 个统一的 GET 接口：
 

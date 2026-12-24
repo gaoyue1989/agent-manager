@@ -818,7 +818,7 @@ func TestSkillSyncPutConfigAcceptsTenSources(t *testing.T) {
 	}
 }
 
-func TestSkillSyncPutConfigDeletesRemovedSourceAndKeepsCursors(t *testing.T) {
+func TestSkillSyncPutConfigDeletesRemovedSourceAndItsCursors(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
 	seedConfigTargetServices(t, core, "oaf-demo")
@@ -831,9 +831,11 @@ func TestSkillSyncPutConfigDeletesRemovedSourceAndKeepsCursors(t *testing.T) {
 	}
 	kept := first.Sources[1]
 	removed := first.Sources[0]
-	input := cursorInput("public", "alpha", "oaf-demo")
-	input.Source = removed.ID
-	if _, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{input}); err != nil {
+	keptCursor := cursorInput("internal", "beta", "oaf-demo")
+	keptCursor.Source = kept.ID
+	removedCursor := cursorInput("public", "alpha", "oaf-demo")
+	removedCursor.Source = removed.ID
+	if _, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{keptCursor, removedCursor}); err != nil {
 		t.Fatalf("upsert cursor: %v", err)
 	}
 	second := multiSourceConfigInput(first.Version,
@@ -860,8 +862,8 @@ func TestSkillSyncPutConfigDeletesRemovedSourceAndKeepsCursors(t *testing.T) {
 	if err := core.DB.Find(&cursors).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(cursors) != 1 || cursors[0].SourceID != uint(removed.ID) {
-		t.Fatalf("cursors = %+v, want the removed source cursor kept lazily", cursors)
+	if len(cursors) != 1 || cursors[0].SourceID != uint(kept.ID) || cursors[0].SkillName != "beta" {
+		t.Fatalf("cursors = %+v, want only the kept source cursor", cursors)
 	}
 }
 

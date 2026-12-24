@@ -74,7 +74,7 @@ nacos-skill-proxy → Nacos AI skills
 
 平台访问 Nacos AI skills 的唯一通道是 `nacos-skill-proxy`（集群内默认地址 `http://nacos-skill-proxy.agent-platform.svc.cluster.local:18080`，由页面同步源 `proxyBaseUrl` 配置；env `NACOS_SYNC_PROXY_BASE_URL` 仅作无页面配置时的兜底，本环境部署清单已不配置）。代理只暴露只读 GET 接口，平台使用其中 3 个：列表、详情、下载。同步器 `nacos-skill-sync/proxy_client.go` 是唯一完整调用方（`List` / `Detail` / `Download`），backend 的 `POST /verify` 只调用列表（`skillsync_verify.go`）。代理本身不做调用方鉴权，网络层隔离是唯一防线。
 
-> 本地模拟环境搭建与验证（Nacos 3.2.2 启动/鉴权、`nacos-skill-proxy` 构建运行与实现说明、四个接口的完整契约与冒烟脚本、接入 agent-manager 同步源的端到端步骤）见 [nacos-skill-proxy-local-deploy-verify.md](../nacos-skill-proxy-local-deploy-verify.md)；接口摘要见 [nacos-skill-proxy-api.md](../nacos-skill-proxy-api.md)，工程说明见 [nacos-skill-proxy.md](../nacos-skill-proxy.md)。
+> 本地模拟环境搭建与验证（Nacos 3.2.2 启动/鉴权、`nacos-skill-proxy` 构建运行与实现说明、四个接口的完整契约与冒烟脚本、接入 agent-manager 同步源的端到端步骤）见 [nacos-skill-proxy-local-deploy-verify-261223.md](../nacos-skill-proxy-local-deploy-verify-261223.md)；接口摘要见 [nacos-skill-proxy-api-261223.md](../nacos-skill-proxy-api-261223.md)，工程说明见 [nacos-skill-proxy-261223.md](../nacos-skill-proxy-261223.md)。
 
 #### 2.2.1 通用约定
 
@@ -663,11 +663,12 @@ RunOnce(ctx)
 | 平台修复：新建包预建 `skills/`（backend v11） | 分支 `nacos-skill-sync-multi-source`：`1dfcb024`（见变更记录 §16） | **已构建部署（backend v11；frontend v22 / syncer 0.1.5 不变），已并入统一 PR** | `ExtractZipTo` 预建 `skills/` 覆盖上传/生成/派生、3 个单测、`manifests/platform.yaml` 固定 `maxSurge=0 / maxUnavailable=1`、S3 设计补记 |
 | 部署清理：移除同步器 env 代理兜底 | 分支 `nacos-skill-sync-multi-source`：`7f1e3c2d`（见变更记录 §18） | **已部署（syncer 0.1.5，清单/Secret 变更），已并入统一 PR** | 移除 `NACOS_SYNC_PROXY_*` / `NACOS_SYNC_NAMESPACE` env 与 Secret `proxy-*` 键，同步源统一页面下发 |
 | 文档归档：nacos-skill-proxy 文档迁入 `docs/` | 分支 `nacos-skill-sync-multi-source`：`bfd3ca1e`（见变更记录 §19） | 文档提交（无部署） | 三份文档重命名迁入 `docs/`，设计文档 §2.2 与 §12 附录加链接 |
+| PR #1184 Code Review 修复 | 分支 `nacos-skill-sync-multi-source`（工作树改动，待主理人汇总提交；见变更记录 §20） | 无部署（仅代码/配置/文档） | 非 root 65532、SSRF/重定向防护、zipcheck 流式溢出校验、游标迁移恢复、CI 覆盖同步器与 Chart、Chart 0.1.5/proxy 条件渲染/duration 校验、清单策略回退、脱敏与 WARN、游标清理与 source 校验、409 映射、runtime 事务、constant-time 比较、claim 语义、前端页码回退与检索迁移、错误码映射、注释清理与文档同步 |
 
 逐提交的文件清单、API 示例与测试证据见 [nacos-skill-sync-changes-261222.md](nacos-skill-sync-changes-261222.md)；环境变量全表、告警建议与故障处置见 [../../nacos-skill-sync/README.md](../../nacos-skill-sync/README.md)。
 
 ## 12. 附录：nacos-skill-proxy 本地部署与验证
 
-本地模拟/联调环境的完整部署与验证说明：**[nacos-skill-proxy-local-deploy-verify.md](../nacos-skill-proxy-local-deploy-verify.md)**。
+本地模拟/联调环境的完整部署与验证说明：**[nacos-skill-proxy-local-deploy-verify-261223.md](../nacos-skill-proxy-local-deploy-verify-261223.md)**。
 
-该文档包含：Nacos 3.2.2 本地 Docker 启动与鉴权初始化、`nacos-skill-proxy` 实现说明与配置项、四个只读接口的完整契约与 errcode、本地冒烟脚本与 curl 验证命令、以及接入 agent-manager（同步源配置、目标服务 S3 前提、同步器配置、预期日志与排查表）。配套接口文档见 [nacos-skill-proxy-api.md](../nacos-skill-proxy-api.md)，工程说明见 [nacos-skill-proxy.md](../nacos-skill-proxy.md)。
+该文档包含：Nacos 3.2.2 本地 Docker 启动与鉴权初始化、`nacos-skill-proxy` 实现说明与配置项、四个只读接口的完整契约与 errcode、本地冒烟脚本与 curl 验证命令、以及接入 agent-manager（同步源配置、目标服务 S3 前提、同步器配置、预期日志与排查表）。配套接口文档见 [nacos-skill-proxy-api-261223.md](../nacos-skill-proxy-api-261223.md)，工程说明见 [nacos-skill-proxy-261223.md](../nacos-skill-proxy-261223.md)。

@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { api, type ApiKeyView, type ServiceDetail, type PackageRec, type PodInfo } from "@/lib/api";
-import { DEFAULT_SKILLS_PAGE_SIZE, SKILLS_PAGE_SIZE_OPTIONS, filterSkillsByName, normalizeRuntimeSkills, paginateSkills, type RuntimeSkill } from "@/lib/agent-skills";
+import { DEFAULT_SKILLS_PAGE_SIZE, SKILLS_PAGE_SIZE_OPTIONS, clampSkillsPage, filterSkillsByName, normalizeRuntimeSkills, paginateSkills, type RuntimeSkill } from "@/lib/agent-skills";
 import { useConsoleWs, useConsoleWsRole, useMe } from "@/lib/useMe";
 import { Badge, Btn, Card, CopyBtn, Note, PageHead, Tag } from "@/components/ui";
 import { buildAguiClientSnippet, buildAguiRunsEndpoint, isAguiProtocol, normalizeThreadProtocol, type ThreadProtocol } from "@/lib/thread-protocol";
@@ -355,6 +355,12 @@ function SkillsTab({ shortName }: { shortName: string }) {
   const pkgFiltered = filterSkillsByName(pkgSkills, pkgKeyword);
   const l4Paged = paginateSkills(l4Filtered, l4Page, l4PageSize);
   const pkgPaged = paginateSkills(pkgFiltered, pkgPage, pkgPageSize);
+  useEffect(() => {
+    setL4Page((prev) => clampSkillsPage(prev, l4Filtered.length, l4PageSize));
+  }, [l4Filtered.length, l4PageSize]);
+  useEffect(() => {
+    setPkgPage((prev) => clampSkillsPage(prev, pkgFiltered.length, pkgPageSize));
+  }, [pkgFiltered.length, pkgPageSize]);
   useEffect(() => {
     setL4Page(1);
     setPkgPage(1);

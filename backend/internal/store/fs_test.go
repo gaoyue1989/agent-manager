@@ -157,9 +157,6 @@ func TestExtractZipToAndTreeReadFile(t *testing.T) {
 	}
 }
 
-// 不含 skills/ 条目的新包解包后也必须预建空 skills/ 目录：S3 技能模式下业务 Pod 的
-// /config 按 subPath 只读挂载包目录，同时把 emptyDir 挂到 /config/skills，挂载点
-// 目录若不存在，runc 在只读 rootfs 上 mkdir 会失败（read-only file system）。
 func TestExtractZipToPrecreatesSkillsDir(t *testing.T) {
 	f, done := newTestFS(t)
 	defer done()
@@ -186,7 +183,6 @@ func TestExtractZipToPrecreatesSkillsDir(t *testing.T) {
 		t.Fatalf("skills dir should be empty: ents=%v err=%v", ents, err)
 	}
 
-	// 包内本身带 skills/ 内容时保持原样
 	data2 := buildZip(t, validPkgFiles())
 	zi2, err := f.InspectZip(bytes.NewReader(data2))
 	if err != nil {
@@ -198,6 +194,31 @@ func TestExtractZipToPrecreatesSkillsDir(t *testing.T) {
 	body, err := f.ReadFile("packages/43", "skills/a/SKILL.md")
 	if err != nil || string(body) != "# skill a" {
 		t.Fatalf("existing skill content lost: %q err=%v", body, err)
+	}
+}
+
+func TestExtractZipToRemovesPartialDirWhenSkillsPrecreateFails(t *testing.T) {
+	f, done := newTestFS(t)
+	defer done()
+	dest := f.PackageDir("packages/44")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "skills"), []byte("blocker"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	data := buildZip(t, map[string]string{
+		"AGENTS.md": "---\nname: Demo\n---\nbody",
+	})
+	zi, err := f.InspectZip(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := f.ExtractZipTo("packages/44", zi); err == nil {
+		t.Fatal("expected precreating skills dir to fail when a regular file occupies the path")
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("partial package dir must be removed on failure, stat err=%v", err)
 	}
 }
 

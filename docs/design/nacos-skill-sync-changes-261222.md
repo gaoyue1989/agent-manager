@@ -432,7 +432,7 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 | 前端 | `src/app/(admin)/admin/skill-sync/page.tsx`、`src/app/(console)/console/agents/[id]/page.tsx`、`src/app/(admin)/layout.tsx`、`src/components/ui.tsx`、`src/lib/api.ts`、`src/lib/skill-sync.ts`、`src/lib/skill-sync.test.mjs`、`src/lib/agent-skills.ts`、`src/lib/agent-skills.test.mjs`、`src/proxy.ts` | 管理页多源卡片 + 验证按钮 + 每源目标服务多选 + 同步源名称输入与展示 + 逐源保存/移除目标确认 + 未配置 S3 目标提示（选项标记 + 已选提示条）+ 游标表技能名检索与分页；控制台技能 tab 改调运行时 `/skills` 并支持分页（包级/用户级独立分页，10/20/50 可选）与技能名检索（`filterSkillsByName`，含匹配计数/无匹配提示） |
 | 部署物 | `manifests/nacos-skill-sync-deployment.yaml`、`charts/nacos-skill-sync/**`、`Makefile`、`manifests/platform.yaml`、`manifests/frontend.yaml` | Deployment/chart/构建目标/镜像标签（当前已部署 backend v11 / syncer 0.1.5 / frontend v22，清单提交 `bc8f79fd`、`dcec46ab`、`cd12efbe`、`618d2d32`、`4a5ed991`、`707cd80b`、`1dfcb024` 及本期） |
 | e2e | `e2e/mock-skill-proxy.py`、`e2e/mock-skill-sync-control.py`、`e2e/nacos-skill-sync-e2e.sh`、`e2e/AGENTS.md` | 双 mock 与场景脚本（33 场景，含 S30–S32；mock `/config` 支持源 `name`）；其余多源场景 S33–S39 待补 |
-| 文档 | `README.md`、`nacos-skill-sync/README.md`、`docs/design/README.md`、`docs/nacos-skill-proxy.md`、`docs/nacos-skill-proxy-api.md`、`docs/nacos-skill-proxy-local-deploy-verify.md`、本文件 | 根 README 注意事项、同步器运维手册、设计归档索引、nacos-skill-proxy 工程/接口/本地部署验证文档（§19） |
+| 文档 | `README.md`、`nacos-skill-sync/README.md`、`docs/design/README.md`、`docs/nacos-skill-proxy-261223.md`、`docs/nacos-skill-proxy-api-261223.md`、`docs/nacos-skill-proxy-local-deploy-verify-261223.md`、本文件 | 根 README 注意事项、同步器运维手册、设计归档索引、nacos-skill-proxy 工程/接口/本地部署验证文档（§19） |
 
 ## 16. 平台修复：新建包预建 `skills/` 目录（2026-12-23，backend v11）
 
@@ -485,8 +485,37 @@ Nacos 作为技能源：平台不直连 Nacos，而是通过 `nacos-skill-proxy`
 
 将 `nacos-skill-proxy` 项目的三份说明文档统一收入 `agent-manager/docs/` 并重命名，同时在技能源设计文档中附上入口：
 
-- `nacos-skill-proxy/README.md` → `docs/nacos-skill-proxy.md`（工程背景与实现说明）
-- `nacos-skill-proxy/API.md` → `docs/nacos-skill-proxy-api.md`（四个只读接口完整契约、参数、响应字段与错误码）
-- `nacos-skill-proxy/LOCAL_DEPLOY_AND_VERIFY.md` → `docs/nacos-skill-proxy-local-deploy-verify.md`（Nacos 3.2.2 启动、代理构建运行、实现说明、接口文档与接入 agent-manager 的端到端验证步骤）
+- `nacos-skill-proxy/README.md` → `docs/nacos-skill-proxy-261223.md`（工程背景与实现说明）
+- `nacos-skill-proxy/API.md` → `docs/nacos-skill-proxy-api-261223.md`（四个只读接口完整契约、参数、响应字段与错误码）
+- `nacos-skill-proxy/LOCAL_DEPLOY_AND_VERIFY.md` → `docs/nacos-skill-proxy-local-deploy-verify-261223.md`（Nacos 3.2.2 启动、代理构建运行、实现说明、接口文档与接入 agent-manager 的端到端验证步骤）
 - 三份文档内部互链同步改为新文件名；`docs/design/nacos-skill-sync-design-261222.md` §2.2 增加三份文档链接，文末新增 §12 附录摘要并附入口；已校验所有相对链接无断链。
 - `nacos-skill-proxy/` 源码目录保持不变（仅迁出文档）。
+- 后续评审修复（§20）按 AGENTS.md「文档名携带修改日期」将三份文档加上归档日期后缀 `-261223`，全仓引用同步更新。
+
+## 20. PR #1184 Code Review 修复（2026-12-24）
+
+按评审逐项修复（P0 1 项、P1 6 项、P2 8 项、P3 4 项），代码不加注释、不改变外部契约；本文件与设计文档、`docs/design/README.md` 同步。
+
+安全与运行时：
+- **非 root 运行**：`nacos-skill-sync/Dockerfile` 在 `FROM scratch` 后增加 `USER 65532:65532`；`manifests/nacos-skill-sync-deployment.yaml` 与 `charts/nacos-skill-sync`（`values.yaml` / `deployment.yaml`）securityContext 显式 `runAsUser: 65532` / `runAsGroup: 65532`，与 `runAsNonRoot: true` 一致。
+- **SSRF 与重定向**：`nacos-skill-sync/proxy_client.go` 新建带校验的 `DialContext`（拒绝 link-local / unspecified / multicast 与 `metadata.google.internal`，保留 loopback 与集群内域名/私网，解析后逐 IP 校验防 DNS rebinding，不走 `HTTP_PROXY`），`CheckRedirect` 返回 `http.ErrUseLastResponse` 不再跟随重定向；`main.go` 的 `normalizeBaseURL` 与 `runtime_config.go` 的 `proxySettings.validate` 复用同一 host 校验；backend `skillsync_config.go` 的 `normalizeSkillSyncBaseURL`（含 `skillSyncMetadataHost`）与 `skillsync_verify.go` 的 HTTP client 采用同等防护并补单测。
+- **Zip-bomb 溢出与伪造头**：`zipcheck.go` 声明解压总量改为 uint64 累加（`UncompressedSize64 > limit-declared` 判溢出）、条目上限 2000，并对非目录条目流式统计实际解压字节（`countZipEntryBytes`），超出或数据不一致一律拒绝；`zipcheck_test.go` 新增伪造中央目录 size 与超量条目用例。
+- **脱敏**：`main.go` 新增 `redactConfigSecrets` 覆盖 `ControlToken`，`runWith` 启动/失败日志与 `loop.go` 的 `redactAll` 统一脱敏；`proxy_client_test.go` 增加 `TestSyncerRedactsControlToken`。
+- **启动告警**：`backend/cmd/server/main.go` 未设 `SKILL_SYNC_SECRET_KEY` 而回退 `AUTH_TOKEN`/`JWT_SECRET` 时打印 WARN（不含密钥值）。
+- **鉴权比较与访问**：`backend/internal/handler/jwt.go` 的 `RequireAdmin` 改用 `subtle.ConstantTimeCompare`；`/api/v1/admin/skill-sync/runtime` 仍经 `RequireAdmin` 仅管理员可访问（同步器独立 token 作为后续项）。
+- **错误映射**：`backend/internal/handler/respond.go` 显式映射 `ErrSkillSyncConfigUnreadable` → 409、`ErrSkillSyncKeyUnavailable` → 503；`handler/skillsync_test.go` 补两例。
+
+数据一致性与同步语义：
+- **游标迁移崩溃恢复**：`store/migrate_skill_sync_source.go` 的 legacy 拷贝改为 `INSERT ... WHERE NOT EXISTS` 幂等；`reshapeSkillSyncCursorKey` 在 current 形态下改调 `finishLegacyNacosSkillCursorMigration`（先补拷贝再删 legacy 表）；新增中断恢复与幂等测试。
+- **删除源清游标 / 校验 source**：`service/skillsync_config.go` 删除源时同步删除其游标（`source_id NOT IN`）；`service/skillsync.go` 的 `SkillSyncUpsertCursors` 事务内校验每个 `source_id` 存在，未知源返回 `ErrInvalidForm` 且不写幽灵行；对应旧测试改写。
+- **并发首存与一致性读**：首次保存主键冲突映射为 `ErrSkillSyncConfigConflict`（409）；`SkillSyncRuntime` 改为单事务一致性读取配置/源/目标。
+- **同名冲突 claim 语义**：`nacos-skill-sync/loop.go` 的 `claimTable.claim` 仅对启用且可在线（`Enable && (OnlineCnt > 0 || labels.latest != "")`）的技能声明所有权，前序源的禁用/离线技能不再阻塞后续源；`multi_source_test.go` 更新并新增多源用例。
+
+部署与前端：
+- **CI 覆盖**：`backend-ci.yml` 增加 `nacos-skill-sync/**` 路径过滤与 `test-nacos-skill-sync` job（`go vet` + `go test`）；`charts-ci.yml` 增加 `nacos-skill-sync-chart-check`（helm lint + template，断言 65532、0.1.5、proxy 条件渲染、duration 校验场景）。
+- **Chart 对齐**：`charts/nacos-skill-sync` 描述改为「默认 APPLY=true + allowlist=*」，version/appVersion/image.tag 统一 `0.1.5`；proxy 未配置（无 `baseUrl` 且无 `existingSecret`）时不渲染 proxy Secret 键与 `NACOS_SYNC_PROXY_*` env；`proxy.timeout` 由 `nacos-skill-sync.durationSeconds` 按 Go duration 语义校验（`1m` 不告警、`500ms` 告警、非法格式 `fail`）。
+- **清单回退**：`manifests/frontend.yaml`、`manifests/platform.yaml` 保留镜像版本升级（`frontend:v22`、`platform-backend:v11`），registry 前缀修正，回退仅属本地 kind 的 `strategy`（`maxSurge/maxUnavailable`）改动。
+- **前端回归**：`lib/agent-skills.ts` 抽出 `clampSkillsPage`，控制台 Agent 技能 Tab 在删除末页末条后自动回退页码；`lib/skill-sync.ts` 抽出 `migrateTargetSearchKey`，管理页新建源首次保存后 `local-N` → `id-X` 迁移检索词/校验状态；补 `*.test.mjs` 单测。
+- **文档**：`docs/implementation/05-agent-detail.md` 技能 Tab 说明改为实时 `GET /skills`（`normalizeRuntimeSkills`）；清理 PR 新增的模板/源码注释；`docs/nacos-skill-proxy*.md` 三份文档按 AGENTS.md 加 `-261223` 后缀并更新全仓引用；`docs/deployment.md` 镜像版本同步为 `platform-backend:v11` / `platform-frontend:v22`。
+
+验证：`nacos-skill-sync` `gofmt -l` / `go vet ./...` / `go test ./...` 全通过；backend `go build ./...`、`go test ./internal/store ./internal/service ./internal/handler ./cmd/server` 全通过；helm lint/template 场景与 charts CI 断言一致；frontend `npm test`（206/206）、`npx tsc --noEmit`、`npm run lint`（0 error，12 条既有 warning）通过，`npm run build` 因当前沙箱 safe-delete 守卫拦截 `.next` 清理（需人工确认删除）未能执行；`git diff --check` 无告警。

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -134,5 +135,72 @@ func TestCheckZipRejectsSymlinkEntry(t *testing.T) {
 func TestCheckZipRejectsUnreadablePayload(t *testing.T) {
 	if err := checkZip("alpha", []byte("not a zip"), defaultMaxZipBytes); !errors.Is(err, errZipUnreadable) {
 		t.Fatalf("want errZipUnreadable, got %v", err)
+	}
+}
+
+func patchZipEntryUncompressedSize(t *testing.T, payload []byte, entryName string, size uint32) []byte {
+	t.Helper()
+	patched := append([]byte(nil), payload...)
+	needle := []byte("PK\x01\x02")
+	offset := 0
+	for {
+		found := bytes.Index(patched[offset:], needle)
+		if found < 0 {
+			t.Fatalf("central directory entry %q not found", entryName)
+		}
+		record := offset + found
+		nameLen := int(patched[record+28]) | int(patched[record+29])<<8
+		name := string(patched[record+46 : record+46+nameLen])
+		if name == entryName {
+			patched[record+24] = byte(size)
+			patched[record+25] = byte(size >> 8)
+			patched[record+26] = byte(size >> 16)
+			patched[record+27] = byte(size >> 24)
+			return patched
+		}
+		offset = record + 4
+	}
+}
+
+func TestCheckZipRejectsForgedUncompressedSize(t *testing.T) {
+	payload, err := buildZipBytes(map[string]string{
+		"SKILL.md": "---\nname: alpha\n---\nbody",
+		"big.txt":  strings.Repeat("a", 200000),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(payload)) >= 50000 {
+		t.Fatalf("deflated payload = %d bytes, want a small archive", len(payload))
+	}
+	forged := patchZipEntryUncompressedSize(t, payload, "big.txt", 0)
+	err = checkZip("alpha", forged, 50000)
+	if !errors.Is(err, errZipTooLarge) && !errors.Is(err, errZipUnreadable) {
+		t.Fatalf("forged zero header must be rejected, got %v", err)
+	}
+}
+
+func TestCheckZipRejectsTooManyEntries(t *testing.T) {
+	buffer := new(bytes.Buffer)
+	writer := zip.NewWriter(buffer)
+	entries := append([]string{"SKILL.md"}, make([]string, maxZipEntries)...)
+	for i := range entries {
+		name := entries[i]
+		if name == "" {
+			name = "skills/alpha/file-" + strconv.Itoa(i) + ".txt"
+		}
+		entry, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write([]byte("body")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkZip("alpha", buffer.Bytes(), defaultMaxZipBytes); !errors.Is(err, errZipTooLarge) {
+		t.Fatalf("want errZipTooLarge for too many entries, got %v", err)
 	}
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_SKILLS_PAGE_SIZE, SKILLS_PAGE_SIZE_OPTIONS, filterSkillsByName, normalizeRuntimeSkills, paginateSkills } from "./agent-skills.ts";
+import { DEFAULT_SKILLS_PAGE_SIZE, SKILLS_PAGE_SIZE_OPTIONS, clampSkillsPage, filterSkillsByName, normalizeRuntimeSkills, paginateSkills } from "./agent-skills.ts";
 
 test("normalizeRuntimeSkills returns empty array for non-array input", () => {
   assert.deepEqual(normalizeRuntimeSkills(null), []);
@@ -175,4 +175,17 @@ test("filterSkillsByName also matches optional displayName and preserves item id
   assert.deepEqual(filterSkillsByName(items, "阿尔法").map((s) => s.name), ["alpha"]);
   assert.equal(filterSkillsByName(items, "alpha")[0], items[0]);
   assert.deepEqual(filterSkillsByName(items, "a").map((s) => s.name), ["alpha", "beta", "gamma"]);
+});
+
+test("clampSkillsPage caps the page after deleting the last row of the final page", () => {
+  assert.equal(clampSkillsPage(3, 25, 10), 3);
+  assert.equal(clampSkillsPage(3, 21, 10), 3);
+  assert.equal(clampSkillsPage(3, 20, 10), 2);
+  assert.equal(clampSkillsPage(3, 10, 10), 1);
+  assert.equal(clampSkillsPage(3, 0, 10), 1);
+  assert.equal(clampSkillsPage(0, 25, 10), 1);
+  assert.equal(clampSkillsPage(-2, 25, 10), 1);
+  assert.equal(clampSkillsPage(Number.NaN, 25, 10), 1);
+  assert.equal(clampSkillsPage(2, 25, Number.NaN), 2);
+  assert.equal(clampSkillsPage(2, 25, 0), 2);
 });

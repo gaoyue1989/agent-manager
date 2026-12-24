@@ -6,11 +6,6 @@ metadata:
   namespace: agent-platform
 spec:
   replicas: 1
-  # 单节点 kind 集群内存 requests 接近上限（新增 Agent 各占 2Gi），默认 maxSurge=25% 会新建
-  # 第二个 Pod 并因内存不足 Pending；改为先停旧 Pod 再起新 Pod（短暂中断可接受）。
-  strategy:
-    type: RollingUpdate
-    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
   selector:
     matchLabels: { app: platform-frontend }
   template:
@@ -19,7 +14,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: platform-frontend:v22
+          image: 172.20.0.1:5001/platform-frontend:v22
           # IfNotPresent（与 platform-backend 及流水线裸 tag 部署语义对齐）：Always 会让
           # containerd 对裸 tag（无 registry 前缀）强制回源 docker.io 解析，kind 离线环境
           # 必然 i/o timeout → ImagePullBackOff（2026-11-08 第 1 轮部署实锤）；本地 registry

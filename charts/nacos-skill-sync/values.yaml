@@ -1,4 +1,3 @@
-namespace: ""
 nameOverride: ""
 fullnameOverride: ""
 
@@ -6,15 +5,13 @@ replicas: 1
 
 image:
   repository: gaoyue1989/nacos-skill-sync
-  tag: "0.1.0"
+  tag: "0.1.5"
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
 
 syncNamespace: public
 
-# proxy.* is the env fallback only: the page config in /admin/skill-sync takes precedence once saved.
-# baseUrl may stay empty: the syncer then waits for the page config and idles until it exists.
 proxy:
   baseUrl: ""
   timeout: 30s
@@ -31,15 +28,9 @@ control:
   tokenSecretKey: control-auth-token
   token: ""
 
-# Full discovery syncs every skill of the namespace (174 skills at rollout):
-# keep the round budget at 300-600s so a round is not cut off mid-way, and lower
-# the round frequency during the first full sync; set interval back to 60s once
-# the first full push has settled.
 interval: 300s
 jitter: 10s
 roundTimeout: 600s
-# 写闸默认放行：目标服务由控制面页面「同步源 → 目标服务」决定，默认 APPLY=true + ALLOWLIST=*。
-# 需要 dry-run 时显式设 apply: false。
 apply: true
 allowlist: "*"
 evict: false
@@ -70,6 +61,8 @@ securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true
   runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
   capabilities:
     drop:
       - ALL

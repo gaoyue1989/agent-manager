@@ -2,6 +2,7 @@
 package handler
 
 import (
+	"crypto/subtle"
 	"errors"
 	"net/http"
 	"strings"
@@ -61,7 +62,7 @@ func JWTAuth(secret string) gin.HandlerFunc {
 // 降级/禁用后旧 token 必须立即失效，不能只看 claims）。
 func RequireAdmin(authToken, secret string, core *service.Core) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if authToken != "" && c.GetHeader("Authorization") == "Bearer "+authToken {
+		if authToken != "" && subtle.ConstantTimeCompare([]byte(c.GetHeader("Authorization")), []byte("Bearer "+authToken)) == 1 {
 			c.Set("uid", uint(0))
 			c.Set("role", "admin")
 			c.Set("username", "token")

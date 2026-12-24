@@ -3,6 +3,7 @@
 {{- $proxySecret := include "nacos-skill-sync.proxySecretName" . -}}
 {{- $controlSecret := include "nacos-skill-sync.controlSecretName" . -}}
 {{- $metricsPort := include "nacos-skill-sync.metricsPort" . -}}
+{{- $proxyEnvEnabled := include "nacos-skill-sync.proxyEnvEnabled" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -60,17 +61,18 @@ spec:
             - name: metrics
               containerPort: {{ $metricsPort | int }}
           env:
+            {{- if $proxyEnvEnabled }}
             - name: NACOS_SYNC_PROXY_BASE_URL
               value: {{ .Values.proxy.baseUrl | quote }}
             - name: NACOS_SYNC_NAMESPACE
               value: {{ .Values.syncNamespace | default "public" | quote }}
             - name: NACOS_SYNC_PROXY_TIMEOUT
               value: {{ .Values.proxy.timeout | default "30s" | quote }}
+            {{- end }}
             - name: NACOS_SYNC_CONTROL_URL
               value: {{ .Values.control.url | quote }}
             - name: NACOS_SYNC_TIMEOUT
               value: {{ .Values.control.timeout | default "30s" | quote }}
-            {{- /* full discovery: keep roundTimeout >= 300s and interval at 300s until the first full push settles */}}
             - name: NACOS_SYNC_INTERVAL
               value: {{ .Values.interval | default "300s" | quote }}
             - name: NACOS_SYNC_JITTER
@@ -95,6 +97,7 @@ spec:
               value: {{ .Values.once | quote }}
             - name: NACOS_SYNC_LOG
               value: {{ .Values.log | default "stderr" | quote }}
+            {{- if $proxyEnvEnabled }}
             - name: NACOS_SYNC_PROXY_USERNAME
               valueFrom:
                 secretKeyRef:
@@ -105,6 +108,7 @@ spec:
                 secretKeyRef:
                   name: {{ $proxySecret }}
                   key: {{ .Values.proxy.passwordSecretKey | default "proxy-password" }}
+            {{- end }}
             - name: NACOS_SYNC_CONTROL_TOKEN
               valueFrom:
                 secretKeyRef:

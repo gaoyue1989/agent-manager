@@ -98,9 +98,6 @@ func TestUploadSkillDirWarnings(t *testing.T) {
 	}
 }
 
-// 新建包统一预建空 skills/ 目录（上传链路）：S3 技能模式下业务 Pod 的 /config 按
-// subPath 只读挂载包目录，同时把 emptyDir 挂到 /config/skills，挂载点目录必须预先
-// 存在于只读包目录中（否则 runc mkdir 失败：read-only file system）。
 func TestUploadPrecreatesSkillsDir(t *testing.T) {
 	core, _, done := newTestCore(t)
 	defer done()

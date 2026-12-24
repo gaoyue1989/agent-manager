@@ -19,6 +19,7 @@ import {
   isS3SkillStorageEnv,
   nonS3SelectedTargets,
   missingTargetServices,
+  migrateTargetSearchKey,
   normalizeBaseUrl,
   passwordPlaceholder,
   planSingleSourceSave,
@@ -361,11 +362,15 @@ export default function SkillSyncPage() {
         ...prev,
         sources: prev.sources.map((item, i) => (i === index ? savedSource : item)),
       }));
+      const nextKey = sourceKey(savedSource, index);
+      setTargetSearches((prev) => migrateTargetSearchKey(prev, key, nextKey));
       bumpEpoch(key);
+      if (nextKey !== key) bumpEpoch(nextKey);
       setVerify((prev) => {
-        if (!(key in prev)) return prev;
+        if (!(key in prev) && !(nextKey in prev)) return prev;
         const next: Record<string, SourceVerifyState> = { ...prev };
         delete next[key];
+        delete next[nextKey];
         return next;
       });
       setConfigMsg(`已保存${sourceReferenceLabel(savedSource, index)}，同步器将在下一轮自动同步（约 1 分钟内生效）`);

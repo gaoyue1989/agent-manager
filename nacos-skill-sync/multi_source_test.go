@@ -774,7 +774,7 @@ func TestClaimTableFirstSourceWinsPerTarget(t *testing.T) {
 	targetA := testTarget("oaf-a")
 	targetB := testTarget("oaf-b")
 	claims := newClaimTable()
-	claims.claim(1, []SkillDetail{listItem("alpha", "1.0.0"), {Name: "beta", Enable: false}}, []Target{targetA})
+	claims.claim(1, []SkillDetail{listItem("alpha", "1.0.0"), {Name: "beta", Enable: false, OnlineCnt: 1}, {Name: "omega", Enable: true}}, []Target{targetA})
 	claims.claim(2, []SkillDetail{listItem("alpha", "1.0.0"), listItem("gamma", "1.0.0")}, []Target{targetA, targetB})
 	if got := claims.owner("alpha", targetA.Service); got != 1 {
 		t.Fatalf("alpha owner on target A = %d, want the first claiming source", got)
@@ -782,8 +782,11 @@ func TestClaimTableFirstSourceWinsPerTarget(t *testing.T) {
 	if got := claims.owner("alpha", targetB.Service); got != 2 {
 		t.Fatalf("alpha owner on target B = %d, want the only source covering target B", got)
 	}
-	if got := claims.owner("beta", targetA.Service); got != 1 {
-		t.Fatalf("beta owner = %d, want the claim recorded regardless of the gate", got)
+	if got := claims.owner("beta", targetA.Service); got != 0 {
+		t.Fatalf("beta owner = %d, want 0 for a disabled skill", got)
+	}
+	if got := claims.owner("omega", targetA.Service); got != 0 {
+		t.Fatalf("omega owner = %d, want 0 for a skill without online versions", got)
 	}
 	if got := claims.owner("gamma", targetA.Service); got != 2 {
 		t.Fatalf("gamma owner = %d, want the only claiming source", got)
@@ -793,6 +796,44 @@ func TestClaimTableFirstSourceWinsPerTarget(t *testing.T) {
 	}
 	if got := claims.owner("alpha", "oaf-c"); got != 0 {
 		t.Fatalf("owner on an uncovered target = %d, want 0", got)
+	}
+}
+
+func TestMultiSourceDisabledSkillDoesNotBlockLowerPrioritySource(t *testing.T) {
+	proxy := &fakeProxyClient{
+		lists: map[string][]SkillDetail{
+			"public":   {{Name: "shared", Enable: false, OnlineCnt: 1, Labels: map[string]string{latestLabelName: "1.0.0"}}, listItem("alpha", "1.0.0")},
+			"internal": {listItem("shared", "1.0.0")},
+		},
+		details: map[string]SkillDetail{
+			"public|alpha":    namedDetail("alpha", "1.0.0"),
+			"internal|shared": namedDetail("shared", "1.0.0"),
+		},
+		downloads: map[string]ZipResult{
+			"public|alpha":    zipResultFor(t, "1.0.0"),
+			"internal|shared": zipResultFor(t, "1.0.0"),
+		},
+	}
+	control := &fakeControlClient{runtime: multiSourceRuntime(4,
+		[]Target{testTarget("oaf-demo")},
+		runtimeSourceFixture(1, testSourceOneURL, "public"),
+		runtimeSourceFixture(2, testSourceTwoURL, "internal"),
+	)}
+	writer := &fakeBatchWriter{}
+	syncer, _ := newRoundSyncer(multiSourceConfig(), proxy, control, writer)
+	report, err := syncer.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if report.Pushed != 2 || report.BlockedConflict != 0 {
+		t.Fatalf("report = %+v, want both alpha and shared pushed without conflict", report)
+	}
+	if hasMetricSample(syncer.metrics.Render(), "nacos_skill_sync_conflict_total") {
+		t.Fatal("disabled skill must not raise conflict metrics")
+	}
+	rows := rowsBySource(control)
+	if len(rows[2]) != 1 || rows[2][0].State != stateApplied || rows[2][0].SkillName != "shared" {
+		t.Fatalf("source 2 rows = %+v, want applied shared", rows[2])
 	}
 }
 

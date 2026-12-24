@@ -527,21 +527,22 @@ func TestSkillSyncUpsertCursorsRejectsNegativeSource(t *testing.T) {
 	}
 }
 
-func TestSkillSyncUpsertCursorsSkipsSourceExistenceCheck(t *testing.T) {
+func TestSkillSyncUpsertCursorsRejectsUnknownSource(t *testing.T) {
 	core, _, cleanup := newTestCore(t)
 	defer cleanup()
 	seedDefaultSkillSyncSource(t, core)
 	input := cursorInput("public", "alpha", "oaf-demo")
 	input.Source = 4242
-	if _, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{input}); err != nil {
-		t.Fatalf("upsert with unknown source id: %v", err)
+	_, err := core.SkillSyncUpsertCursors([]SkillSyncCursorInput{input})
+	if !errors.Is(err, ErrInvalidForm) || !strings.Contains(err.Error(), "source 4242 not found") {
+		t.Fatalf("want ErrInvalidForm mentioning source 4242 not found, got %v", err)
 	}
 	rows := []store.NacosSkillCursor{}
 	if err := core.DB.Find(&rows).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].SourceID != 4242 {
-		t.Fatalf("rows = %+v, want source_id 4242 kept lazily", rows)
+	if len(rows) != 0 {
+		t.Fatalf("rows = %+v, want no ghost cursor written", rows)
 	}
 }
 

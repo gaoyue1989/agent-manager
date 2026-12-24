@@ -174,7 +174,7 @@ func TestReshapeSkillSyncCursorKeyRecoversFromRenamedLegacyTable(t *testing.T) {
 	}
 }
 
-func TestReshapeSkillSyncCursorKeyDropsStaleLegacyTableWhenShapeIsCurrent(t *testing.T) {
+func TestReshapeSkillSyncCursorKeyRecoversLegacyRowsWhenShapeIsCurrent(t *testing.T) {
 	db := newSkillSyncMigrateDB(t)
 	row := NacosSkillCursor{SourceID: 1, Namespace: "public", SkillName: "alpha", TargetService: "oaf-demo", State: "applied", UpdatedAt: time.Now().UTC()}
 	if err := db.Create(&row).Error; err != nil {
@@ -183,23 +183,68 @@ func TestReshapeSkillSyncCursorKeyDropsStaleLegacyTableWhenShapeIsCurrent(t *tes
 	if err := db.Exec(legacyNacosSkillCursorDDL(nacosSkillCursorLegacyTable)).Error; err != nil {
 		t.Fatal(err)
 	}
-	stale := NacosSkillCursor{Namespace: "public", SkillName: "stale", TargetService: "oaf-demo", State: "applied", UpdatedAt: time.Now().UTC()}
+	leftover := NacosSkillCursor{Namespace: "public", SkillName: "leftover", TargetService: "oaf-demo", State: "applied", UpdatedAt: time.Now().UTC()}
 	if err := db.Exec("INSERT INTO nacos_skill_cursor_legacy (namespace, skill_name, target_service, state, updated_at) VALUES (?, ?, ?, ?, ?)",
-		stale.Namespace, stale.SkillName, stale.TargetService, stale.State, stale.UpdatedAt).Error; err != nil {
+		leftover.Namespace, leftover.SkillName, leftover.TargetService, leftover.State, leftover.UpdatedAt).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := reshapeSkillSyncCursorKey(db); err != nil {
 		t.Fatalf("reshape: %v", err)
 	}
 	if db.Migrator().HasTable(nacosSkillCursorLegacyTable) {
-		t.Fatal("stale legacy table must be dropped when the live table is already reshaped")
+		t.Fatal("legacy table must be dropped after the leftover rows are copied")
 	}
 	rows := []NacosSkillCursor{}
-	if err := db.Find(&rows).Error; err != nil {
+	if err := db.Order("skill_name asc").Find(&rows).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].SkillName != "alpha" || rows[0].SourceID != 1 {
-		t.Fatalf("live rows = %+v, want the already reshaped row preserved", rows)
+	if len(rows) != 2 || rows[0].SkillName != "alpha" || rows[1].SkillName != "leftover" || rows[1].SourceID != 1 {
+		t.Fatalf("live rows = %+v, want the existing row plus the recovered leftover", rows)
+	}
+}
+
+func TestReshapeSkillSyncCursorKeyResumesInterruptedCopy(t *testing.T) {
+	db := newLegacyNacosSkillCursorDB(t)
+	seeded := seedLegacyNacosSkillCursors(t, db, 10)
+	if err := db.Exec("ALTER TABLE nacos_skill_cursor RENAME TO nacos_skill_cursor_legacy").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrator().CreateTable(&NacosSkillCursor{}); err != nil {
+		t.Fatal(err)
+	}
+	partial := seeded[0]
+	if err := db.Exec("INSERT INTO nacos_skill_cursor (source_id, namespace, skill_name, target_service, md5, resolved_version, applied_version, applied_md5, applied_name, state, last_error, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		1, partial.Namespace, partial.SkillName, partial.TargetService, partial.MD5, partial.ResolvedVersion,
+		partial.AppliedVersion, partial.AppliedMD5, partial.AppliedName, partial.State, partial.LastError, partial.UpdatedAt).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := reshapeSkillSyncCursorKey(db); err != nil {
+		t.Fatalf("reshape: %v", err)
+	}
+	if db.Migrator().HasTable(nacosSkillCursorLegacyTable) {
+		t.Fatal("legacy table must be dropped after recovery")
+	}
+	rows := []NacosSkillCursor{}
+	if err := db.Order("skill_name asc").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != len(seeded) {
+		t.Fatalf("rows = %d, want all %d rows recovered after an interrupted copy", len(rows), len(seeded))
+	}
+	for _, row := range rows {
+		if row.SourceID != 1 {
+			t.Fatalf("recovered row source_id = %d, want 1", row.SourceID)
+		}
+	}
+	if err := reshapeSkillSyncCursorKey(db); err != nil {
+		t.Fatalf("second reshape: %v", err)
+	}
+	again := []NacosSkillCursor{}
+	if err := db.Find(&again).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(again) != len(seeded) {
+		t.Fatalf("second reshape changed row count: %d -> %d", len(seeded), len(again))
 	}
 }
 

@@ -310,6 +310,9 @@ func normalizeBaseURL(raw string) (string, error) {
 	if parsed.Host == "" {
 		return "", errors.New("host is required")
 	}
+	if err := checkProxyTargetHost(parsed.Hostname()); err != nil {
+		return "", err
+	}
 	return trimmed, nil
 }
 
@@ -330,6 +333,10 @@ func redactSecret(raw, secret string) string {
 		return raw
 	}
 	return strings.ReplaceAll(raw, secret, "***")
+}
+
+func redactConfigSecrets(raw string, cfg Config) string {
+	return redactSecret(redactSecret(raw, cfg.ProxyPassword), cfg.ControlToken)
 }
 
 type logEntry struct {
@@ -423,7 +430,7 @@ func runWith(getenv func(string) string) int {
 		return 1
 	}
 	if err != nil {
-		logger.Printf("invalid configuration: %s", redactSecret(err.Error(), cfg.ProxyPassword))
+		logger.Printf("invalid configuration: %s", redactConfigSecrets(err.Error(), cfg))
 		return 1
 	}
 	metrics := NewMetrics()
@@ -437,13 +444,13 @@ func runWith(getenv func(string) string) int {
 	defer stop()
 	if cfg.Once {
 		if _, err := syncer.RunOnce(ctx); err != nil {
-			logger.Printf("once cycle failed err=%s", redactSecret(err.Error(), cfg.ProxyPassword))
+			logger.Printf("once cycle failed err=%s", redactConfigSecrets(err.Error(), cfg))
 			return 1
 		}
 		return 0
 	}
 	if _, err := startMetricsServer(ctx, cfg.HTTPAddr, metrics); err != nil {
-		logger.Printf("level=%s httpAddr=%s err=%s", levelError, cfg.HTTPAddr, redactSecret(err.Error(), cfg.ProxyPassword))
+		logger.Printf("level=%s httpAddr=%s err=%s", levelError, cfg.HTTPAddr, redactConfigSecrets(err.Error(), cfg))
 		return 1
 	}
 	syncer.Loop(ctx)

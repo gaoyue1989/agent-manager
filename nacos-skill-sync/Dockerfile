@@ -7,4 +7,5 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.buildSHA=${BUILD_SH
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /out/nacos-skill-sync /usr/local/bin/nacos-skill-sync
+USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/nacos-skill-sync"]

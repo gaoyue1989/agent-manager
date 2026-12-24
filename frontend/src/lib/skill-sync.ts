@@ -175,6 +175,19 @@ export function sourceKey(source: SyncSourceForm, index: number): string {
   return `new-${index}`;
 }
 
+export function migrateTargetSearchKey(
+  searches: Record<string, string>,
+  fromKey: string,
+  toKey: string,
+): Record<string, string> {
+  if (fromKey === toKey) return searches;
+  if (!(fromKey in searches)) return searches;
+  const next: Record<string, string> = { ...searches };
+  next[toKey] = next[fromKey];
+  delete next[fromKey];
+  return next;
+}
+
 export function isNewSource(source: SyncSourceForm): boolean {
   return !(source.id && source.id > 0) && !source.passwordConfigured;
 }
@@ -343,7 +356,6 @@ export function nonS3SelectedTargets(selected: string[], services: TargetService
   });
 }
 
-// 按技能名检索同步游标：关键词 trim + 小写后做包含匹配，空关键词返回浅拷贝。
 export function filterSyncCursorsBySkillName<T extends { skillName: string }>(
   rows: readonly T[],
   keyword: string,

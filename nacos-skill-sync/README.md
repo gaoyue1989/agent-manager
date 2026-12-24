@@ -6,6 +6,8 @@
 - 同步源可配置 1..10 个（页面 `sources[]`，每源自带 baseUrl / namespace / username / password / proxyTimeout 与 `targetServices`），数组顺序即优先级；一个目标服务只会绑定一个源，同步器按「每个源只同步到自己绑定的目标」执行；**同一目标服务内**跨源同名技能按「**先声明者胜**」，后源落 `blocked_conflict` 游标。
 - 写入闸门只由环境变量控制：`NACOS_SYNC_APPLY`（默认 `true`）+ `NACOS_SYNC_ALLOWLIST`（默认 `*`，支持 `服务/*`）+ `NACOS_SYNC_EVICT`（默认 `false`）；页面不可开关。默认放行全部控制面目标，需 dry-run 时显式设 `NACOS_SYNC_APPLY=false`。
 - 上游只有代理：任何情况下不直连 Nacos（只经代理的 3 个只读接口：`skills` 详情、`skills/list` 列表、`version/download` 下载）。
+- 代理连接不做重定向（`CheckRedirect` 返回 `http.ErrUseLastResponse`，避免明文凭据被带到别处）；带校验的 `DialContext` 拒绝 link-local / unspecified / multicast 与 `metadata.google.internal` 等目标（loopback、集群内域名与私网地址照常放行）。
+- 镜像以非 root 运行（`USER 65532:65532`），Deployment 与 chart 的 securityContext 同步 `runAsUser/runAsGroup: 65532`。
 - 发现失败/列表不完整一律中止**该源本轮**且该源零副作用（fail-closed）；其余源继续，整轮记 `partial`。
 
 ## 配置

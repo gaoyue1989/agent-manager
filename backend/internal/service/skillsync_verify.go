@@ -42,6 +42,7 @@ const (
 	skillSyncVerifyCodePathNotFound   = "404"
 	skillSyncVerifyCodeNotAllowed     = "405"
 	skillSyncVerifyRedacted           = "<redacted>"
+	skillSyncDialTimeout              = 10 * time.Second
 )
 
 type SkillSyncVerifyInput struct {
@@ -138,7 +139,7 @@ func (c *Core) SkillSyncVerify(in SkillSyncVerifyInput) (SkillSyncVerifyResult, 
 		timeout = skillSyncVerifyMinTimeout
 	}
 	client := skillSyncVerifyClient{
-		client:    &http.Client{Timeout: timeout},
+		client:    newSkillSyncHTTPClient(timeout),
 		baseURL:   normalized.ProxyBaseURL,
 		namespace: normalized.Namespace,
 		username:  normalized.Username,
@@ -149,6 +150,50 @@ func (c *Core) SkillSyncVerify(in SkillSyncVerifyInput) (SkillSyncVerifyResult, 
 	log.Printf("skill-sync verify: source=%d status=%s durationMs=%d httpStatus=%d",
 		verifySkillSyncSourceID(in.SourceID), result.Status, result.DurationMs, result.HTTPStatus)
 	return result, nil
+}
+
+func newSkillSyncHTTPClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: skillSyncDialTimeout, KeepAlive: skillSyncDialTimeout}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateSkillSyncTargetHost(host); err != nil {
+			return nil, err
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		for _, ipAddr := range ips {
+			if err := checkSkillSyncTargetIP(ipAddr.IP); err != nil {
+				return nil, err
+			}
+		}
+		var lastErr error
+		for _, ipAddr := range ips {
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("no address resolved for %s", host)
+	}
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 func normalizeSkillSyncVerifyInput(in SkillSyncVerifyInput) (SkillSyncSourceInput, error) {

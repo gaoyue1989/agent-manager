@@ -15,14 +15,14 @@ const (
 	nacosSkillCursorLegacyTable = "nacos_skill_cursor_legacy"
 	nacosSkillCursorStateIndex  = "idx_cursor_state"
 	legacySkillSyncSourceID     = uint(1)
-	nacosSkillCursorCopySQL     = "INSERT INTO nacos_skill_cursor (source_id, namespace, skill_name, target_service, md5, resolved_version, applied_version, applied_md5, applied_name, state, last_error, updated_at) SELECT 1, namespace, skill_name, target_service, md5, resolved_version, applied_version, applied_md5, applied_name, state, last_error, updated_at FROM nacos_skill_cursor_legacy"
+	nacosSkillCursorCopySQL     = "INSERT INTO nacos_skill_cursor (source_id, namespace, skill_name, target_service, md5, resolved_version, applied_version, applied_md5, applied_name, state, last_error, updated_at) SELECT 1, l.namespace, l.skill_name, l.target_service, l.md5, l.resolved_version, l.applied_version, l.applied_md5, l.applied_name, l.state, l.last_error, l.updated_at FROM nacos_skill_cursor_legacy l WHERE NOT EXISTS (SELECT 1 FROM nacos_skill_cursor c WHERE c.source_id = 1 AND c.namespace = l.namespace AND c.skill_name = l.skill_name AND c.target_service = l.target_service)"
 )
 
 func reshapeSkillSyncCursorKey(db *gorm.DB) error {
 	migrator := db.Migrator()
 	current := &NacosSkillCursor{}
 	if migrator.HasTable(current) && migrator.HasColumn(current, "source_id") {
-		return dropLegacyNacosSkillCursorTable(db)
+		return finishLegacyNacosSkillCursorMigration(db)
 	}
 	if migrator.HasTable(nacosSkillCursorLegacyTable) && !migrator.HasTable(current) {
 		if err := migrator.RenameTable(nacosSkillCursorLegacyTable, nacosSkillCursorTable); err != nil {
@@ -52,9 +52,12 @@ func reshapeSkillSyncCursorKey(db *gorm.DB) error {
 	return migrator.DropTable(nacosSkillCursorLegacyTable)
 }
 
-func dropLegacyNacosSkillCursorTable(db *gorm.DB) error {
+func finishLegacyNacosSkillCursorMigration(db *gorm.DB) error {
 	if !db.Migrator().HasTable(nacosSkillCursorLegacyTable) {
 		return nil
+	}
+	if err := db.Exec(nacosSkillCursorCopySQL).Error; err != nil {
+		return err
 	}
 	return db.Migrator().DropTable(nacosSkillCursorLegacyTable)
 }

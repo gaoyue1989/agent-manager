@@ -11,7 +11,7 @@
 ## 一、构建镜像
 
 > tag 必须与 `manifests/*.yaml` 中 `image:` 字段一致，否则 apply 后 Pod 拉不到镜像（ImagePullBackOff）。
-> 当前值：`platform-backend:v4`（platform.yaml:270）、`172.20.0.1:5001/platform-frontend:v7`（frontend.yaml:17）、
+> 当前值：`platform-backend:v11`（platform.yaml:270）、`172.20.0.1:5001/platform-frontend:v22`（frontend.yaml:17）、
 > `172.20.0.1:5001/agent-framework:latest`（platform.yaml:280-281 的 AVAILABLE_IMAGES/DEFAULT_IMAGE）。
 
 ```bash
@@ -20,10 +20,10 @@ cd agent-framework && mvn -q clean package -DskipTests
 docker build -t agent-framework:latest .
 
 # 2) platform-backend（Go 管理后端 + MCP 同进程）
-cd ../backend && docker build -t platform-backend:v4 .
+cd ../backend && docker build -t platform-backend:v11 .
 
 # 3) platform-frontend（Next.js standalone）
-cd ../frontend && docker build -t 172.20.0.1:5001/platform-frontend:v7 .
+cd ../frontend && docker build -t 172.20.0.1:5001/platform-frontend:v22 .
 ```
 
 ## 二、导入镜像到 Kind 节点
@@ -32,7 +32,7 @@ cd ../frontend && docker build -t 172.20.0.1:5001/platform-frontend:v7 .
 
 ```bash
 # platform-backend 与 agent-framework 是本地 tag（imagePullPolicy: IfNotPresent），走 ctr 导入
-for img in agent-framework:latest platform-backend:v4; do
+for img in agent-framework:latest platform-backend:v11; do
   f=/tmp/opencode/$(echo $img | tr ':/' '__').tar
   docker save --platform linux/amd64 -o $f $img
   docker cp $f agent-manager-control-plane:/var/tmp/img.tar
@@ -42,7 +42,7 @@ done
 # platform-frontend 现为 IfNotPresent（manifests/frontend.yaml:25）：ctr 导入/kind load 导入
 # 节点后 rollout restart 即换代；IfNotPresent 不比 registry digest，仅 push 到 172.20.0.1:5001
 # 而未导入节点时换代静默失效（Pod 仍复用旧镜像）——push 只是可选路径之一，导入节点才是必要动作
-docker push 172.20.0.1:5001/platform-frontend:v7
+docker push 172.20.0.1:5001/platform-frontend:v22
 
 # 导出功能基底镜像预置（EXPORT_BASE_IMAGE，issue #218）：导出单异步构建以 busybox 为
 # base 直推镜像仓库，backend 缺省 busybox:1.36 会拉 Docker Hub——离线/内网环境必须预置到

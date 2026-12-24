@@ -23,7 +23,7 @@ java -jar target/nacos-skill-proxy-1.0.0.jar \
   --nacos.proxy.console-base-url=http://127.0.0.1:8080
 ```
 
-> 本地完整部署与验证流程（Nacos 3.2.2 启动、构建、冒烟脚本、接入 agent-manager）见 [nacos-skill-proxy-local-deploy-verify.md](./nacos-skill-proxy-local-deploy-verify.md)；工程实现说明见 [nacos-skill-proxy.md](./nacos-skill-proxy.md)。
+> 本地完整部署与验证流程（Nacos 3.2.2 启动、构建、冒烟脚本、接入 agent-manager）见 [nacos-skill-proxy-local-deploy-verify-261223.md](./nacos-skill-proxy-local-deploy-verify-261223.md)；工程实现说明见 [nacos-skill-proxy-261223.md](./nacos-skill-proxy-261223.md)。
 
 ## 2. 接口列表
 

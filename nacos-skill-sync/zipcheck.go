@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path"
 	"regexp"
@@ -14,6 +15,8 @@ import (
 const (
 	skillNameMaxLength = 64
 	skillManifestName  = "SKILL.md"
+	maxZipEntries      = 2000
+	zipReadBufferSize  = 32 * 1024
 )
 
 var (
@@ -37,8 +40,17 @@ func checkZip(skillName string, payload []byte, maxZipBytes int64) error {
 	if err != nil {
 		return errZipUnreadable
 	}
-	var total int64
+	if len(reader.File) > maxZipEntries {
+		return errZipTooLarge
+	}
+	limit := uint64(0)
+	if maxZipBytes > 0 {
+		limit = uint64(maxZipBytes)
+	}
+	var declared uint64
+	var actual uint64
 	hasManifest := false
+	scratch := make([]byte, zipReadBufferSize)
 	for _, entry := range reader.File {
 		if !safeZipEntryName(entry.Name) {
 			return errZipUnsafePath
@@ -46,18 +58,52 @@ func checkZip(skillName string, payload []byte, maxZipBytes int64) error {
 		if entry.Mode()&os.ModeSymlink != 0 {
 			return errZipSymlink
 		}
-		total += int64(entry.UncompressedSize64)
-		if maxZipBytes > 0 && total > maxZipBytes {
-			return errZipTooLarge
+		if limit > 0 {
+			if entry.UncompressedSize64 > limit-declared {
+				return errZipTooLarge
+			}
+			declared += entry.UncompressedSize64
 		}
-		if !entry.FileInfo().IsDir() && path.Base(strings.TrimSuffix(entry.Name, "/")) == skillManifestName {
+		if entry.FileInfo().IsDir() {
+			continue
+		}
+		if path.Base(strings.TrimSuffix(entry.Name, "/")) == skillManifestName {
 			hasManifest = true
+		}
+		if limit == 0 {
+			continue
+		}
+		if err := countZipEntryBytes(entry, &actual, limit, scratch); err != nil {
+			return err
 		}
 	}
 	if !hasManifest {
 		return errZipNoSkillMD
 	}
 	return nil
+}
+
+func countZipEntryBytes(entry *zip.File, actual *uint64, limit uint64, scratch []byte) error {
+	src, err := entry.Open()
+	if err != nil {
+		return errZipUnreadable
+	}
+	defer src.Close()
+	for {
+		n, readErr := src.Read(scratch)
+		if n > 0 {
+			if uint64(n) > limit-*actual {
+				return errZipTooLarge
+			}
+			*actual += uint64(n)
+		}
+		if errors.Is(readErr, io.EOF) {
+			return nil
+		}
+		if readErr != nil {
+			return errZipUnreadable
+		}
+	}
 }
 
 func validSkillName(name string) bool {

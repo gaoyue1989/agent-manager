@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/url"
 	"strings"
 	"time"
@@ -15,6 +16,8 @@ import (
 
 	"agent-manager/backend/internal/store"
 )
+
+const skillSyncMetadataHost = "metadata.google.internal"
 
 var ErrSkillSyncConfigConflict = errors.New("skill-sync config version conflict (concurrent save)")
 
@@ -378,6 +381,9 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 		if deleteErr := tx.Where("id NOT IN ?", kept).Delete(&store.NacosSkillSyncSource{}).Error; deleteErr != nil {
 			return deleteErr
 		}
+		if cursorErr := tx.Where("source_id NOT IN ?", kept).Delete(&store.NacosSkillCursor{}).Error; cursorErr != nil {
+			return cursorErr
+		}
 		first := rows[0]
 		next := store.NacosSkillSyncConfig{
 			ID:             skillSyncConfigRowID,
@@ -393,6 +399,9 @@ func (c *Core) SkillSyncPutConfig(in SkillSyncConfigInput, operator string) (Ski
 		}
 		if !found {
 			if createErr := tx.Create(&next).Error; createErr != nil {
+				if _, exists, lookupErr := c.skillSyncConfigRow(tx, false); lookupErr == nil && exists {
+					return fmt.Errorf("%w: config was created concurrently", ErrSkillSyncConfigConflict)
+				}
 				return createErr
 			}
 			saved = next
@@ -602,7 +611,31 @@ func normalizeSkillSyncBaseURL(raw string) (string, error) {
 	if parsed.Host == "" {
 		return "", errors.New("host is required")
 	}
+	if err := validateSkillSyncTargetHost(parsed.Hostname()); err != nil {
+		return "", err
+	}
 	return trimmed, nil
+}
+
+func checkSkillSyncTargetIP(ip net.IP) error {
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return fmt.Errorf("points to a blocked address %s", ip.String())
+	}
+	return nil
+}
+
+func validateSkillSyncTargetHost(host string) error {
+	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if lower == skillSyncMetadataHost {
+		return fmt.Errorf("points to a blocked host %q", lower)
+	}
+	if ip := net.ParseIP(lower); ip != nil {
+		return checkSkillSyncTargetIP(ip)
+	}
+	return nil
 }
 
 func normalizeSkillSyncProxyTimeout(raw string) (string, error) {
@@ -630,29 +663,37 @@ func (c *Core) SkillSyncRuntime() (SkillSyncRuntimeView, error) {
 		Sources:       []SkillSyncRuntimeSource{},
 		Targets:       []SkillSyncTarget{},
 	}
-	row, found, err := c.skillSyncConfigRow(c.DB, false)
-	if err != nil {
-		return out, err
-	}
-	if found {
-		out.ConfigVersion = row.Version
-	}
-	sources, err := c.skillSyncSourceRows(c.DB)
-	if err != nil {
-		return out, err
-	}
-	if len(sources) > 0 {
+	err := c.DB.Transaction(func(tx *gorm.DB) error {
+		row, found, rowErr := c.skillSyncConfigRow(tx, false)
+		if rowErr != nil {
+			return rowErr
+		}
+		if found {
+			out.ConfigVersion = row.Version
+		}
+		sources, listErr := c.skillSyncSourceRows(tx)
+		if listErr != nil {
+			return listErr
+		}
+		if len(sources) == 0 {
+			targets, targetErr := c.skillSyncTargets(tx, false)
+			if targetErr != nil {
+				return targetErr
+			}
+			out.Targets = targets.Targets
+			return nil
+		}
 		key, keyErr := c.skillSyncKey()
 		if keyErr != nil {
-			return out, keyErr
+			return keyErr
 		}
 		for _, source := range sources {
 			if source.PasswordCipher == "" {
-				return out, ErrSkillSyncConfigUnreadable
+				return ErrSkillSyncConfigUnreadable
 			}
 			plaintext, decryptErr := decryptSkillSyncSecret(key, source.PasswordCipher)
 			if decryptErr != nil {
-				return out, decryptErr
+				return decryptErr
 			}
 			out.Sources = append(out.Sources, SkillSyncRuntimeSource{
 				ID:           int64(source.ID),
@@ -664,9 +705,9 @@ func (c *Core) SkillSyncRuntime() (SkillSyncRuntimeView, error) {
 				Targets:      []SkillSyncTarget{},
 			})
 		}
-		_, targetMap, mapErr := c.skillSyncServiceTargetRows()
+		_, targetMap, mapErr := c.skillSyncServiceTargetRows(tx)
 		if mapErr != nil {
-			return out, mapErr
+			return mapErr
 		}
 		top := []SkillSyncTarget{}
 		seen := map[string]bool{}
@@ -695,12 +736,10 @@ func (c *Core) SkillSyncRuntime() (SkillSyncRuntimeView, error) {
 			Password:     first.Password,
 			ProxyTimeout: first.ProxyTimeout,
 		}
-		return out, nil
-	}
-	targets, err := c.SkillSyncTargets(false)
+		return nil
+	})
 	if err != nil {
 		return out, err
 	}
-	out.Targets = targets.Targets
 	return out, nil
 }

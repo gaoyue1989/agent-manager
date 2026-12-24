@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -35,6 +36,9 @@ const (
 	proxyCodeBadRequest       = "400"
 	proxyCodePathNotFound     = "404"
 	proxyCodeMethodNotAllowed = "405"
+	proxyDialTimeout          = 10 * time.Second
+	proxyDialKeepAlive        = 30 * time.Second
+	metadataHostName          = "metadata.google.internal"
 )
 
 var md5HexPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -127,11 +131,76 @@ func newProxyHTTPClient(settings proxySettings) *proxyHTTPClient {
 		baseURL:  strings.TrimRight(settings.BaseURL, "/"),
 		username: settings.Username,
 		password: settings.Password,
-		client:   &http.Client{Timeout: settings.Timeout},
-		retries:  defaultProxyRetries,
-		backoff:  proxyBackoff,
-		sleep:    sleepCtx,
+		client: &http.Client{
+			Timeout:       settings.Timeout,
+			Transport:     newProxyHTTPTransport(),
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		retries: defaultProxyRetries,
+		backoff: proxyBackoff,
+		sleep:   sleepCtx,
 	}
+}
+
+func checkProxyTargetIP(ip net.IP) error {
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return fmt.Errorf("proxy target ip %s is not allowed", ip.String())
+	}
+	return nil
+}
+
+func checkProxyTargetHost(host string) error {
+	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if lower == metadataHostName {
+		return fmt.Errorf("proxy target host %q is not allowed", lower)
+	}
+	if ip := net.ParseIP(lower); ip != nil {
+		return checkProxyTargetIP(ip)
+	}
+	return nil
+}
+
+func newProxyHTTPTransport() *http.Transport {
+	dialer := &net.Dialer{Timeout: proxyDialTimeout, KeepAlive: proxyDialKeepAlive}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkProxyTargetHost(host); err != nil {
+			return nil, err
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		for _, ipAddr := range ips {
+			if err := checkProxyTargetIP(ipAddr.IP); err != nil {
+				return nil, err
+			}
+		}
+		var lastErr error
+		for _, ipAddr := range ips {
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("no address resolved for %s", host)
+	}
+	return transport
 }
 
 func proxyBackoff(attempt int) time.Duration {

@@ -51,6 +51,10 @@ func mapError(c *gin.Context, err error) {
 		errors.Is(err, service.ErrSkillSyncConfigConflict):
 		// 乐观锁/版本冲突：基础包已被并发修改或版本号被并发保存占用（issue #172）
 		Fail(c, http.StatusConflict, err.Error())
+	case errors.Is(err, service.ErrSkillSyncConfigUnreadable):
+		Fail(c, http.StatusConflict, err.Error())
+	case errors.Is(err, service.ErrSkillSyncKeyUnavailable):
+		Fail(c, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, service.ErrImageNotAllowed),
 		errors.Is(err, service.ErrPackageInUse),
 		errors.Is(err, service.ErrBadState),

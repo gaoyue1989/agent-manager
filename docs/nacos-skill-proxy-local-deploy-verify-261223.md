@@ -1,6 +1,6 @@
 # nacos-skill-proxy 本地部署与验证指南
 
-> 本文合并了 `nacos-skill-proxy` 的实现说明、接口文档、本地 Nacos 3.2.2 部署方式，以及接入 `agent-manager`（`nacos-skill-sync` 技能同步）的验证步骤。接口字段的完整版见 [nacos-skill-proxy-api.md](./nacos-skill-proxy-api.md)，工程背景见 [nacos-skill-proxy.md](./nacos-skill-proxy.md)。
+> 本文合并了 `nacos-skill-proxy` 的实现说明、接口文档、本地 Nacos 3.2.2 部署方式，以及接入 `agent-manager`（`nacos-skill-sync` 技能同步）的验证步骤。接口字段的完整版见 [nacos-skill-proxy-api-261223.md](./nacos-skill-proxy-api-261223.md)，工程背景见 [nacos-skill-proxy-261223.md](./nacos-skill-proxy-261223.md)。
 >
 > 适用对象：第一次在本机搭起「Nacos 3.2.2 → nacos-skill-proxy → agent-manager / nacos-skill-sync」链路的开发者。
 
@@ -361,8 +361,8 @@ curl -sS http://127.0.0.1:30080/agent/<k8s-name>/skills
 
 ## 7. 参考
 
-- 接口文档：[nacos-skill-proxy-api.md](./nacos-skill-proxy-api.md)
-- 工程说明与设计背景：[nacos-skill-proxy.md](./nacos-skill-proxy.md)
+- 接口文档：[nacos-skill-proxy-api-261223.md](./nacos-skill-proxy-api-261223.md)
+- 工程说明与设计背景：[nacos-skill-proxy-261223.md](./nacos-skill-proxy-261223.md)
 - 平台侧同步器：`agent-manager/nacos-skill-sync/`（`nacos-skill-sync/README.md`）
 - 平台侧设计文档：`agent-manager/docs/design/nacos-skill-sync-design-261222.md`、`nacos-skill-sync-changes-261222.md`
 - Nacos 文档：Skill Registry（3.2）、Console API、鉴权（accessToken / Bearer）

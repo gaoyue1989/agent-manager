@@ -71,6 +71,9 @@ func newClaimTable() *claimTable {
 
 func (c *claimTable) claim(id uint64, skills []SkillDetail, targets []Target) {
 	for _, item := range skills {
+		if !claimableSkill(item) {
+			continue
+		}
 		byTarget := c.owners[item.Name]
 		if byTarget == nil {
 			byTarget = map[string]uint64{}
@@ -83,6 +86,13 @@ func (c *claimTable) claim(id uint64, skills []SkillDetail, targets []Target) {
 			byTarget[target.Service] = id
 		}
 	}
+}
+
+func claimableSkill(item SkillDetail) bool {
+	if !item.Enable {
+		return false
+	}
+	return item.OnlineCnt > 0 || strings.TrimSpace(item.Labels[latestLabelName]) != ""
 }
 
 func (c *claimTable) owner(name, targetService string) uint64 {
@@ -189,7 +199,7 @@ func sourceID(id uint64) string {
 }
 
 func (s *Syncer) redactAll(text string) string {
-	out := redactSecret(text, s.cfg.ProxyPassword)
+	out := redactConfigSecrets(text, s.cfg)
 	if s.envProxyOK {
 		out = redactSecret(out, s.envProxy.Password)
 	}
