@@ -3,6 +3,8 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -93,5 +95,28 @@ func TestUploadSkillDirWarnings(t *testing.T) {
 	}
 	if strings.Contains(joined, "webapp-testing") {
 		t.Fatalf("valid skill must not warn: %s", joined)
+	}
+}
+
+func TestUploadPrecreatesSkillsDir(t *testing.T) {
+	core, _, done := newTestCore(t)
+	defer done()
+	pkg := uploadTestPkg(t, core, "")
+	info, err := os.Stat(filepath.Join(core.FS.PackageDir(pkg.DirPath), "skills"))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("uploaded package should precreate skills dir: info=%v err=%v", info, err)
+	}
+	tree, err := core.Packages.Tree(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range tree {
+		if e.IsDir && e.Name == "skills" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("package tree should expose skills dir: %+v", tree)
 	}
 }

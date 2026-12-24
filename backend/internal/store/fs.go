@@ -114,7 +114,7 @@ func (f *FS) InspectZip(r io.Reader) (*ZipInfo, error) {
 }
 
 // InspectSkillZip 技能 zip 校验（Skill 中心 2026-10-19）：同 InspectZip 的安全护栏
-//（大小/条目数/zip-slip/符号链接），但不要求根级 AGENTS.md——技能包只需 skills/<name>/。
+// （大小/条目数/zip-slip/符号链接），但不要求根级 AGENTS.md——技能包只需 skills/<name>/。
 func (f *FS) InspectSkillZip(r io.Reader) (*ZipInfo, error) {
 	data, err := io.ReadAll(io.LimitReader(r, MaxZipSize+1))
 	if err != nil {
@@ -221,6 +221,10 @@ func (f *FS) ExtractZipTo(rel string, zi *ZipInfo) (int, int64, string, error) {
 			return 0, 0, "", ErrExtractTooLarge
 		}
 		count++
+	}
+	if err := os.MkdirAll(filepath.Join(dest, "skills"), 0o755); err != nil {
+		_ = os.RemoveAll(dest)
+		return 0, 0, "", err
 	}
 	return count, total, zi.Checksum, nil
 }

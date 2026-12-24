@@ -1,0 +1,135 @@
+{{- include "nacos-skill-sync.validate" . -}}
+{{- $warnings := include "nacos-skill-sync.warnings" . | trim -}}
+{{- $proxySecret := include "nacos-skill-sync.proxySecretName" . -}}
+{{- $controlSecret := include "nacos-skill-sync.controlSecretName" . -}}
+{{- $metricsPort := include "nacos-skill-sync.metricsPort" . -}}
+{{- $proxyEnvEnabled := include "nacos-skill-sync.proxyEnvEnabled" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "nacos-skill-sync.fullname" . }}
+  namespace: {{ include "nacos-skill-sync.namespace" . }}
+  labels:
+    {{- include "nacos-skill-sync.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "nacos-skill-sync.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nacos-skill-sync.selectorLabels" . | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ $metricsPort | quote }}
+        prometheus.io/path: "/metrics"
+        {{- if $warnings }}
+        nacos-skill-sync/warning: {{ $warnings | quote }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: nacos-skill-sync
+          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag }}
+          imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
+          ports:
+            - name: metrics
+              containerPort: {{ $metricsPort | int }}
+          env:
+            {{- if $proxyEnvEnabled }}
+            - name: NACOS_SYNC_PROXY_BASE_URL
+              value: {{ .Values.proxy.baseUrl | quote }}
+            - name: NACOS_SYNC_NAMESPACE
+              value: {{ .Values.syncNamespace | default "public" | quote }}
+            - name: NACOS_SYNC_PROXY_TIMEOUT
+              value: {{ .Values.proxy.timeout | default "30s" | quote }}
+            {{- end }}
+            - name: NACOS_SYNC_CONTROL_URL
+              value: {{ .Values.control.url | quote }}
+            - name: NACOS_SYNC_TIMEOUT
+              value: {{ .Values.control.timeout | default "30s" | quote }}
+            - name: NACOS_SYNC_INTERVAL
+              value: {{ .Values.interval | default "300s" | quote }}
+            - name: NACOS_SYNC_JITTER
+              value: {{ .Values.jitter | default "10s" | quote }}
+            - name: NACOS_SYNC_ROUND_TIMEOUT
+              value: {{ .Values.roundTimeout | default "600s" | quote }}
+            - name: NACOS_SYNC_APPLY
+              value: {{ .Values.apply | quote }}
+            - name: NACOS_SYNC_ALLOWLIST
+              value: {{ .Values.allowlist | default "*" | quote }}
+            - name: NACOS_SYNC_EVICT
+              value: {{ .Values.evict | quote }}
+            - name: NACOS_SYNC_MAX_BATCH
+              value: {{ include "nacos-skill-sync.decimalInt" (list "maxBatch" .Values.maxBatch) | quote }}
+            - name: NACOS_SYNC_MAX_BATCH_BYTES
+              value: {{ include "nacos-skill-sync.decimalInt" (list "maxBatchBytes" .Values.maxBatchBytes) | quote }}
+            - name: NACOS_SYNC_MAX_ZIP_BYTES
+              value: {{ include "nacos-skill-sync.decimalInt" (list "maxZipBytes" .Values.maxZipBytes) | quote }}
+            - name: NACOS_SYNC_HTTP_ADDR
+              value: {{ .Values.httpAddr | default ":9090" | quote }}
+            - name: NACOS_SYNC_ONCE
+              value: {{ .Values.once | quote }}
+            - name: NACOS_SYNC_LOG
+              value: {{ .Values.log | default "stderr" | quote }}
+            {{- if $proxyEnvEnabled }}
+            - name: NACOS_SYNC_PROXY_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $proxySecret }}
+                  key: {{ .Values.proxy.usernameSecretKey | default "proxy-username" }}
+            - name: NACOS_SYNC_PROXY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $proxySecret }}
+                  key: {{ .Values.proxy.passwordSecretKey | default "proxy-password" }}
+            {{- end }}
+            - name: NACOS_SYNC_CONTROL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $controlSecret }}
+                  key: {{ .Values.control.tokenSecretKey | default "control-auth-token" }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ $metricsPort | int }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ $metricsPort | int }}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}

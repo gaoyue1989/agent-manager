@@ -1,0 +1,83 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nacos-skill-sync
+  namespace: agent-platform
+  labels:
+    app.kubernetes.io/name: nacos-skill-sync
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nacos-skill-sync
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nacos-skill-sync
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: "/metrics"
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: nacos-skill-sync
+          image: gaoyue1989/nacos-skill-sync:0.1.5
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 9090
+          env:
+            - name: NACOS_SYNC_CONTROL_URL
+              value: "http://platform-backend.agent-platform.svc.cluster.local:8080"
+            - name: NACOS_SYNC_INTERVAL
+              value: "300s"
+            - name: NACOS_SYNC_JITTER
+              value: "10s"
+            - name: NACOS_SYNC_ROUND_TIMEOUT
+              value: "600s"
+            - name: NACOS_SYNC_APPLY
+              value: "true"
+            - name: NACOS_SYNC_ALLOWLIST
+              value: "*"
+            - name: NACOS_SYNC_EVICT
+              value: "false"
+            - name: NACOS_SYNC_HTTP_ADDR
+              value: ":9090"
+            - name: NACOS_SYNC_LOG
+              value: "stderr"
+            - name: NACOS_SYNC_CONTROL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: nacos-skill-sync
+                  key: control-auth-token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities:
+              drop:
+                - ALL
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 9090
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 9090
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
