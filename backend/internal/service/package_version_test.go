@@ -3,6 +3,8 @@ package service
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -373,5 +375,22 @@ func TestCreateVersionAutoBumpVersion(t *testing.T) {
 	}
 	if rec2.Version != "2.0.0" {
 		t.Fatalf("explicit version: %s (want 2.0.0)", rec2.Version)
+	}
+}
+
+// 编辑派生出的新包同样预建 skills/ 目录（version=="" 走自动 bump，不改 frontmatter 也可派生）。
+func TestCreateVersionPrecreatesSkillsDir(t *testing.T) {
+	c, _, done := newTestCore(t)
+	defer done()
+	base := uploadTestPkg(t, c, "")
+	rec, _, err := c.Packages.CreateVersion(base, VersionRequest{
+		Upserts: []VersionUpsert{{Path: "AGENTS.md", Content: replaceVersion(testAgentsMD, "1.2.0")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(c.FS.PackageDir(rec.DirPath), "skills"))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("derived package should precreate skills dir: info=%v err=%v", info, err)
 	}
 }

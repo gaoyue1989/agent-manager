@@ -1,0 +1,8 @@
+apiVersion: v2
+name: nacos-skill-sync
+description: Nacos 技能单向同步器（经 nacos-skill-proxy 只读拉取，经目标服务 POST /skills/batch 写入 S3 托管链路；首版默认 dry-run）。
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords: [oaf, nacos, skills, syncer]
+home: https://github.com/gaoyue1989/agent-manager

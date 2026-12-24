@@ -157,6 +157,50 @@ func TestExtractZipToAndTreeReadFile(t *testing.T) {
 	}
 }
 
+// 不含 skills/ 条目的新包解包后也必须预建空 skills/ 目录：S3 技能模式下业务 Pod 的
+// /config 按 subPath 只读挂载包目录，同时把 emptyDir 挂到 /config/skills，挂载点
+// 目录若不存在，runc 在只读 rootfs 上 mkdir 会失败（read-only file system）。
+func TestExtractZipToPrecreatesSkillsDir(t *testing.T) {
+	f, done := newTestFS(t)
+	defer done()
+	data := buildZip(t, map[string]string{
+		"AGENTS.md":                  "---\nname: Demo\n---\nbody",
+		"mcp-configs/fs/config.yaml": "connection:\n  type: sse\n",
+	})
+	zi, err := f.InspectZip(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := f.ExtractZipTo("packages/42", zi); err != nil {
+		t.Fatal(err)
+	}
+	skills := filepath.Join(f.PackageDir("packages/42"), "skills")
+	st, err := os.Stat(skills)
+	if err != nil || !st.IsDir() {
+		t.Fatalf("skills dir should be precreated: stat=%v err=%v", st, err)
+	}
+	if st.Mode().Perm() != 0o755 {
+		t.Fatalf("skills dir perm = %o, want 755", st.Mode().Perm())
+	}
+	if ents, err := os.ReadDir(skills); err != nil || len(ents) != 0 {
+		t.Fatalf("skills dir should be empty: ents=%v err=%v", ents, err)
+	}
+
+	// 包内本身带 skills/ 内容时保持原样
+	data2 := buildZip(t, validPkgFiles())
+	zi2, err := f.InspectZip(bytes.NewReader(data2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := f.ExtractZipTo("packages/43", zi2); err != nil {
+		t.Fatal(err)
+	}
+	body, err := f.ReadFile("packages/43", "skills/a/SKILL.md")
+	if err != nil || string(body) != "# skill a" {
+		t.Fatalf("existing skill content lost: %q err=%v", body, err)
+	}
+}
+
 func TestRemovePackage(t *testing.T) {
 	f, done := newTestFS(t)
 	defer done()

@@ -482,3 +482,67 @@ type SandboxPoolConfigEntity struct {
 }
 
 func (SandboxPoolConfigEntity) TableName() string { return "sandbox_pool_configs" }
+
+type NacosSkillCursor struct {
+	SourceID        uint      `gorm:"primaryKey;column:source_id;default:1" json:"source"`
+	Namespace       string    `gorm:"primaryKey;size:128" json:"namespace"`
+	SkillName       string    `gorm:"primaryKey;size:64" json:"skillName"`
+	TargetService   string    `gorm:"primaryKey;size:63" json:"target"`
+	MD5             string    `gorm:"size:32" json:"md5"`
+	ResolvedVersion string    `gorm:"size:32" json:"resolvedVersion"`
+	AppliedVersion  string    `gorm:"size:32" json:"appliedVersion"`
+	AppliedMD5      string    `gorm:"size:32" json:"appliedMd5"`
+	AppliedName     string    `gorm:"size:64" json:"appliedName"`
+	State           string    `gorm:"size:24;index:idx_cursor_state" json:"state"`
+	LastError       string    `gorm:"size:512" json:"lastError"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+}
+
+func (NacosSkillCursor) TableName() string { return "nacos_skill_cursor" }
+
+type ServiceSkillBinding struct {
+	ID             uint      `gorm:"primaryKey" json:"id"`
+	ServiceK8sName string    `gorm:"size:63;uniqueIndex:uk_binding;index:idx_binding_service" json:"serviceK8sName"`
+	SkillNamespace string    `gorm:"size:128;uniqueIndex:uk_binding" json:"skillNamespace"`
+	SkillName      string    `gorm:"size:64;uniqueIndex:uk_binding" json:"skillName"`
+	VersionPin     string    `gorm:"size:32" json:"versionPin"`
+	LabelPin       string    `gorm:"size:32" json:"labelPin"`
+	Mode           string    `gorm:"size:16" json:"mode"`
+	Enabled        bool      `json:"enabled"`
+	Note           string    `gorm:"size:255" json:"note"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+func (ServiceSkillBinding) TableName() string { return "service_skill_bindings" }
+
+type NacosSkillSyncConfig struct {
+	ID             uint   `gorm:"primaryKey"`
+	ProxyBaseURL   string `gorm:"size:512"`
+	Namespace      string `gorm:"size:128"`
+	Username       string `gorm:"size:128"`
+	PasswordCipher string `gorm:"size:512"`
+	ProxyTimeout   string `gorm:"size:16"`
+	TargetServices string `gorm:"size:4096"`
+	Version        int64
+	UpdatedBy      string `gorm:"size:64"`
+	UpdatedAt      time.Time
+}
+
+func (NacosSkillSyncConfig) TableName() string { return "nacos_skill_sync_config" }
+
+type NacosSkillSyncSource struct {
+	ID             uint      `gorm:"primaryKey" json:"id"`
+	Name           string    `gorm:"size:128" json:"name"`
+	SortOrder      int       `gorm:"index:idx_source_sort" json:"sortOrder"`
+	ProxyBaseURL   string    `gorm:"size:512" json:"proxyBaseUrl"`
+	Namespace      string    `gorm:"size:128" json:"namespace"`
+	Username       string    `gorm:"size:128" json:"username"`
+	PasswordCipher string    `gorm:"size:512" json:"-"`
+	ProxyTimeout   string    `gorm:"size:16" json:"proxyTimeout"`
+	TargetServices string    `gorm:"size:4096"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+func (NacosSkillSyncSource) TableName() string { return "nacos_skill_sync_source" }

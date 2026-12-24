@@ -258,6 +258,11 @@ metadata:
   namespace: agent-platform
 spec:
   replicas: 1
+  # 单节点 kind 集群内存 requests 接近上限（每个业务 Agent 2Gi），默认 maxSurge=25%
+  # 会新建第二个 2Gi Pod 调度失败（Insufficient memory）；改为先停旧再起新。
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
   selector:
     matchLabels: { app: platform-backend }
   template:
@@ -267,7 +272,7 @@ spec:
       serviceAccountName: platform-backend
       containers:
         - name: backend
-          image: platform-backend:v4
+          image: platform-backend:v11
           imagePullPolicy: IfNotPresent
           ports: [{ containerPort: 8080 }]
           env:

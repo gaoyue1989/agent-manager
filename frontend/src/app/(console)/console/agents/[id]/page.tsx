@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { api, type ApiKeyView, type ServiceDetail, type PackageRec, type PodInfo } from "@/lib/api";
+import { DEFAULT_SKILLS_PAGE_SIZE, SKILLS_PAGE_SIZE_OPTIONS, filterSkillsByName, normalizeRuntimeSkills, paginateSkills, type RuntimeSkill } from "@/lib/agent-skills";
 import { useConsoleWs, useConsoleWsRole, useMe } from "@/lib/useMe";
 import { Badge, Btn, Card, CopyBtn, Note, PageHead, Tag } from "@/components/ui";
 import { buildAguiClientSnippet, buildAguiRunsEndpoint, isAguiProtocol, normalizeThreadProtocol, type ThreadProtocol } from "@/lib/thread-protocol";
@@ -132,7 +133,7 @@ export default function AgentDetailPage() {
         </>
       )}
       {tab === "threads" && <ThreadsTab shortName={detail.shortName || ""} uid={`u-${me?.user.id ?? 0}`} />}
-      {tab === "skills" && <SkillsTab detail={detail} shortName={detail.shortName || ""} />}
+      {tab === "skills" && <SkillsTab shortName={detail.shortName || ""} />}
       {tab === "versions" && <VersionsTab ws={ws} sid={sid} detail={detail} writable={writable} isPlatformAdmin={me?.user.role === "admin"} onReload={load} />}
       {tab === "credentials" && <CredentialsTab ws={ws} sid={sid} detail={detail} writable={writable} />}
       {tab === "memory" && <MemoryTab ws={ws} sid={sid} detail={detail} />}
@@ -296,9 +297,70 @@ function ThreadsTab({ shortName, uid }: { shortName: string; uid: string }) {
   );
 }
 
-function SkillsTab({ detail, shortName }: { detail: ServiceDetail; shortName: string }) {
+function SkillPager({
+  testIdPrefix, total, page, totalPages, pageSize, onPageChange, onPageSizeChange,
+}: {
+  testIdPrefix: string; total: number; page: number; totalPages: number; pageSize: number;
+  onPageChange: (page: number) => void; onPageSizeChange: (pageSize: number) => void;
+}) {
+  if (total <= 0) return null;
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600" data-testid={`${testIdPrefix}-pagination`}>
+      <div>共 {total} 条，第 {page} / {totalPages} 页</div>
+      <div className="flex items-center gap-2">
+        <select
+          value={pageSize}
+          onChange={(e) => onPageSizeChange(Number(e.target.value))}
+          data-testid={`${testIdPrefix}-page-size`}
+          className="rounded border border-gray-300 px-1.5 py-1 text-xs"
+        >
+          {SKILLS_PAGE_SIZE_OPTIONS.map((n) => (
+            <option key={n} value={n}>{n} 条/页</option>
+          ))}
+        </select>
+        <button
+          disabled={page <= 1}
+          onClick={() => onPageChange(page - 1)}
+          data-testid={`${testIdPrefix}-prev-page`}
+          className="rounded border border-gray-300 px-2 py-1 disabled:opacity-40 hover:bg-gray-100"
+        >
+          上一页
+        </button>
+        <button
+          disabled={page >= totalPages}
+          onClick={() => onPageChange(page + 1)}
+          data-testid={`${testIdPrefix}-next-page`}
+          className="rounded border border-gray-300 px-2 py-1 disabled:opacity-40 hover:bg-gray-100"
+        >
+          下一页
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function SkillsTab({ shortName }: { shortName: string }) {
   const [l4, setL4] = useState<{ name: string; description?: string }[]>([]);
   const [l4Err, setL4Err] = useState("");
+  const [l4Page, setL4Page] = useState(1);
+  const [l4PageSize, setL4PageSize] = useState(DEFAULT_SKILLS_PAGE_SIZE);
+  const [l4Keyword, setL4Keyword] = useState("");
+  const [pkgSkills, setPkgSkills] = useState<RuntimeSkill[]>([]);
+  const [pkgLoading, setPkgLoading] = useState(true);
+  const [pkgErr, setPkgErr] = useState("");
+  const [pkgPage, setPkgPage] = useState(1);
+  const [pkgPageSize, setPkgPageSize] = useState(DEFAULT_SKILLS_PAGE_SIZE);
+  const [pkgKeyword, setPkgKeyword] = useState("");
+  const l4Filtered = filterSkillsByName(l4, l4Keyword);
+  const pkgFiltered = filterSkillsByName(pkgSkills, pkgKeyword);
+  const l4Paged = paginateSkills(l4Filtered, l4Page, l4PageSize);
+  const pkgPaged = paginateSkills(pkgFiltered, pkgPage, pkgPageSize);
+  useEffect(() => {
+    setL4Page(1);
+    setPkgPage(1);
+    setL4Keyword("");
+    setPkgKeyword("");
+  }, [shortName]);
   useEffect(() => {
     fetch(`/agent/${shortName}/skills/users`)
       .then(async (r) => {
@@ -310,9 +372,29 @@ function SkillsTab({ detail, shortName }: { detail: ServiceDetail; shortName: st
       .then((d) => setL4(d))
       .catch(() => setL4Err("用户技能加载失败（网络错误）"));
   }, [shortName]);
-  const pkgSkills = (() => {
-    try { return JSON.parse(detail.skillsJson || "[]"); } catch { return []; }
-  })();
+  useEffect(() => {
+    let cancelled = false;
+    setPkgLoading(true);
+    setPkgErr("");
+    setPkgSkills([]);
+    fetch(`/agent/${shortName}/skills`)
+      .then(async (r) => {
+        if (cancelled) return;
+        if (!r.ok) { setPkgErr(`运行时技能加载失败（HTTP ${r.status}）`); setPkgSkills([]); setPkgLoading(false); return; }
+        const d = await r.json();
+        if (cancelled) return;
+        setPkgSkills(normalizeRuntimeSkills(d));
+        setPkgErr("");
+        setPkgLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setPkgErr("运行时技能加载失败（网络错误）");
+        setPkgSkills([]);
+        setPkgLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [shortName]);
   const removeL4 = async (name: string) => {
     if (!confirm(`确认删除用户技能 ${name}？`)) return;
     await fetch(`/agent/${shortName}/skills/users/${encodeURIComponent(name)}`, { method: "DELETE" }).catch(() => {});
@@ -321,29 +403,69 @@ function SkillsTab({ detail, shortName }: { detail: ServiceDetail; shortName: st
   return (
     <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
       <Card title="包级技能（L2/L3 · 随包只读）">
-        {(pkgSkills.length ?? 0) === 0 ? <p className="text-sm text-gray-400">当前包未声明技能</p> : (
-          <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead><tr className="border-b text-left text-xs text-gray-500"><th className="p-2">技能</th><th className="p-2">来源</th><th className="p-2">状态</th></tr></thead>
-            <tbody>
-              {pkgSkills.map((s: any, i: number) => (
-                <tr key={i} className="border-b last:border-0">
-                  <td className="p-2 font-medium">{s.name}</td>
-                  <td className="p-2 font-mono text-xs text-gray-500">skills/{s.name}</td>
-                  <td className="p-2"><Badge status="running">启用</Badge></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
-        )}
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <input
+            value={pkgKeyword}
+            onChange={(e) => { setPkgKeyword(e.target.value); setPkgPage(1); }}
+            placeholder="按技能名检索"
+            data-testid="pkg-skills-search"
+            className="w-[220px] rounded-md border border-gray-300 px-2.5 py-1.5 text-[13px]"
+          />
+          {pkgKeyword.trim() !== "" && (
+            <span className="text-xs text-gray-400" data-testid="pkg-skills-match-count">
+              匹配 {pkgFiltered.length} 条
+            </span>
+          )}
+        </div>
+        <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead><tr className="border-b text-left text-xs text-gray-500"><th className="p-2">技能</th><th className="p-2">来源</th><th className="p-2">状态</th></tr></thead>
+          <tbody>
+            {pkgPaged.items.map((s, i) => (
+              <tr key={`${s.name}-${i}`} className="border-b last:border-0">
+                <td className="p-2 font-medium">{s.name}</td>
+                <td className="p-2 font-mono text-xs text-gray-500">{s.source}</td>
+                <td className="p-2">{s.enabled ? <Badge status="running">启用</Badge> : <Badge status="disabled">停用</Badge>}</td>
+              </tr>
+            ))}
+            {pkgErr ? <tr><td colSpan={3} className="p-4 text-xs text-red-600">{pkgErr}</td></tr>
+              : pkgLoading ? <tr><td colSpan={3} className="p-4 text-xs text-gray-400">加载中…</td></tr>
+              : pkgSkills.length === 0 ? <tr><td colSpan={3} className="p-4 text-xs text-gray-400">当前无可用技能</td></tr>
+              : pkgFiltered.length === 0 && <tr><td colSpan={3} className="p-4 text-xs text-gray-400" data-testid="pkg-skills-no-match">未找到匹配「{pkgKeyword.trim()}」的技能</td></tr>}
+          </tbody>
+        </table>
+        </div>
+        <SkillPager
+          testIdPrefix="pkg-skills"
+          total={pkgPaged.total}
+          page={pkgPaged.page}
+          totalPages={pkgPaged.totalPages}
+          pageSize={pkgPageSize}
+          onPageChange={setPkgPage}
+          onPageSizeChange={(size) => { setPkgPageSize(size); setPkgPage(1); }}
+        />
+        <div className="mt-2.5 text-xs text-gray-400">来源：运行时 GET /skills（/config/skills 目录实时扫描）；沙箱模式下于下次会话沙箱启动时生效</div>
       </Card>
       <Card title="用户级技能（L4 · 当前登录用户的技能集）">
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <input
+            value={l4Keyword}
+            onChange={(e) => { setL4Keyword(e.target.value); setL4Page(1); }}
+            placeholder="按技能名检索"
+            data-testid="l4-skills-search"
+            className="w-[220px] rounded-md border border-gray-300 px-2.5 py-1.5 text-[13px]"
+          />
+          {l4Keyword.trim() !== "" && (
+            <span className="text-xs text-gray-400" data-testid="l4-skills-match-count">
+              匹配 {l4Filtered.length} 条
+            </span>
+          )}
+        </div>
         <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead><tr className="border-b text-left text-xs text-gray-500"><th className="p-2">技能</th><th className="p-2">描述</th><th className="p-2 text-right">操作</th></tr></thead>
           <tbody>
-            {l4.map((s) => (
+            {l4Paged.items.map((s) => (
               <tr key={s.name} className="border-b last:border-0">
                 <td className="p-2 font-medium">{s.name}</td>
                 <td className="p-2 max-w-[220px] truncate text-xs text-gray-500">{s.description || "—"}</td>
@@ -351,10 +473,20 @@ function SkillsTab({ detail, shortName }: { detail: ServiceDetail; shortName: st
               </tr>
             ))}
             {l4Err ? <tr><td colSpan={3} className="p-4 text-xs text-red-600">{l4Err}</td></tr>
-              : l4.length === 0 && <tr><td colSpan={3} className="p-4 text-xs text-gray-400">暂无用户级技能（上传入口见「资产管理 → Skill 管理」，L4 按用户隔离）</td></tr>}
+              : l4.length === 0 ? <tr><td colSpan={3} className="p-4 text-xs text-gray-400">暂无用户级技能（上传入口见「资产管理 → Skill 管理」，L4 按用户隔离）</td></tr>
+              : l4Filtered.length === 0 && <tr><td colSpan={3} className="p-4 text-xs text-gray-400" data-testid="l4-skills-no-match">未找到匹配「{l4Keyword.trim()}」的技能</td></tr>}
           </tbody>
         </table>
         </div>
+        <SkillPager
+          testIdPrefix="l4-skills"
+          total={l4Paged.total}
+          page={l4Paged.page}
+          totalPages={l4Paged.totalPages}
+          pageSize={l4PageSize}
+          onPageChange={setL4Page}
+          onPageSizeChange={(size) => { setL4PageSize(size); setL4Page(1); }}
+        />
       </Card>
     </div>
   );
