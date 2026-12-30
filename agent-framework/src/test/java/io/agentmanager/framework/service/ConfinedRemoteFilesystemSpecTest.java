@@ -276,4 +276,23 @@ class ConfinedRemoteFilesystemSpecTest {
         assertTrue(down.get(0).isSuccess());
         assertFalse(down.get(1).isSuccess());
     }
+
+    @Test
+    void exactFileGuardBlocksWriteDeleteMoveUploadWhenWorkspaceFileIsExternalSymlink() throws Exception {
+        Path linkAgents = workspace.resolve("AGENTS.md");
+        Files.deleteIfExists(linkAgents);
+        Files.createSymbolicLink(linkAgents, externalSecret);
+
+        var fs = new ConfinedRemoteFilesystemSpec(new io.agentscope.harness.agent.filesystem.remote.store.InMemoryStore())
+                .isolationScope(IsolationScope.USER)
+                .toFilesystem(workspace, "test-agent", null);
+
+        assertFalse(fs.write(userACtx, "AGENTS.md", "x").isSuccess());
+        assertFalse(fs.delete(userACtx, "AGENTS.md").isSuccess());
+        assertFalse(fs.move(userACtx, "AGENTS.md", "AGENTS.md").isSuccess());
+        var up = fs.uploadFiles(userACtx, java.util.List.of(
+                java.util.Map.entry("AGENTS.md", "v1".getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        assertEquals(1, up.size());
+        assertFalse(up.get(0).isSuccess());
+    }
 }

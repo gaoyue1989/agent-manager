@@ -1,0 +1,68 @@
+nameOverride: ""
+fullnameOverride: ""
+
+replicas: 1
+
+image:
+  repository: gaoyue1989/nacos-skill-sync
+  tag: "0.1.5"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+syncNamespace: public
+
+proxy:
+  baseUrl: ""
+  timeout: 30s
+  existingSecret: ""
+  usernameSecretKey: proxy-username
+  passwordSecretKey: proxy-password
+  username: ""
+  password: ""
+
+control:
+  url: ""
+  timeout: 30s
+  existingSecret: ""
+  tokenSecretKey: control-auth-token
+  token: ""
+
+interval: 300s
+jitter: 10s
+roundTimeout: 600s
+apply: true
+allowlist: "*"
+evict: false
+maxBatch: 20
+maxBatchBytes: 33554432
+maxZipBytes: 20971520
+httpAddr: ":9090"
+once: false
+log: stderr
+
+extraEnv: []
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 256Mi
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  capabilities:
+    drop:
+      - ALL

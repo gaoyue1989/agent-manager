@@ -245,7 +245,12 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
             if (!isExactPath(filePath)) {
                 return WriteResult.fail("Access denied: path outside exact file route: " + exactFilename);
             }
-            return delegate.write(runtimeContext, filePath, content);
+            try {
+                verifyWorkspaceFileSymlinkSafety();
+                return delegate.write(runtimeContext, filePath, content);
+            } catch (SecurityException e) {
+                return WriteResult.fail(e.getMessage());
+            }
         }
 
         @Override
@@ -310,8 +315,13 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
                             entry.getKey(),
                             "Access denied: path outside exact file route: " + exactFilename);
                 } else {
-                    allowed.add(entry);
-                    allowedIdx.add(i);
+                    try {
+                        verifyWorkspaceFileSymlinkSafety();
+                        allowed.add(entry);
+                        allowedIdx.add(i);
+                    } catch (SecurityException e) {
+                        out[i] = FileUploadResponse.fail(entry.getKey(), e.getMessage());
+                    }
                 }
             }
             if (!allowed.isEmpty()) {
@@ -359,7 +369,12 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
             if (!isExactPath(path)) {
                 return WriteResult.fail("Access denied: path outside exact file route: " + exactFilename);
             }
-            return delegate.delete(runtimeContext, path);
+            try {
+                verifyWorkspaceFileSymlinkSafety();
+                return delegate.delete(runtimeContext, path);
+            } catch (SecurityException e) {
+                return WriteResult.fail(e.getMessage());
+            }
         }
 
         @Override
@@ -367,7 +382,12 @@ public class ConfinedRemoteFilesystemSpec extends RemoteFilesystemSpec {
             if (!isExactPath(fromPath) || !isExactPath(toPath)) {
                 return WriteResult.fail("Access denied: path outside exact file route: " + exactFilename);
             }
-            return delegate.move(runtimeContext, fromPath, toPath);
+            try {
+                verifyWorkspaceFileSymlinkSafety();
+                return delegate.move(runtimeContext, fromPath, toPath);
+            } catch (SecurityException e) {
+                return WriteResult.fail(e.getMessage());
+            }
         }
 
         @Override

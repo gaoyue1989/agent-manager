@@ -2,7 +2,7 @@
 .PHONY: build build-backend build-frontend
 .PHONY: backend-start backend-stop backend-restart backend-status
 .PHONY: frontend-start frontend-stop frontend-restart frontend-status
-.PHONY: docker-build docker-build-backend docker-build-frontend
+.PHONY: docker-build docker-build-backend docker-build-frontend docker-build-nacos-skill-sync
 .PHONY: docker-up docker-down docker-logs docker-restart
 .PHONY: ingress-deploy ingress-delete ingress-status
 .PHONY: kind-load kind-status
@@ -127,6 +127,9 @@ docker-build-frontend:
 	docker build -t agent-manager-frontend:latest -f frontend/Dockerfile frontend/
 
 docker-build: docker-build-backend docker-build-frontend
+
+docker-build-nacos-skill-sync:
+	docker build -t nacos-skill-sync:latest --build-arg BUILD_SHA=$$(git rev-parse --short HEAD) -f nacos-skill-sync/Dockerfile nacos-skill-sync/
 
 # === Docker Compose ===
 docker-up:

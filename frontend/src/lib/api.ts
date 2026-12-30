@@ -302,6 +302,45 @@ export interface ExportOrderListItem {
 // hasValue 标记是否已配置——三态保存与「已配置」占位以此为准）
 export interface RuntimeDefaultEntry { value?: string; hasValue?: boolean; sensitive: boolean; category: string; }
 
+export interface SkillSyncSourceView {
+  id: number; name: string; proxyBaseUrl: string; namespace: string; username: string;
+  passwordConfigured: boolean; proxyTimeout: string; sortOrder: number;
+  targetServices: string[];
+}
+export interface SkillSyncSourceInput {
+  id?: number; name: string; proxyBaseUrl: string; namespace: string; username: string;
+  password: string; proxyTimeout: string; targetServices: string[];
+}
+export interface SkillSyncConfigView {
+  configured: boolean; sources?: SkillSyncSourceView[];
+  proxyBaseUrl: string; namespace: string; username: string;
+  passwordConfigured: boolean; proxyTimeout: string; targetServices: string[]; version: number;
+  updatedBy?: string; updatedAt?: string;
+}
+export interface SkillSyncConfigInput {
+  sources?: SkillSyncSourceInput[]; targetServices: string[]; version: number;
+  proxyBaseUrl?: string; namespace?: string; username?: string;
+  password?: string; proxyTimeout?: string;
+}
+export type SkillSyncVerifyStatus =
+  "ok" | "auth_failed" | "config_error" | "not_found" | "timeout" | "network_error" | "upstream_error";
+export interface SkillSyncVerifyPayload {
+  sourceId?: number; proxyBaseUrl: string; namespace: string;
+  username: string; password: string; proxyTimeout: string;
+}
+export interface SkillSyncVerifyResult {
+  ok: boolean; status: SkillSyncVerifyStatus; message: string; skillCount: number;
+  durationMs: number; httpStatus: number; upstreamCode: string; checkedAt: string;
+}
+export interface SkillSyncTargetsView {
+  schemaVersion: number; generatedAt: string;
+  targets: { service: string; shortName: string; baseUrl: string; storageType: string; syncEnabled: boolean }[];
+}
+export interface SkillSyncCursorRow {
+  source?: number; namespace: string; skillName: string; target: string; state: string;
+  resolvedVersion: string; appliedVersion: string; appliedName: string; updatedAt: string;
+}
+
 export const api = {
   // 包
   listPackages: (keyword = "", slug = "") =>
@@ -631,6 +670,16 @@ export const api = {
       listSandboxes: (state = "", page = 1, pageSize = 20) =>
         request<SandboxListPage>(`/admin/sandboxes?state=${encodeURIComponent(state)}&page=${page}&pageSize=${pageSize}`),
       deleteSandbox: (id: string) => request(`/admin/sandboxes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    },
+    skillSync: {
+      getConfig: () => request<SkillSyncConfigView>(`/admin/skill-sync/config`),
+      saveConfig: (body: SkillSyncConfigInput) =>
+        request<SkillSyncConfigView>(`/admin/skill-sync/config`, { method: "PUT", body: JSON.stringify(body) }),
+      verify: (body: SkillSyncVerifyPayload) =>
+        request<SkillSyncVerifyResult>(`/admin/skill-sync/verify`, { method: "POST", body: JSON.stringify(body) }),
+      targets: (includeDisabled = false) =>
+        request<SkillSyncTargetsView>(`/admin/skill-sync/targets${includeDisabled ? "?includeDisabled=1" : ""}`),
+      cursors: () => request<{ schemaVersion: number; rows: SkillSyncCursorRow[] }>(`/admin/skill-sync/cursor`),
     },
   },
 };

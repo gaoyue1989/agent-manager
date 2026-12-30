@@ -42,6 +42,7 @@ func Register(r *gin.Engine, core *service.Core, images []struct{ Image, Label s
 	registerExportOrders(eg, core)
 	ag := g.Group("/admin", RequireAdmin(authToken, jwtSecret, core))
 	registerAdmin(ag, core)
+	registerSkillSync(ag, core)
 
 	// 3) legacy 存量（行为与今天完全一致；AUTH_TOKEN 可选语义不变）
 	if authToken != "" {

@@ -36,6 +36,8 @@ type Core struct {
 	// JWTSecret 登录 token 校验密钥（introspect 数据面用；签发在 handler 层）
 	JWTSecret string
 
+	SkillSyncSecretKey string
+
 	// OnServiceRunning 服务转 running 后的回调（M5 模型下发挂载点；nil 跳过）。
 	// 在 transition 内 goroutine 触发，失败不影响状态机推进。
 	OnServiceRunning func(serviceID uint)

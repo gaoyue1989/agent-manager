@@ -258,3 +258,57 @@ jobs:
             echo "ERROR: missing s3 credentials without existingSecret should fail" >&2
             exit 1
           fi
+
+  nacos-skill-sync-chart-check:
+    name: nacos-skill-sync Chart 校验 (helm lint + template)
+    needs: changes
+    if: needs.changes.outputs.charts == 'true' || needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+      - name: helm lint
+        run: helm lint charts/nacos-skill-sync --set control.url=http://platform-backend:8080 --set control.token=ci-token
+      - name: helm template 校验（默认不注入 proxy env/Secret，配置 proxy 后才渲染）
+        run: |
+          helm template sync charts/nacos-skill-sync \
+            --set control.url=http://platform-backend:8080 \
+            --set control.token=ci-token > /tmp/nacos-skill-sync-default.yaml
+          test -s /tmp/nacos-skill-sync-default.yaml
+          grep -qE '^[[:space:]]*runAsUser: 65532$' /tmp/nacos-skill-sync-default.yaml
+          grep -qE '^[[:space:]]*runAsGroup: 65532$' /tmp/nacos-skill-sync-default.yaml
+          grep -q 'image: gaoyue1989/nacos-skill-sync:0.1.5' /tmp/nacos-skill-sync-default.yaml
+          if grep -q 'NACOS_SYNC_PROXY_' /tmp/nacos-skill-sync-default.yaml; then
+            echo "::error::proxy env must not render when proxy.baseUrl and proxy.existingSecret are empty"; exit 1
+          fi
+          if grep -q 'proxy-username\|proxy-password' /tmp/nacos-skill-sync-default.yaml; then
+            echo "::error::proxy secret keys must not render when proxy.baseUrl and proxy.existingSecret are empty"; exit 1
+          fi
+          helm template sync charts/nacos-skill-sync \
+            --set control.url=http://platform-backend:8080 \
+            --set control.token=ci-token \
+            --set proxy.baseUrl=http://nacos-skill-proxy.agent-platform.svc.cluster.local:18080 \
+            --set proxy.username=ci-reader \
+            --set proxy.password=ci-secret > /tmp/nacos-skill-sync-proxy.yaml
+          grep -q 'name: NACOS_SYNC_PROXY_BASE_URL' /tmp/nacos-skill-sync-proxy.yaml
+          grep -q 'name: NACOS_SYNC_PROXY_USERNAME' /tmp/nacos-skill-sync-proxy.yaml
+          grep -q 'name: NACOS_SYNC_PROXY_PASSWORD' /tmp/nacos-skill-sync-proxy.yaml
+      - name: proxy.timeout duration 校验（1m 合法、500ms 低于 20s 下限告警、非法格式 fail）
+        run: |
+          helm template sync charts/nacos-skill-sync \
+            --set control.url=http://platform-backend:8080 \
+            --set control.token=ci-token --set proxy.timeout=1m > /tmp/nacos-skill-sync-1m.yaml
+          if grep -q 'proxy.timeout must be greater than 20s' /tmp/nacos-skill-sync-1m.yaml; then
+            echo "::error::proxy.timeout=1m 被误判为不足 20s"; exit 1
+          fi
+          helm template sync charts/nacos-skill-sync \
+            --set control.url=http://platform-backend:8080 \
+            --set control.token=ci-token --set proxy.timeout=500ms > /tmp/nacos-skill-sync-500ms.yaml
+          grep -q 'proxy.timeout must be greater than 20s' /tmp/nacos-skill-sync-500ms.yaml
+          if helm template sync charts/nacos-skill-sync \
+            --set control.url=http://platform-backend:8080 \
+            --set control.token=ci-token --set proxy.timeout=abc >/dev/null 2>&1; then
+            echo "::error::非法 proxy.timeout 未 fail-fast"; exit 1
+          fi

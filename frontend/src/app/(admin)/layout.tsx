@@ -18,6 +18,7 @@ const LINKS = [
   { href: "/admin/audit", label: "审计日志" },
   { href: "/admin/overview", label: "平台概览" },
   { href: "/admin/settings", label: "平台配置" },
+  { href: "/admin/skill-sync", label: "技能同步" },
 ];
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {

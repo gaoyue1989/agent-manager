@@ -157,6 +157,71 @@ func TestExtractZipToAndTreeReadFile(t *testing.T) {
 	}
 }
 
+func TestExtractZipToPrecreatesSkillsDir(t *testing.T) {
+	f, done := newTestFS(t)
+	defer done()
+	data := buildZip(t, map[string]string{
+		"AGENTS.md":                  "---\nname: Demo\n---\nbody",
+		"mcp-configs/fs/config.yaml": "connection:\n  type: sse\n",
+	})
+	zi, err := f.InspectZip(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := f.ExtractZipTo("packages/42", zi); err != nil {
+		t.Fatal(err)
+	}
+	skills := filepath.Join(f.PackageDir("packages/42"), "skills")
+	st, err := os.Stat(skills)
+	if err != nil || !st.IsDir() {
+		t.Fatalf("skills dir should be precreated: stat=%v err=%v", st, err)
+	}
+	if st.Mode().Perm() != 0o755 {
+		t.Fatalf("skills dir perm = %o, want 755", st.Mode().Perm())
+	}
+	if ents, err := os.ReadDir(skills); err != nil || len(ents) != 0 {
+		t.Fatalf("skills dir should be empty: ents=%v err=%v", ents, err)
+	}
+
+	data2 := buildZip(t, validPkgFiles())
+	zi2, err := f.InspectZip(bytes.NewReader(data2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := f.ExtractZipTo("packages/43", zi2); err != nil {
+		t.Fatal(err)
+	}
+	body, err := f.ReadFile("packages/43", "skills/a/SKILL.md")
+	if err != nil || string(body) != "# skill a" {
+		t.Fatalf("existing skill content lost: %q err=%v", body, err)
+	}
+}
+
+func TestExtractZipToRemovesPartialDirWhenSkillsPrecreateFails(t *testing.T) {
+	f, done := newTestFS(t)
+	defer done()
+	dest := f.PackageDir("packages/44")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "skills"), []byte("blocker"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	data := buildZip(t, map[string]string{
+		"AGENTS.md": "---\nname: Demo\n---\nbody",
+	})
+	zi, err := f.InspectZip(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := f.ExtractZipTo("packages/44", zi); err == nil {
+		t.Fatal("expected precreating skills dir to fail when a regular file occupies the path")
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("partial package dir must be removed on failure, stat err=%v", err)
+	}
+}
+
 func TestRemovePackage(t *testing.T) {
 	f, done := newTestFS(t)
 	defer done()

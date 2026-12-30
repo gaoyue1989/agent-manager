@@ -53,7 +53,8 @@ func newTestServerToken(t *testing.T, authToken string) (*gin.Engine, *service.C
 	if err := db.AutoMigrate(&store.OafPackage{}, &store.ServiceEntity{}, &store.ServiceEvent{},
 		&store.PlatformConfigEntity{}, &store.PlatformConfigEvent{},
 		&store.User{}, &store.Workspace{}, &store.WorkspaceMember{}, &store.ApiKey{},
-		&store.ModelConnection{}, &store.ModelDelivery{}, &store.McpConnector{}, &store.AgentIntegration{}); err != nil {
+		&store.ModelConnection{}, &store.ModelDelivery{}, &store.McpConnector{}, &store.AgentIntegration{},
+		&store.NacosSkillCursor{}, &store.ServiceSkillBinding{}, &store.NacosSkillSyncConfig{}, &store.NacosSkillSyncSource{}); err != nil {
 		t.Fatal(err)
 	}
 	dir, _ := os.MkdirTemp("", "oaffs-*")
@@ -67,6 +68,7 @@ func newTestServerToken(t *testing.T, authToken string) (*gin.Engine, *service.C
 		RegisterRetry:   0,
 	})
 	core.JWTSecret = "test-secret"
+	core.SkillSyncSecretKey = "test-secret"
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	Register(r, core, nil, authToken, "test-secret")

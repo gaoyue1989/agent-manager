@@ -185,7 +185,7 @@ function loadActiveList() {
   }
 }
 
-/** 统计范围：用户 + 时间窗（空值 = 全部，交由后端按缺省处理） */
+/** 统计范围：用户 + 时间窗（空值时后端默认按近 1 天处理） */
 function formatDateKey(date) {
   const p = (n) => String(n).padStart(2, '0');
   return date.getFullYear() + '-' + p(date.getMonth() + 1) + '-' + p(date.getDate());
@@ -269,6 +269,8 @@ function restoreTimeState() {
 
 function refreshActivePresetIfNeeded() {
   if (!activePreset) return;
+  const activeEl = document.activeElement;
+  if (activeEl && (activeEl.id === 'monFrom' || activeEl.id === 'monTo')) return;
   const preset = TIME_PRESETS.find((p) => p.key === activePreset);
   if (!preset) return;
   if (preset.rollingMs) {

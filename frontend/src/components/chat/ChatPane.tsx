@@ -74,11 +74,13 @@ function persistSessionId(key: string, sid: string, withCookie: boolean, protoco
 
 function getSessionId(key: string): string {
   if (typeof window === "undefined") return "";
-  const sid = normalizeStoredSessionId(window.localStorage.getItem(key), () => `webui-${uid()}`);
+  const stored = window.localStorage.getItem(key);
+  const sid = normalizeStoredSessionId(stored, () => `webui-${uid()}`);
+  const regenerated = sid !== stored;
   // 幂等补写（新建与已有 sid 同路径）：cookie 是会话级（无 Max-Age，浏览器关闭即失效
   // 而 localStorage 持久），存量用户升级前只写过 localStorage——不补写会让 proxy 在
   // EVAL_COLLECTOR_MODE=1 下读不到 oaf-assistant-sid，直到手动切换/新开会话才恢复
-  persistSessionId(key, sid, key === "oaf-assistant-sid");
+  persistSessionId(key, sid, key === "oaf-assistant-sid", regenerated ? "native" : undefined);
   return sid;
 }
 
@@ -482,11 +484,13 @@ export default function ChatPane({
           const proto = normalizeThreadProtocol(errBody.sessionProtocol);
           setActiveProtocol(proto);
           persistSessionProtocol(persistKey, proto);
-          throw new Error(
+          const err = new Error(
             proto === "agui"
               ? "该会话已绑定为 AG-UI 协议，请使用 AG-UI 客户端继续对话，或点击「新会话」开启原生对话。"
               : (errBody.message || "会话协议不匹配，请开启新会话。")
-          );
+          ) as Error & { code?: string };
+          err.code = "protocol_mismatch";
+          throw err;
         }
       }
       throw new Error(`HTTP ${resp.status}`);
@@ -563,6 +567,13 @@ export default function ChatPane({
               const proto = normalizeThreadProtocol(errBody.sessionProtocol);
               setActiveProtocol(proto);
               persistSessionProtocol(persistKey, proto);
+              setMessages((prev) => {
+                const next = [...prev];
+                if (next.length > 0 && next[next.length - 1].role === "assistant" && next[next.length - 1].pending && !next[next.length - 1].content) {
+                  next.pop();
+                }
+                return next;
+              });
               break;
             }
           }
@@ -810,6 +821,15 @@ export default function ChatPane({
           updateLastAssistant((m) => ({ ...m, pending: false }));
           setMessages((prev) => [...prev, { role: "assistant", content: "", quota: e.payload }]);
         }
+      } else if (e?.code === "protocol_mismatch") {
+        setMessages((prev) => {
+          const next = [...prev];
+          while (next.length > 0 && next[next.length - 1].role === "assistant" && next[next.length - 1].pending) next.pop();
+          if (next.length > 0 && next[next.length - 1].role === "user") next.pop();
+          return [...next, { role: "system", content: e.message }];
+        });
+        setInput(text);
+        setAttachments(sentAttachments);
       } else {
         setMessages((prev) => [...prev, { role: "system", content: `⚠️ 连接中断: ${e.message}` }]);
       }
