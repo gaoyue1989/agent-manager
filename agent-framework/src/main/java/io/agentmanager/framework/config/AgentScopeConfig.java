@@ -687,7 +687,7 @@ public class AgentScopeConfig {
         var llm = props.llm();
         var harness = props.harness() != null ? props.harness() : AgentManagerProperties.HarnessConfig.defaults();
         return new io.agentmanager.framework.service.TracingModelWrapper(
-            ChatModelFactory.build(llm, harness), "title");
+            ChatModelFactory.buildModel(llm, harness), "title");
     }
 
     /**

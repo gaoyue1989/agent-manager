@@ -192,7 +192,7 @@ public class HarnessAgentFactory {
             var workspacePath = workspaceInitializer.initialize(
                 Path.of(props.resolvedWorkspaceBaseDir()), oafConfig);
 
-            var model = buildChatModel(llm, harness);
+            var model = io.agentmanager.framework.config.ChatModelFactory.buildModel(llm, harness);
 
             // P0: 包装主 model，400 错误时打印请求体 JSON 诊断（排查 Higress 网关注入问题）
             var loggingModel = new io.agentmanager.framework.service.RequestBodyLoggingModelWrapper(model, modelCatalog != null ? () -> modelCatalog.resolveDefault().orElse(model) : null);
@@ -223,7 +223,7 @@ public class HarnessAgentFactory {
                 llm.frequencyPenalty()
             );
             var compactionBase = new io.agentmanager.framework.service.RequestBodyLoggingModelWrapper(
-                buildChatModel(compactionLlm, harness));
+                io.agentmanager.framework.config.ChatModelFactory.buildModel(compactionLlm, harness));
             var compactionModel = new io.agentmanager.framework.service.TracingModelWrapper(compactionBase, "compaction");
 
             // 自定义 Toolkit：注册自定义工具 + MCP 工具（Harness 工具由框架自动注册）
