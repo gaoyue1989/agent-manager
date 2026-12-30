@@ -181,7 +181,7 @@ public class ModelCatalog {
             synchronized (this) {
                 if (systemModel == null) {
                     systemModel = new RequestBodyLoggingModelWrapper(
-                        ChatModelFactory.build(systemLlm, harness));
+                        ChatModelFactory.buildModel(systemLlm, harness));
                 }
                 current = systemModel;
             }
@@ -382,6 +382,6 @@ public class ModelCatalog {
             cfg.frequencyPenalty(),
             StructuredOutputMode.resolve(cfg.structuredOutputMode()).wireValue()
         );
-        return new RequestBodyLoggingModelWrapper(ChatModelFactory.build(llm, harness));
+        return new RequestBodyLoggingModelWrapper(ChatModelFactory.buildModel(llm, harness));
     }
 }

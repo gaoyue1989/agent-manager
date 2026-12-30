@@ -14,8 +14,12 @@ import io.agentscope.extensions.model.openai.compat.glm.GLMFormatter;
 import io.agentscope.extensions.model.openai.compat.kimi.KimiFormatter;
 import io.agentscope.extensions.model.openai.compat.minimax.MiniMaxFormatter;
 import io.agentscope.extensions.model.openai.formatter.OpenAIChatFormatter;
+import io.agentmanager.framework.service.RetryBeforeFirstChunkModelWrapper;
+import io.agentscope.core.model.ExecutionConfig;
 import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.model.Model;
 import io.agentscope.core.model.transport.HttpTransportConfig;
+import io.agentscope.core.model.transport.HttpVersion;
 import io.agentscope.core.model.transport.JdkHttpTransport;
 
 /**
@@ -50,16 +54,41 @@ public final class ChatModelFactory {
             modelBuilder.contextWindowSize(llm.contextLength());
         }
         StructuredOutputMode.resolve(llm.structuredOutputMode()).applyTo(modelBuilder);
+        var transportConfigBuilder = HttpTransportConfig.builder()
+            .connectTimeout(Duration.ofSeconds(harness.httpConnectTimeoutSeconds()))
+            .readTimeout(Duration.ofSeconds(harness.httpReadTimeoutSeconds()))
+            .writeTimeout(Duration.ofSeconds(harness.httpWriteTimeoutSeconds()));
+        HttpVersion httpVersion = resolveHttpVersion(harness.httpVersion());
+        if (httpVersion != null) {
+            transportConfigBuilder.httpVersion(httpVersion);
+        }
         return modelBuilder
             .generateOptions(buildOptions(llm))
             .httpTransport(JdkHttpTransport.builder()
-                .config(HttpTransportConfig.builder()
-                    .connectTimeout(Duration.ofSeconds(harness.httpConnectTimeoutSeconds()))
-                    .readTimeout(Duration.ofSeconds(harness.httpReadTimeoutSeconds()))
-                    .writeTimeout(Duration.ofSeconds(harness.httpWriteTimeoutSeconds()))
-                    .build())
+                .config(transportConfigBuilder.build())
                 .build())
             .build();
+    }
+
+    public static Model buildModel(AgentManagerProperties.LLMConfig llm,
+                                   AgentManagerProperties.HarnessConfig harness) {
+        return RetryBeforeFirstChunkModelWrapper.wrap(build(llm, harness), harness);
+    }
+
+    static HttpVersion resolveHttpVersion(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String normalized = raw.trim().toUpperCase(Locale.ROOT).replace('-', '_').replace('.', '_');
+        return switch (normalized) {
+            case "HTTP_1_1", "HTTP1_1", "1_1" -> HttpVersion.HTTP_1_1;
+            case "HTTP_2", "HTTP2", "2" -> HttpVersion.HTTP_2;
+            case "AUTO" -> null;
+            default -> {
+                log.warn("Unknown AGENT_HTTP_VERSION '{}', falling back to auto", raw);
+                yield null;
+            }
+        };
     }
 
     static OpenAIChatFormatter compatFormatter(AgentManagerProperties.LLMConfig llm) {
@@ -82,7 +111,11 @@ public final class ChatModelFactory {
         // temperature / maxTokens / frequencyPenalty：OpenAI 标准顶层参数，各引擎兼容层原生支持，无方言分支
         var optionsBuilder = GenerateOptions.builder()
             .temperature(llm.temperature())
-            .maxTokens(llm.maxTokens());
+            .maxTokens(llm.maxTokens())
+            .executionConfig(ExecutionConfig.builder()
+                .timeout(Duration.ofMinutes(5))
+                .maxAttempts(1)
+                .build());
         if (llm.frequencyPenalty() != null) {
             optionsBuilder.frequencyPenalty(llm.frequencyPenalty());
         }

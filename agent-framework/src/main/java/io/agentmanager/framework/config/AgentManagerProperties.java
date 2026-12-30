@@ -457,14 +457,64 @@ public record AgentManagerProperties(
         /** DB 空闲超时（毫秒） */
         @DefaultValue("600000") long dbPoolIdleTimeoutMs,
         /** DB 连接最大生命周期（毫秒） */
-        @DefaultValue("1800000") long dbPoolMaxLifetimeMs
+        @DefaultValue("1800000") long dbPoolMaxLifetimeMs,
+        @DefaultValue("3") int modelMaxAttempts,
+        @DefaultValue("2000") long modelRetryInitialBackoffMs,
+        @DefaultValue("30000") long modelRetryMaxBackoffMs,
+        @DefaultValue("") String httpVersion
     ) {
+        @ConstructorBinding
+        public HarnessConfig {
+            httpVersion = httpVersion == null ? "" : httpVersion;
+        }
+
+        public HarnessConfig(
+            int maxIters,
+            int httpConnectTimeoutSeconds,
+            int httpReadTimeoutSeconds,
+            int httpWriteTimeoutSeconds,
+            boolean memoryEnabled,
+            int memoryFlushThrottleMinutes,
+            int memoryConsolidationMaxTokens,
+            int memoryConsolidationMinGapMinutes,
+            int compactionTriggerMessages,
+            int compactionTriggerTokens,
+            int compactionReservedTokens,
+            int compactionKeepMessages,
+            boolean compactionFlushBeforeCompact,
+            boolean compactionOffloadBeforeCompact,
+            String compactionSoftCapTokens,
+            String compactionModelId,
+            String compactionSummaryPrompt,
+            boolean toolEvictionEnabled,
+            int toolEvictionMaxChars,
+            int toolEvictionPreviewChars,
+            boolean planModeEnabled,
+            boolean skillManageEnabled,
+            boolean webSearchEnabled,
+            int dbPoolMaxSize,
+            int dbPoolMinIdle,
+            long dbPoolConnectionTimeoutMs,
+            long dbPoolIdleTimeoutMs,
+            long dbPoolMaxLifetimeMs
+        ) {
+            this(maxIters, httpConnectTimeoutSeconds, httpReadTimeoutSeconds, httpWriteTimeoutSeconds,
+                memoryEnabled, memoryFlushThrottleMinutes, memoryConsolidationMaxTokens, memoryConsolidationMinGapMinutes,
+                compactionTriggerMessages, compactionTriggerTokens, compactionReservedTokens, compactionKeepMessages,
+                compactionFlushBeforeCompact, compactionOffloadBeforeCompact, compactionSoftCapTokens,
+                compactionModelId, compactionSummaryPrompt, toolEvictionEnabled, toolEvictionMaxChars,
+                toolEvictionPreviewChars, planModeEnabled, skillManageEnabled, webSearchEnabled,
+                dbPoolMaxSize, dbPoolMinIdle, dbPoolConnectionTimeoutMs, dbPoolIdleTimeoutMs, dbPoolMaxLifetimeMs,
+                3, 2000L, 30000L, "");
+        }
+
         /** 代码默认值兜底：配置节缺失（如测试直接构造 props）时使用 */
         public static HarnessConfig defaults() {
             return new HarnessConfig(20, 30, 180, 30, true, 10, 8000, 60,
                 30, 80000, 20000, 10, true, true, "240000", "", "",
                 true, 80000, 2000, true, true, false,
-                10, 2, 30000L, 600000L, 1800000L);
+                10, 2, 30000L, 600000L, 1800000L,
+                3, 2000L, 30000L, "");
         }
     }
 

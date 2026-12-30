@@ -10,7 +10,11 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+
+import io.agentmanager.framework.service.RetryBeforeFirstChunkModelWrapper;
 import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.model.transport.HttpVersion;
 import io.agentscope.extensions.model.openai.compat.deepseek.DeepSeekFormatter;
 import io.agentscope.extensions.model.openai.compat.glm.GLMFormatter;
 import io.agentscope.extensions.model.openai.compat.kimi.KimiFormatter;
@@ -220,6 +224,35 @@ class ChatModelFactoryTest {
         } finally {
             logger.detachAppender(appender);
         }
+    }
+
+    @Test
+    void buildOptionsShouldDisableSdkInternalRetriesAndKeepTimeout() {
+        var options = ChatModelFactory.buildOptions(llm("openai", true, null, null));
+
+        var exec = options.getExecutionConfig();
+        assertEquals(1, exec.getMaxAttempts());
+        assertEquals(Duration.ofMinutes(5), exec.getTimeout());
+    }
+
+    @Test
+    void buildModelShouldWrapWithRetryBeforeFirstChunkWrapper() {
+        var model = ChatModelFactory.buildModel(
+            llm("openai", true, null, null),
+            AgentManagerProperties.HarnessConfig.defaults());
+
+        assertInstanceOf(RetryBeforeFirstChunkModelWrapper.class, model);
+    }
+
+    @Test
+    void resolveHttpVersionShouldParseSupportedValues() {
+        assertNull(ChatModelFactory.resolveHttpVersion(null));
+        assertNull(ChatModelFactory.resolveHttpVersion(""));
+        assertNull(ChatModelFactory.resolveHttpVersion("AUTO"));
+        assertEquals(HttpVersion.HTTP_1_1, ChatModelFactory.resolveHttpVersion("HTTP_1_1"));
+        assertEquals(HttpVersion.HTTP_1_1, ChatModelFactory.resolveHttpVersion("http1.1"));
+        assertEquals(HttpVersion.HTTP_2, ChatModelFactory.resolveHttpVersion("HTTP_2"));
+        assertNull(ChatModelFactory.resolveHttpVersion("invalid"));
     }
 
     private static GenerateOptions dialect(String provider, boolean enableThinking, String effort) {
